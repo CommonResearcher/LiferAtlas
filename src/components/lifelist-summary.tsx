@@ -4,13 +4,12 @@ import {
   CalendarDays,
   ExternalLink,
   FileImage,
-  LayoutGrid,
   List,
   Map as MapIcon,
   Trash2,
   Upload,
 } from "lucide-react";
-import { BirdPhotoBoard, BirdThumb, type BoardSpecies } from "./bird-board";
+import { BirdThumb } from "./bird-board";
 import { BirdStickerPoster, BirdStickerThumb, type StickerSpecies } from "./bird-stickers";
 import { LifeListTimeline } from "./lifelist-timeline";
 import { speciesKey, type LifeListEntry, type StoredLifeList } from "../lib/life-list";
@@ -43,7 +42,7 @@ export type SummarySpecies = {
   order: number;
 };
 
-type SummaryTab = "list" | "stickers" | "board" | "map" | "timeline";
+type SummaryTab = "list" | "stickers" | "map" | "timeline";
 
 const hasHangul = (s: string) => /[가-힣]/.test(s.normalize("NFC"));
 
@@ -61,7 +60,6 @@ function SpeciesMedia({ name, children }: { name: string; children: [React.React
         if (!e.isPrimary || e.button !== 0) return;
         suppress.current = false;
         start.current = { x: e.clientX, y: e.clientY, id: e.pointerId };
-        (e.target as Element).setPointerCapture(e.pointerId);
       }}
       onPointerCancel={() => {
         start.current = null;
@@ -72,8 +70,10 @@ function SpeciesMedia({ name, children }: { name: string; children: [React.React
         start.current = null;
         const dx = Math.abs(e.clientX - origin.x);
         const dy = Math.abs(e.clientY - origin.y);
-        suppress.current = Math.max(dx, dy) > 8;
-        if (dx > dy && dx >= Math.min(24, e.currentTarget.clientWidth * 0.24)) setPhoto(e.clientX < origin.x);
+        if (dx > dy && dx >= Math.min(28, e.currentTarget.clientWidth * 0.28)) {
+          suppress.current = true;
+          setPhoto(e.clientX < origin.x);
+        }
       }}
       onClickCapture={e => {
         if (suppress.current && e.detail) {
@@ -307,25 +307,6 @@ export function LifeListSummary({
     return groups;
   }, [taxonomicResults]);
 
-  const chronoBoardItems = useMemo<BoardSpecies[]>(() => {
-    const ordered = [...filtered].sort((a, b) => {
-      const da = a.date ?? "9999-99-99";
-      const db = b.date ?? "9999-99-99";
-      if (da !== db) return da.localeCompare(db);
-      return b.order - a.order;
-    });
-    return ordered.map((row, idx) => ({
-      key: row.key,
-      name: row.displayName,
-      scientific: row.scientific,
-      english: row.subEnglish ?? row.english,
-      url: row.url,
-      spotsLabel: [row.countryLabel, row.loc].filter(Boolean).join(" · "),
-      date: row.date,
-      badge: row.date ? `#${idx + 1} · ${row.date}` : `#${idx + 1}`,
-    }));
-  }, [filtered]);
-
   const stickerItems = useMemo<StickerSpecies[]>(() => {
     return taxonomicResults.map(row => ({
       key: row.key,
@@ -374,7 +355,13 @@ export function LifeListSummary({
             <Upload size={15} />
             <span>{uploading ? "읽는 중…" : "CSV 올리기"}</span>
           </button>
-          <button type="button" className="danger-ghost" onClick={onClear} title="저장된 데이터 지우기">
+          <button
+            type="button"
+            className="danger-ghost"
+            onClick={onClear}
+            aria-label="데이터 지우기"
+            title="저장된 데이터 지우기"
+          >
             <Trash2 size={15} />
             <span>데이터 지우기</span>
           </button>
@@ -402,7 +389,6 @@ export function LifeListSummary({
       {!lifeList.isFullExport && (
         <div className="summary-tip-bar" role="note">
           <span>
-            현재 요약 CSV(<code>ebird_world_life_list.csv</code>)를 보고 있습니다.{" "}
             <strong>MyEBirdData.csv</strong>를 올리면 정확한 GPS 좌표와 국가별 최초 관찰 기준이 모두 활성화됩니다.
           </span>
         </div>
@@ -416,9 +402,6 @@ export function LifeListSummary({
             </button>
             <button type="button" role="tab" aria-selected={tab === "stickers"} aria-pressed={tab === "stickers"} onClick={() => setTab("stickers")}>
               <FileImage size={15} />포스터
-            </button>
-            <button type="button" role="tab" aria-selected={tab === "board"} aria-pressed={tab === "board"} onClick={() => setTab("board")}>
-              <LayoutGrid size={15} />사진 보드
             </button>
             <button type="button" role="tab" aria-selected={tab === "map"} aria-pressed={tab === "map"} onClick={() => setTab("map")}>
               <MapIcon size={15} />지도
@@ -456,18 +439,21 @@ export function LifeListSummary({
         ) : (
           <div className="bird-panel">
             <div className="bird-tools">
-              <b>
+              <b className="bird-tools-count">
                 <Bird size={16} /> {filtered.length}종
               </b>
-              <input
-                aria-label="종 검색"
-                type="search"
-                placeholder="종명, 과명, 국가, 장소 검색"
-                value={query}
-                onChange={e => setQuery(e.target.value)}
-              />
+              {tab === "list" && (
+                <input
+                  className="bird-tools-search"
+                  aria-label="종 검색"
+                  type="search"
+                  placeholder="종명, 과명, 국가, 장소 검색"
+                  value={query}
+                  onChange={e => setQuery(e.target.value)}
+                />
+              )}
               {countryOptions.length > 0 && (
-                <select aria-label="국가" value={country} onChange={e => setCountry(e.target.value)}>
+                <select className="bird-tools-country" aria-label="국가" value={country} onChange={e => setCountry(e.target.value)}>
                   <option value="">전세계 · {countryOptions.length}개국</option>
                   {countryOptions.map(o => (
                     <option key={o.code} value={o.code}>
@@ -477,7 +463,7 @@ export function LifeListSummary({
                 </select>
               )}
               {yearOptions.length > 0 && (
-                <select aria-label="연도" value={effectiveYear} onChange={e => setYear(e.target.value)}>
+                <select className="bird-tools-year" aria-label="연도" value={effectiveYear} onChange={e => setYear(e.target.value)}>
                   <option value="">모든 연도</option>
                   {yearOptions.map(([y, cnt]) => (
                     <option key={y} value={y}>
@@ -491,8 +477,6 @@ export function LifeListSummary({
             <div className="bird-list">
               {!filtered.length ? (
                 <p>조건에 맞는 관찰 종이 없습니다.</p>
-              ) : tab === "board" ? (
-                <BirdPhotoBoard items={chronoBoardItems} mobileApp={mobileApp} />
               ) : tab === "stickers" ? (
                 <BirdStickerPoster
                   items={stickerItems}

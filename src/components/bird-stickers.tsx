@@ -9,7 +9,6 @@ export type StickerSpecies = {
   english?: string;
   scientific?: string;
   url?: string;
-  chance?: number;
   spotsLabel: string;
 };
 
@@ -59,6 +58,7 @@ function extractAlphaMask(img: HTMLImageElement): AlphaMask | null {
     }
     if (!any) return null;
 
+    // 1-cell morphological dilation to keep a clean visual margin around beaks, tails, and claws.
     const dilated = new Uint8Array(MASK_RES * MASK_RES);
     for (let y = 0; y < MASK_RES; y++) {
       for (let x = 0; x < MASK_RES; x++) {
@@ -82,7 +82,7 @@ function extractAlphaMask(img: HTMLImageElement): AlphaMask | null {
 const FALLBACK_MASK: AlphaMask = (() => {
   const cells = new Uint8Array(MASK_RES * MASK_RES);
   const c = (MASK_RES - 1) / 2;
-  const r2 = (MASK_RES * 0.49) ** 2;
+  const r2 = (MASK_RES * 0.48) ** 2;
   for (let y = 0; y < MASK_RES; y++) {
     for (let x = 0; x < MASK_RES; x++) {
       if ((x - c) ** 2 + (y - c) ** 2 <= r2) cells[y * MASK_RES + x] = 1;
@@ -100,139 +100,209 @@ function hashString(text: string) {
   return hash >>> 0;
 }
 
-function stickerSize(chance: number | undefined, minChance: number, maxChance: number, totalCount: number) {
-  const density = totalCount > 160 ? 0.78 : totalCount > 90 ? 0.88 : 1;
-  if (chance == null) return Math.round(78 * density);
-  const span = maxChance - minChance;
-  const rel = span > 1 ? (chance - minChance) / span : chance / 100;
-  const abs = chance / 100;
-  const blended = rel * 0.6 + abs * 0.4;
-  return Math.round((68 + Math.pow(Math.max(0, Math.min(1, blended)), 1.25) * 96) * density);
-}
+// Standard 9:16 smartphone aspect ratio (540 x 960 logical -> 1080 x 1920 Full HD PNG).
+const POSTER_W = 540;
+const POSTER_H = 960;
+const FOOTER_BAND = 56;
+const PAD = 16;
+const CELL = 3;
+const GRID_W = POSTER_W / CELL; // 180
+const GRID_H = POSTER_H / CELL; // 320
 
-function packStickers(
+const STICKER_TOP = PAD;
+const STICKER_BOTTOM = POSTER_H - FOOTER_BAND - 8;
+const CENTER_X = POSTER_W / 2;
+const CENTER_Y = Math.round((STICKER_TOP + STICKER_BOTTOM) / 2);
+
+// Rectangular 9:16 alpha-mask packing using 2D R2 low-discrepancy targets:
+// Evenly fills all 4 edges & corners of the 9:16 phone rectangle around the center title
+// with zero alpha-mask overlap for any species count and any shuffle seed.
+function packRectStickers(
   entries: { species: StickerSpecies; cdnUrl: string; rawUrl: string }[],
   seed: number,
-  aspect: number,
   maskVersion: number,
 ) {
   void maskVersion;
-  const withChance = entries.map(e => e.species.chance).filter((c): c is number => c != null);
-  const maxChance = withChance.length ? Math.max(...withChance) : 0;
-  const minChance = withChance.length ? Math.min(...withChance) : 0;
-
-  const CELL = 5;
-  const GRID_W = 560;
-  const GRID_H = 560;
-  const HALF_W = GRID_W >> 1;
-  const HALF_H = GRID_H >> 1;
-  const occ = new Uint8Array(GRID_W * GRID_H);
-
-  const holeRX = entries.length > 40 ? 156 : 132;
-  const holeRY = entries.length > 40 ? 94 : 78;
-  const hgx = Math.ceil(holeRX / CELL);
-  const hgy = Math.ceil(holeRY / CELL);
-  for (let gy = -hgy; gy <= hgy; gy++) {
-    for (let gx = -hgx; gx <= hgx; gx++) {
-      if ((gx / hgx) ** 2 + (gy / hgy) ** 2 <= 1) {
-        occ[(HALF_H + gy) * GRID_W + (HALF_W + gx)] = 1;
-      }
-    }
+  const n = entries.length;
+  if (!n) {
+    return {
+      stickers: [] as PackedSticker[],
+      centerX: CENTER_X,
+      centerY: CENTER_Y,
+      width: POSTER_W,
+      height: POSTER_H,
+    };
   }
 
-  const placed: PackedSticker[] = [];
+  const holeHalfW = n > 60 ? 100 : 108;
+  const holeHalfH = n > 60 ? 68 : 76;
+  const usableW = POSTER_W - PAD * 2;
+  const usableH = STICKER_BOTTOM - STICKER_TOP;
+  const usableArea = usableW * usableH - holeHalfW * 2 * (holeHalfH * 2);
 
-  for (let i = 0; i < entries.length; i++) {
-    const entry = entries[i];
-    const maskKey = entry.species.key ?? entry.species.name;
-    const size = stickerSize(entry.species.chance, minChance, maxChance, entries.length);
-    const h = hashString(`${maskKey}#${seed}#${i}`);
-    const baseAngle = ((h % 3600) / 3600) * Math.PI * 2;
-    const dir = h & 1 ? 1 : -1;
-    const rotate = ((h % 9) - 4) * 0.7;
+  // Shuffle placement order deterministically per seed so "배치 섞기" rearranges the full rectangle.
+  const ordered = [...entries].sort((a, b) => {
+    const ka = hashString(`${a.species.key ?? a.species.name}#ord#${seed}`);
+    const kb = hashString(`${b.species.key ?? b.species.name}#ord#${seed}`);
+    return ka - kb;
+  });
 
-    const mask = alphaMaskCache.get(maskKey) ?? FALLBACK_MASK;
-    const spanCells = Math.max(4, Math.ceil(size / CELL));
-    const halfSpan = spanCells / 2;
-    const rad = (rotate * Math.PI) / 180;
-    const cosR = Math.cos(-rad);
-    const sinR = Math.sin(-rad);
-    const offsets: number[] = [];
+  const minGX = Math.ceil(PAD / CELL);
+  const maxGX = Math.floor((POSTER_W - PAD) / CELL);
+  const minGY = Math.ceil(STICKER_TOP / CELL);
+  const maxGY = Math.floor(STICKER_BOTTOM / CELL);
+  const centerGX = Math.round(CENTER_X / CELL);
+  const centerGY = Math.round(CENTER_Y / CELL);
 
-    for (let cy = -Math.ceil(halfSpan) - 1; cy <= Math.ceil(halfSpan) + 1; cy++) {
-      for (let cx = -Math.ceil(halfSpan) - 1; cx <= Math.ceil(halfSpan) + 1; cx++) {
-        const px = cx * CELL;
-        const py = cy * CELL;
-        const rx = px * cosR - py * sinR;
-        const ry = px * sinR + py * cosR;
-        const u = Math.floor((rx / size + 0.5) * mask.grid);
-        const v = Math.floor((ry / size + 0.5) * mask.grid);
-        if (u >= 0 && u < mask.grid && v >= 0 && v < mask.grid && mask.cells[v * mask.grid + u]) {
-          offsets.push(cx, cy);
+  // Precompute 2D candidate grid covering the entire 9:16 sticker area (3-cell = 9px pitch).
+  const candX: number[] = [];
+  const candY: number[] = [];
+  for (let gy = minGY + 2; gy <= maxGY - 2; gy += 3) {
+    for (let gx = minGX + 2; gx <= maxGX - 2; gx += 3) {
+      candX.push(gx);
+      candY.push(gy);
+    }
+  }
+  const candCount = candX.length;
+
+  // R2 low-discrepancy constants (plastic ratio) for uniform organic spread across the 9:16 box.
+  const A1 = 0.7548776662466927;
+  const A2 = 0.5698402909980532;
+  const seedOffX = ((hashString(`sx#${seed}`) % 10000) / 10000);
+  const seedOffY = ((hashString(`sy#${seed}`) % 10000) / 10000);
+
+  const initialBase = Math.max(36, Math.min(134, Math.sqrt(usableArea / (n * 0.84))));
+
+  const attemptPack = (baseSize: number): { placed: PackedSticker[]; allFit: boolean } => {
+    const occ = new Uint8Array(GRID_W * GRID_H);
+
+    // Reserve generous central rounded rectangle for typography.
+    const hgx0 = Math.max(0, Math.floor((CENTER_X - holeHalfW) / CELL));
+    const hgx1 = Math.min(GRID_W - 1, Math.ceil((CENTER_X + holeHalfW) / CELL));
+    const hgy0 = Math.max(0, Math.floor((CENTER_Y - holeHalfH) / CELL));
+    const hgy1 = Math.min(GRID_H - 1, Math.ceil((CENTER_Y + holeHalfH) / CELL));
+    const cornerR = 18 / CELL;
+    for (let gy = hgy0; gy <= hgy1; gy++) {
+      for (let gx = hgx0; gx <= hgx1; gx++) {
+        const rx = Math.max(0, Math.abs(gx - centerGX) - (holeHalfW / CELL - cornerR));
+        const ry = Math.max(0, Math.abs(gy - centerGY) - (holeHalfH / CELL - cornerR));
+        if (rx * rx + ry * ry <= cornerR * cornerR) {
+          occ[gy * GRID_W + gx] = 1;
         }
       }
     }
 
-    let foundGX = HALF_W;
-    let foundGY = HALF_H;
+    const placed: PackedSticker[] = [];
+    let allFit = true;
 
-    for (let step = 1; step < 6000; step++) {
-      const theta = baseAngle + dir * step * 0.23;
-      const dist = Math.sqrt(step) * 12.5;
-      const gx = HALF_W + Math.round((Math.cos(theta) * dist * aspect) / CELL);
-      const gy = HALF_H + Math.round((Math.sin(theta) * dist) / CELL);
+    for (let i = 0; i < ordered.length; i++) {
+      const entry = ordered[i];
+      const maskKey = entry.species.key ?? entry.species.name;
+      const h = hashString(`${maskKey}#${seed}#${i}`);
+      const sizeJitter = 0.93 + ((h % 15) / 14) * 0.14;
+      const size = Math.max(24, Math.round(baseSize * sizeJitter));
+      const rotate = (((h >>> 5) % 9) - 4) * 0.7;
 
-      let collides = false;
-      for (let k = 0; k < offsets.length; k += 2) {
-        const tx = gx + offsets[k];
-        const ty = gy + offsets[k + 1];
-        if (tx < 2 || tx >= GRID_W - 2 || ty < 2 || ty >= GRID_H - 2 || occ[ty * GRID_W + tx]) {
-          collides = true;
-          break;
+      const mask = alphaMaskCache.get(maskKey) ?? FALLBACK_MASK;
+      const halfSpan = size / (2 * CELL);
+      const rad = (rotate * Math.PI) / 180;
+      const cosR = Math.cos(-rad);
+      const sinR = Math.sin(-rad);
+      const offsets: number[] = [];
+
+      const lim = Math.ceil(halfSpan) + 1;
+      for (let cy = -lim; cy <= lim; cy++) {
+        for (let cx = -lim; cx <= lim; cx++) {
+          const px = cx * CELL;
+          const py = cy * CELL;
+          const rx = px * cosR - py * sinR;
+          const ry = px * sinR + py * cosR;
+          const u = Math.floor((rx / size + 0.5) * mask.grid);
+          const v = Math.floor((ry / size + 0.5) * mask.grid);
+          if (u >= 0 && u < mask.grid && v >= 0 && v < mask.grid && mask.cells[v * mask.grid + u]) {
+            offsets.push(cx, cy);
+          }
         }
       }
-      if (!collides) {
-        foundGX = gx;
-        foundGY = gy;
+
+      // Compute uniform 2D R2 target inside the 9:16 rectangle (pushing out if target lands in center hole).
+      const ux = (seedOffX + (i + 1) * A1) % 1;
+      const uy = (seedOffY + (i + 1) * A2) % 1;
+      const margin = Math.max(4, Math.ceil(halfSpan * 0.72));
+      const tMinX = minGX + margin;
+      const tMaxX = Math.max(tMinX, maxGX - margin);
+      const tMinY = minGY + margin;
+      const tMaxY = Math.max(tMinY, maxGY - margin);
+      let targetGX = tMinX + ux * (tMaxX - tMinX);
+      let targetGY = tMinY + uy * (tMaxY - tMinY);
+
+      if (Math.abs(targetGX - centerGX) < holeHalfW / CELL && Math.abs(targetGY - centerGY) < holeHalfH / CELL) {
+        targetGY = targetGY < centerGY ? Math.max(tMinY, centerGY - holeHalfH / CELL - margin * 0.7) : Math.min(tMaxY, centerGY + holeHalfH / CELL + margin * 0.7);
+      }
+
+      // Find the closest non-colliding candidate cell to (targetGX, targetGY) across the ENTIRE 9:16 grid.
+      let bestGX = -1;
+      let bestGY = -1;
+      let bestDist2 = Number.POSITIVE_INFINITY;
+
+      for (let idx = 0; idx < candCount; idx++) {
+        const gx = candX[idx];
+        const gy = candY[idx];
+        const dx = gx - targetGX;
+        const dy = gy - targetGY;
+        const d2 = dx * dx + dy * dy;
+        if (d2 >= bestDist2) continue;
+
+        let collides = false;
         for (let k = 0; k < offsets.length; k += 2) {
-          occ[(foundGY + offsets[k + 1]) * GRID_W + (foundGX + offsets[k])] = 1;
+          const tx = gx + offsets[k];
+          const ty = gy + offsets[k + 1];
+          if (tx < minGX || tx > maxGX || ty < minGY || ty > maxGY || occ[ty * GRID_W + tx]) {
+            collides = true;
+            break;
+          }
         }
+        if (!collides) {
+          bestGX = gx;
+          bestGY = gy;
+          bestDist2 = d2;
+        }
+      }
+
+      if (bestGX < 0) {
+        allFit = false;
         break;
       }
+
+      for (let k = 0; k < offsets.length; k += 2) {
+        occ[(bestGY + offsets[k + 1]) * GRID_W + (bestGX + offsets[k])] = 1;
+      }
+
+      placed.push({
+        ...entry,
+        x: bestGX * CELL,
+        y: bestGY * CELL,
+        size,
+        rotate,
+      });
     }
 
-    placed.push({
-      ...entry,
-      x: (foundGX - HALF_W) * CELL,
-      y: (foundGY - HALF_H) * CELL,
-      size,
-      rotate,
-    });
-  }
+    return { placed, allFit };
+  };
 
-  let minX = -holeRX;
-  let maxX = holeRX;
-  let minY = -holeRY;
-  let maxY = holeRY;
-  for (const b of placed) {
-    const half = b.size / 2;
-    if (b.x - half < minX) minX = b.x - half;
-    if (b.x + half > maxX) maxX = b.x + half;
-    if (b.y - half < minY) minY = b.y - half;
-    if (b.y + half > maxY) maxY = b.y + half;
+  let scaleFactor = 1;
+  let result = attemptPack(initialBase);
+  for (let retry = 0; retry < 8 && !result.allFit; retry++) {
+    scaleFactor *= 0.88;
+    result = attemptPack(initialBase * scaleFactor);
   }
-  const pad = 28;
-  const width = Math.max(460, Math.ceil(maxX - minX + pad * 2));
-  const height = Math.max(380, Math.ceil(maxY - minY + pad * 2));
-  const shiftX = -minX + pad;
-  const shiftY = -minY + pad;
 
   return {
-    stickers: placed.map(b => ({ ...b, x: b.x + shiftX, y: b.y + shiftY })),
-    centerX: shiftX,
-    centerY: shiftY,
-    width,
-    height,
+    stickers: result.placed,
+    centerX: CENTER_X,
+    centerY: CENTER_Y,
+    width: POSTER_W,
+    height: POSTER_H,
   };
 }
 
@@ -248,7 +318,7 @@ function loadCorsImage(cdnUrl: string, rawUrl: string): Promise<HTMLImageElement
   return tryLoad(cdnUrl).then(img => img ?? tryLoad(rawUrl));
 }
 
-const INITIAL_LIMIT = 120;
+const INITIAL_LIMIT = 240;
 
 let cachedStickerDict: StickerDict | null = null;
 let stickerDictPromise: Promise<StickerDict | null> | null = null;
@@ -353,7 +423,7 @@ export function BirdStickerPoster({
   const [maskVersion, setMaskVersion] = useState(0);
   const repackTimer = useRef<number | undefined>(undefined);
   const stageRef = useRef<HTMLDivElement>(null);
-  const [stageWidth, setStageWidth] = useState(960);
+  const [stageWidth, setStageWidth] = useState(420);
 
   useEffect(() => {
     if (!dict) {
@@ -392,12 +462,11 @@ export function BirdStickerPoster({
     [matched, showAll],
   );
 
-  const aspect = stageWidth < 540 ? 0.85 : 1.15;
   const packed = useMemo(
-    () => packStickers(visible, seed, aspect, maskVersion),
-    [visible, seed, aspect, maskVersion],
+    () => packRectStickers(visible, seed, maskVersion),
+    [visible, seed, maskVersion],
   );
-  const scale = Math.min(1, stageWidth / packed.width);
+  const scale = stageWidth / packed.width;
 
   function scheduleRepack() {
     window.clearTimeout(repackTimer.current);
@@ -408,20 +477,21 @@ export function BirdStickerPoster({
     if (saving || !packed.stickers.length) return;
     setSaving(true);
     try {
+      // Exact 9:16 Full HD phone wallpaper resolution: 1080 x 1920
       const exportScale = 2;
-      const footerH = 84;
       const canvas = document.createElement("canvas");
-      canvas.width = packed.width * exportScale;
-      canvas.height = (packed.height + footerH) * exportScale;
+      canvas.width = packed.width * exportScale; // 1080
+      canvas.height = packed.height * exportScale; // 1920
       const ctx = canvas.getContext("2d")!;
       ctx.scale(exportScale, exportScale);
 
+      // Clean warm off-white poster paper background
       ctx.fillStyle = "#f7f6f2";
-      ctx.fillRect(0, 0, packed.width, packed.height + footerH);
+      ctx.fillRect(0, 0, packed.width, packed.height);
 
-      ctx.strokeStyle = "#e6e4dc";
-      ctx.lineWidth = 1.5;
-      ctx.strokeRect(12, 12, packed.width - 24, packed.height + footerH - 24);
+      ctx.strokeStyle = "#e4e1d8";
+      ctx.lineWidth = 1.25;
+      ctx.strokeRect(10, 10, packed.width - 20, packed.height - 20);
 
       const loaded = new Array<HTMLImageElement | null>(packed.stickers.length).fill(null);
       let idx = 0;
@@ -445,38 +515,46 @@ export function BirdStickerPoster({
         ctx.restore();
       }
 
+      // Center typography
       ctx.save();
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
       ctx.fillStyle = "#1a1d24";
-      ctx.font = "800 72px Arial, 'Noto Sans CJK KR', sans-serif";
-      ctx.fillText(String(visible.length), packed.centerX, packed.centerY - 16);
-      ctx.font = "600 17px Arial, 'Noto Sans CJK KR', sans-serif";
+      ctx.font = "800 58px Arial, 'Noto Sans CJK KR', sans-serif";
+      ctx.fillText(String(visible.length), packed.centerX, packed.centerY - 14);
+      ctx.font = "600 13px Arial, 'Noto Sans CJK KR', sans-serif";
       ctx.fillStyle = "#5c636e";
-      ctx.fillText(centerSubtitle, packed.centerX, packed.centerY + 30);
-      ctx.font = "500 12px Arial, 'Noto Sans CJK KR', sans-serif";
+      ctx.fillText(centerSubtitle, packed.centerX, packed.centerY + 23);
+      ctx.font = "500 11px Arial, 'Noto Sans CJK KR', sans-serif";
       ctx.fillStyle = "#818891";
-      const shortTitle = title.length > 26 ? title.slice(0, 25) + "…" : title;
-      ctx.fillText(shortTitle, packed.centerX, packed.centerY + 56);
+      const label = `${filterLabel} · ${period}`;
+      ctx.fillText(label.length > 32 ? label.slice(0, 31) + "…" : label, packed.centerX, packed.centerY + 43);
       ctx.restore();
 
+      // Embedded 9:16 bottom attribution band
       ctx.save();
+      ctx.strokeStyle = "#e6e3da";
+      ctx.lineWidth = 0.8;
+      ctx.beginPath();
+      ctx.moveTo(22, packed.height - FOOTER_BAND + 2);
+      ctx.lineTo(packed.width - 22, packed.height - FOOTER_BAND + 2);
+      ctx.stroke();
+
       ctx.textAlign = "center";
-      ctx.font = "500 11px Arial, 'Noto Sans CJK KR', sans-serif";
+      ctx.font = "500 9px Arial, 'Noto Sans CJK KR', sans-serif";
       ctx.fillStyle = "#6e685c";
       const footer = [
-        `${period} · ${filterLabel} · LiferAtlas`,
-        "Stickers: Bird Album / github.com/alchaincyf/huashu-bird-sticker (CC BY 4.0)",
+        `${title} · Stickers: Bird Album / huashu-bird-sticker (CC BY 4.0)`,
         "eBird / Cornell Lab과 무관한 비공식 도구 · 브라우저 로컬 처리",
       ];
       footer.forEach((line, i) =>
-        ctx.fillText(line, packed.width / 2, packed.height + 16 + i * 17, packed.width - 42),
+        ctx.fillText(line, packed.width / 2, packed.height - FOOTER_BAND + 20 + i * 15, packed.width - 36),
       );
       ctx.restore();
 
       const a = document.createElement("a");
       const safeName = `${title}-${filterLabel}`.replace(/[\\/:*?"<>|]/g, "-").slice(0, 44) || "lifer-atlas";
-      a.download = `${safeName}_포스터.png`;
+      a.download = `${safeName}_9x16_포스터.png`;
       a.href = canvas.toDataURL("image/png");
       a.click();
     } catch {
@@ -491,16 +569,27 @@ export function BirdStickerPoster({
 
   return (
     <div className="sticker-poster-wrap">
-      {matched.length > INITIAL_LIMIT && (
-        <div className="poster-toolbar poster-toolbar-end">
+      <div className="sticker-toolbar-actions sticker-toolbar-top">
+        <button type="button" className="board-shuffle" onClick={() => setSeed(s => s + 1)}>
+          <Shuffle size={14} />배치 섞기
+        </button>
+        <button type="button" className="primary" disabled={saving} onClick={downloadPng}>
+          <Download size={14} />
+          {saving ? "PNG 생성 중…" : "PNG 저장 (9:16)"}
+        </button>
+        {matched.length > INITIAL_LIMIT && (
           <button type="button" onClick={() => setShowAll(v => !v)}>
             <Sparkles size={14} />
-            {showAll ? `상위 ${INITIAL_LIMIT}종만` : `전체 ${matched.length}종 표시`}
+            {showAll ? `${INITIAL_LIMIT}종만` : `전체 ${matched.length}종`}
           </button>
-        </div>
-      )}
+        )}
+      </div>
 
-      <div className="sticker-stage-outer" ref={stageRef} style={{ height: Math.ceil(packed.height * scale) }}>
+      <div
+        className="sticker-stage-outer sticker-stage-phone"
+        ref={stageRef}
+        style={{ height: Math.ceil(packed.height * scale) }}
+      >
         <div
           className="sticker-stage"
           style={{
@@ -568,22 +657,18 @@ export function BirdStickerPoster({
               </div>
             );
           })}
+
+          <div className="sticker-stage-footer">
+            <span>{title} · Bird Album / huashu-bird-sticker (CC BY 4.0)</span>
+            <span>eBird 비공식 도구 · 브라우저 로컬 처리</span>
+          </div>
         </div>
       </div>
 
-      <div className="sticker-toolbar-actions">
-        <button type="button" className="board-shuffle" onClick={() => setSeed(s => s + 1)}>
-          <Shuffle size={14} />배치 섞기
-        </button>
-        <button type="button" className="primary" disabled={saving} onClick={downloadPng}>
-          <Download size={14} />
-          {saving ? "PNG 생성 중…" : "PNG 저장"}
-        </button>
-      </div>
       {preview}
 
       <p className="bird-board-credit">
-        스티커 출처:{" "}
+        9:16 스마트폰 배경화면 비율 (1080×1920 PNG) · 스티커 출처:{" "}
         <a href="https://birdalbum.com/" target="_blank" rel="noopener noreferrer">Bird Album</a> /{" "}
         <a href="https://github.com/alchaincyf/huashu-bird-sticker" target="_blank" rel="noopener noreferrer">huashu-bird-sticker</a>{" "}
         (<a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer">CC BY 4.0</a>)

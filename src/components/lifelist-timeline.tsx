@@ -64,7 +64,9 @@ export function LifeListTimeline({
   const [dict, setDict] = useState<StickerDict | null>(null);
   const [onlyActiveMonths, setOnlyActiveMonths] = useState(false);
   const [reverseOrder, setReverseOrder] = useState(true);
-  const [stickerSize, setStickerSize] = useState(60);
+  const [stickerSize, setStickerSize] = useState(() =>
+    typeof window !== "undefined" && window.innerWidth <= 640 ? 40 : 60,
+  );
   const [pickedDay, setPickedDay] = useState<{ iso: string; list: SummarySpecies[] } | null>(null);
   const dialogRef = useRef<HTMLDialogElement>(null);
 

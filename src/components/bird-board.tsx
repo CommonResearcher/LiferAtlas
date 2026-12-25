@@ -1,16 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Bird } from "lucide-react";
-import { useBirdPreview } from "./bird-preview";
 
-export type BoardSpecies = {
-  key?: string;
+type ThumbSpecies = {
   name: string;
   scientific?: string;
   english?: string;
-  url?: string;
-  spotsLabel: string;
-  date?: string;
-  badge?: string;
 };
 
 type PhotoResult = { src: string; original?: string; page?: string } | null;
@@ -88,11 +82,11 @@ async function fetchWikiSummary(lang: "en" | "ko", title: string): Promise<Photo
   }
 }
 
-export function photoKeyOf(species: Pick<BoardSpecies, "name" | "scientific" | "english">) {
+function photoKeyOf(species: ThumbSpecies) {
   return (species.scientific || species.english || species.name).toLowerCase();
 }
 
-export function loadBirdPhoto(species: Pick<BoardSpecies, "name" | "scientific" | "english">): Promise<PhotoResult> {
+function loadBirdPhoto(species: ThumbSpecies): Promise<PhotoResult> {
   loadStorageCache();
   const key = photoKeyOf(species);
   if (photoCache.has(key)) return Promise.resolve(photoCache.get(key) ?? null);
@@ -133,7 +127,7 @@ export function BirdThumb({
   scientific,
   english,
   expand,
-}: Pick<BoardSpecies, "name" | "scientific" | "english"> & {
+}: ThumbSpecies & {
   expand: (image: { name: string; src: string; original?: string }) => void;
 }) {
   const ref = useRef<HTMLSpanElement>(null);
@@ -203,139 +197,5 @@ export function BirdThumb({
         <Bird size={16} />
       )}
     </span>
-  );
-}
-
-const MAIN_PAGE_SIZE = 80;
-
-export function BirdPhotoBoard({
-  items,
-  mobileApp,
-}: {
-  items: BoardSpecies[];
-  mobileApp: boolean;
-}) {
-  const { events, preview } = useBirdPreview();
-  const [mainLimit, setMainLimit] = useState(MAIN_PAGE_SIZE);
-  const [chronoDir, setChronoDir] = useState<"asc" | "desc">("asc");
-  const [photos, setPhotos] = useState<Record<string, PhotoResult>>({});
-  const [broken, setBroken] = useState<Record<string, true>>({});
-
-  const orderedItems = useMemo(
-    () => (chronoDir === "asc" ? items : [...items].reverse()),
-    [items, chronoDir],
-  );
-  const visibleItems = useMemo(() => orderedItems.slice(0, mainLimit), [orderedItems, mainLimit]);
-  const visibleKey = visibleItems.map(photoKeyOf).join("|");
-
-  useEffect(() => {
-    loadStorageCache();
-    let alive = true;
-    const initial: Record<string, PhotoResult> = {};
-    const toFetch: BoardSpecies[] = [];
-    for (const s of visibleItems) {
-      const key = photoKeyOf(s);
-      if (photoCache.has(key)) initial[key] = photoCache.get(key) ?? null;
-      else toFetch.push(s);
-    }
-    if (Object.keys(initial).length) setPhotos(prev => ({ ...prev, ...initial }));
-    for (const s of toFetch) {
-      const key = photoKeyOf(s);
-      loadBirdPhoto(s).then(result => {
-        if (alive) setPhotos(prev => (prev[key] === result ? prev : { ...prev, [key]: result }));
-      });
-    }
-    return () => {
-      alive = false;
-    };
-  }, [visibleKey]);
-
-  if (!items.length) return null;
-
-  return (
-    <div className="bird-board-wrap">
-      {preview}
-      <div className="bird-board-meta">
-        <div className="zoom bird-view-switch" role="group" aria-label="정렬 순서">
-          <button type="button" aria-pressed={chronoDir === "asc"} onClick={() => setChronoDir("asc")}>
-            처음 본 순
-          </button>
-          <button type="button" aria-pressed={chronoDir === "desc"} onClick={() => setChronoDir("desc")}>
-            최근 본 순
-          </button>
-        </div>
-        <span className="bird-board-stat">
-          총 <b>{items.length}종</b>
-        </span>
-      </div>
-
-      <div className="bird-board bird-board-chrono" data-tier="3">
-        {visibleItems.map(s => {
-          const key = photoKeyOf(s);
-          const tileKey = s.key ?? s.name;
-          const photo = photos[key];
-          const showImg = !!photo?.src && !broken[key];
-          const subEnglish = s.english && s.english !== s.name ? s.english : undefined;
-          const tooltip = [s.name, subEnglish, s.scientific, s.badge, s.spotsLabel].filter(Boolean).join(" · ");
-          const hue = fallbackHue(s.name);
-          const body = (
-            <>
-              {showImg ? (
-                <img
-                  src={photo.src}
-                  alt={s.name}
-                  loading="lazy"
-                  referrerPolicy="no-referrer"
-                  onError={() => setBroken(prev => ({ ...prev, [key]: true }))}
-                />
-              ) : (
-                <div
-                  className="bird-tile-fallback"
-                  style={{ background: `linear-gradient(145deg, hsl(${hue} 42% 92%), hsl(${hue + 14} 38% 82%))` }}
-                >
-                  <Bird size={32} />
-                </div>
-              )}
-              <div className="bird-tile-overlay">
-                <strong>{s.name}</strong>
-                {subEnglish && (
-                  <span className="bird-tile-sub" lang="en">
-                    {subEnglish}
-                  </span>
-                )}
-                {!subEnglish && s.scientific && <em>{s.scientific}</em>}
-                {s.badge && <span className="bird-tile-pct">{s.badge}</span>}
-              </div>
-            </>
-          );
-          return s.url ? (
-            <a
-              key={tileKey}
-              className="bird-tile tier-3"
-              href={s.url}
-              target={mobileApp ? undefined : "_blank"}
-              rel="noopener noreferrer"
-              aria-label={tooltip}
-              {...events(s)}
-            >
-              {body}
-            </a>
-          ) : (
-            <div key={tileKey} className="bird-tile tier-3" aria-label={tooltip} {...events(s)}>
-              {body}
-            </div>
-          );
-        })}
-      </div>
-
-      {orderedItems.length > visibleItems.length && (
-        <div className="bird-board-more">
-          <button type="button" onClick={() => setMainLimit(n => n + MAIN_PAGE_SIZE)}>
-            나머지 {orderedItems.length - visibleItems.length}종 더 보기
-          </button>
-        </div>
-      )}
-      <p className="bird-board-credit">사진 출처: Wikipedia / Wikimedia Commons (각 문서의 CC 라이선스를 따릅니다)</p>
-    </div>
   );
 }

@@ -93,7 +93,9 @@ export default function LifeListMap({
   const tileRef = useRef<L.TileLayer | null>(null);
   const layerRef = useRef<L.LayerGroup | null>(null);
   const [dict, setDict] = useState<StickerDict | null>(null);
-  const [stickerSize, setStickerSize] = useState(80);
+  const [stickerSize, setStickerSize] = useState(() =>
+    typeof window !== "undefined" && window.innerWidth <= 640 ? 52 : 80,
+  );
   const [mapStyle, setMapStyle] = useState<MapStyleId>(loadMapStyle);
   const [fullscreen, setFullscreen] = useState(false);
   const [selectedCluster, setSelectedCluster] = useState<Cluster | null>(null);
@@ -182,11 +184,13 @@ export default function LifeListMap({
       attributionControl: true,
       zoomControl: true,
       worldCopyJump: true,
-      minZoom: 2,
+      minZoom: 0.5,
+      zoomSnap: 0.25,
     });
     mapRef.current = m;
     m.attributionControl.setPrefix(false);
     layerRef.current = L.layerGroup().addTo(m);
+    m.on("click", () => setSelectedCluster(null));
     m.setView([25, 120], 3, { animate: false });
     const ro = new ResizeObserver(() => m.invalidateSize());
     ro.observe(host.current);
@@ -220,9 +224,10 @@ export default function LifeListMap({
   function fitView() {
     const m = mapRef.current;
     if (!m || !located.length) return;
+    const pad = window.innerWidth <= 640 ? 24 : 44;
     const bounds = L.latLngBounds(located.map(e => L.latLng(e.point.lat, e.point.lon)));
     if (bounds.isValid()) {
-      m.fitBounds(bounds, { padding: [44, 44], maxZoom: country ? 11 : 5, animate: false });
+      m.fitBounds(bounds, { padding: [pad, pad], maxZoom: country ? 11 : 5, animate: false });
     }
   }
 
@@ -394,7 +399,10 @@ export default function LifeListMap({
           iconAnchor: [boxSize / 2, boxSize / 2],
         }),
       });
-      marker.on("click", () => setSelectedCluster(cluster));
+      marker.on("click", e => {
+        L.DomEvent.stopPropagation(e);
+        setSelectedCluster(cluster);
+      });
       marker.addTo(layer);
     }
   }, [clusters, dict, stickerSize]);
