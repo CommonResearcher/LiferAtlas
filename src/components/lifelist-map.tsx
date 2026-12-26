@@ -3,6 +3,7 @@ import L from "leaflet";
 import "leaflet/dist/leaflet.css";
 import { Bird, ExternalLink, Layers, LocateFixed, Maximize2, Minimize2, RotateCcw, SlidersHorizontal, X } from "lucide-react";
 import { loadStickerDict, stickerUrlsForCode, type StickerDict } from "./bird-stickers";
+import { loadThumbStickerUrl } from "../lib/sticker-loader";
 import { coordsForRegion } from "../lib/region-coords";
 import {
   getCachedSizeDict,
@@ -334,7 +335,11 @@ export default function LifeListMap({
     const layer = layerRef.current;
     const map = mapRef.current;
     if (!layer) return;
+    let alive = true;
     layer.clearLayers();
+
+    const thumbMaxPx = mobileApp ? 96 : 128;
+    const maxRosette = mobileApp ? 10 : 20;
 
     const birdSizePx = (sp: SummarySpecies) => {
       const cm = speciesSizeCm(sizes, sp.code, refSizeCm);
@@ -346,19 +351,22 @@ export default function LifeListMap({
       const urls = dict ? stickerUrlsForCode(dict, sp.code) : null;
       if (urls) {
         const img = document.createElement("img");
-        img.src = urls.cdnUrl;
         img.alt = sp.displayName;
         img.title = sp.displayName;
         img.width = sizePx;
         img.height = sizePx;
         img.style.width = `${sizePx}px`;
         img.style.height = `${sizePx}px`;
-        img.loading = "lazy";
+        img.decoding = "async";
         img.referrerPolicy = "no-referrer";
         img.onerror = () => {
-          if (img.src !== urls.rawUrl) img.src = urls.rawUrl;
-          else img.style.display = "none";
+          img.style.display = "none";
         };
+        loadThumbStickerUrl(urls.cdnUrl, urls.rawUrl, thumbMaxPx).then(thumbUrl => {
+          if (!alive) return;
+          if (thumbUrl) img.src = thumbUrl;
+          else img.style.display = "none";
+        });
         return img;
       }
       const fallback = document.createElement("span");
@@ -398,7 +406,8 @@ export default function LifeListMap({
             ]
           : cluster.items;
 
-        const shown = ordered;
+        const shown = ordered.length > maxRosette ? ordered.slice(0, maxRosette) : ordered;
+        const hiddenCount = total - shown.length;
         const n = shown.length;
 
         const sized = shown
@@ -471,6 +480,13 @@ export default function LifeListMap({
           node.appendChild(slot);
         });
 
+        if (hiddenCount > 0) {
+          const badge = document.createElement("span");
+          badge.className = "lifelist-map-more-badge";
+          badge.textContent = `+${hiddenCount}`;
+          node.appendChild(badge);
+        }
+
         let holdTimer: number | undefined;
         let startPt: { x: number; y: number } | null = null;
         let isHolding = false;
@@ -529,7 +545,11 @@ export default function LifeListMap({
       });
       marker.addTo(layer);
     }
-  }, [clusters, dict, sizes, refSizeCm, stickerSize, sizeWeight, restGap, restScale, hoverGap]);
+
+    return () => {
+      alive = false;
+    };
+  }, [clusters, dict, sizes, refSizeCm, stickerSize, sizeWeight, restGap, restScale, hoverGap, mobileApp]);
 
   function resetGroupSettings() {
     setRestGap(DEFAULT_REST_GAP);

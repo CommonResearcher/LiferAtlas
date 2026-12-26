@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { Bird, Download, Shuffle, Sparkles, X } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Bird, Download, Share2, Shuffle, Sparkles, X } from "lucide-react";
 import { useBirdPreview } from "./bird-preview";
 import {
   getCachedSizeDict,
@@ -9,6 +9,7 @@ import {
   speciesSizeCm,
   type SizeDict,
 } from "../lib/species-sizes";
+import { containRect, loadCorsStickerImage, loadThumbStickerUrl } from "../lib/sticker-loader";
 
 export type StickerSpecies = {
   key?: string;
@@ -71,28 +72,18 @@ const POSTER_RATIOS: Record<PosterRatioId, PosterDims> = {
 
 const MASK_RES = 28;
 const alphaMaskCache = new Map<string, AlphaMask>();
-
-function containRect(natW: number, natH: number, boxSize: number): { x: number; y: number; w: number; h: number } {
-  if (natW <= 0 || natH <= 0) {
-    return { x: 0, y: 0, w: boxSize, h: boxSize };
-  }
-  const s = Math.min(boxSize / natW, boxSize / natH);
-  const w = natW * s;
-  const h = natH * s;
-  return {
-    x: (boxSize - w) / 2,
-    y: (boxSize - h) / 2,
-    w,
-    h,
-  };
-}
+let sharedMaskCanvas: HTMLCanvasElement | null = null;
+let sharedMaskCtx: CanvasRenderingContext2D | null = null;
 
 function extractAlphaMask(img: HTMLImageElement): AlphaMask | null {
   try {
-    const canvas = document.createElement("canvas");
-    canvas.width = MASK_RES;
-    canvas.height = MASK_RES;
-    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    if (!sharedMaskCanvas) {
+      sharedMaskCanvas = document.createElement("canvas");
+      sharedMaskCanvas.width = MASK_RES;
+      sharedMaskCanvas.height = MASK_RES;
+      sharedMaskCtx = sharedMaskCanvas.getContext("2d", { willReadFrequently: true });
+    }
+    const ctx = sharedMaskCtx;
     if (!ctx) return null;
     ctx.clearRect(0, 0, MASK_RES, MASK_RES);
     const fit = containRect(img.naturalWidth, img.naturalHeight, MASK_RES);
@@ -170,6 +161,8 @@ type GridSpec = {
   centerGY: number;
   candX: number[];
   candY: number[];
+  candCenter: Float32Array;
+  candEdge: Float32Array;
 };
 
 const gridSpecCache = new Map<string, GridSpec>();
@@ -192,6 +185,10 @@ function getGridSpec(width: number, height: number): GridSpec {
   const centerGX = Math.round(centerX / CELL);
   const centerGY = Math.round(centerY / CELL);
 
+  const halfW = Math.max(1, (maxGX - minGX) / 2);
+  const halfH = Math.max(1, (maxGY - minGY) / 2);
+  const scaleRef = (halfW + halfH) / 2;
+
   const candX: number[] = [];
   const candY: number[] = [];
   for (let gy = minGY + 2; gy <= maxGY - 2; gy += 3) {
@@ -199,6 +196,16 @@ function getGridSpec(width: number, height: number): GridSpec {
       candX.push(gx);
       candY.push(gy);
     }
+  }
+
+  const candCenter = new Float32Array(candX.length);
+  const candEdge = new Float32Array(candX.length);
+  for (let i = 0; i < candX.length; i++) {
+    const nx = (candX[i] - centerGX) / halfW;
+    const ny = (candY[i] - centerGY) / halfH;
+    candCenter[i] = scaleRef * Math.sqrt(nx * nx + ny * ny);
+    const boxR = Math.max(Math.abs(nx), Math.abs(ny));
+    candEdge[i] = scaleRef * Math.max(0, 1 - boxR);
   }
 
   const spec: GridSpec = {
@@ -218,6 +225,8 @@ function getGridSpec(width: number, height: number): GridSpec {
     centerGY,
     candX,
     candY,
+    candCenter,
+    candEdge,
   };
   gridSpecCache.set(cacheKey, spec);
   return spec;
@@ -360,29 +369,23 @@ function findNearestFreeCell(
   }
 
   const { mode, weight } = radialBias;
-  const halfW = Math.max(1, (spec.maxGX - spec.minGX) / 2);
-  const halfH = Math.max(1, (spec.maxGY - spec.minGY) / 2);
-  const scaleRef = (halfW + halfH) / 2;
+  const radTable = mode === "center" ? spec.candCenter : spec.candEdge;
 
   for (let idx = 0; idx < count; idx++) {
+    const radTerm = weight * radTable[idx];
+    if (radTerm >= bestScore) continue;
     const gx = spec.candX[idx];
     const gy = spec.candY[idx];
     const dx = gx - targetGX;
     const dy = gy - targetGY;
-    let score = Math.sqrt(dx * dx + dy * dy);
-    const nx = (gx - spec.centerGX) / halfW;
-    const ny = (gy - spec.centerGY) / halfH;
-    if (mode === "center") {
-      score += weight * scaleRef * Math.sqrt(nx * nx + ny * ny);
-    } else {
-      const boxR = Math.max(Math.abs(nx), Math.abs(ny));
-      score += weight * scaleRef * Math.max(0, 1 - boxR);
-    }
-    if (score >= bestScore) continue;
+    const rem = bestScore - radTerm;
+    if (dx >= rem || -dx >= rem || dy >= rem || -dy >= rem) continue;
+    const d2 = dx * dx + dy * dy;
+    if (d2 >= rem * rem) continue;
     if (!collidesAt(occ, spec, gx, gy, offsets)) {
       bestGX = gx;
       bestGY = gy;
-      bestScore = score;
+      bestScore = radTerm + Math.sqrt(d2);
     }
   }
   return bestGX >= 0 ? [bestGX, bestGY] : null;
@@ -704,19 +707,35 @@ function packRectStickers(
   };
 }
 
-function loadCorsImage(cdnUrl: string, rawUrl: string): Promise<HTMLImageElement | null> {
-  const tryLoad = (url: string) =>
-    new Promise<HTMLImageElement | null>(resolve => {
-      const img = new Image();
-      img.crossOrigin = "anonymous";
-      img.onload = () => resolve(img);
-      img.onerror = () => resolve(null);
-      img.src = url;
-    });
-  return tryLoad(cdnUrl).then(img => img ?? tryLoad(rawUrl));
-}
-
 const INITIAL_LIMIT = 240;
+const ATLAS_DIM = 2048;
+
+type AtlasSlot = {
+  sx: number;
+  sy: number;
+};
+
+type SpriteAtlas = {
+  canvas: HTMLCanvasElement;
+  ctx: CanvasRenderingContext2D;
+  cols: number;
+  cell: number;
+  slots: Map<string, AtlasSlot>;
+  nextIdx: number;
+};
+
+type SavedPosterExport = {
+  url: string;
+  file: File;
+  filename: string;
+};
+
+function atlasGridForCount(count: number): { cols: number; cell: number } {
+  const n = Math.max(1, count);
+  const cols = n <= 64 ? 8 : n <= 256 ? 16 : n <= 484 ? 22 : n <= 900 ? 30 : Math.ceil(Math.sqrt(n));
+  const cell = Math.max(36, Math.floor(ATLAS_DIM / cols));
+  return { cols, cell };
+}
 
 let cachedStickerDict: StickerDict | null = null;
 let stickerDictPromise: Promise<StickerDict | null> | null = null;
@@ -751,12 +770,10 @@ export function BirdStickerThumb({
   name: string;
   expand: (src: string) => void;
 }) {
+  const ref = useRef<HTMLSpanElement>(null);
   const [dict, setDict] = useState<StickerDict | null>(() => cachedStickerDict);
-  const [stage, setStage] = useState<0 | 1 | 2>(0);
-
-  useEffect(() => {
-    setStage(0);
-  }, [code]);
+  const [thumbSrc, setThumbSrc] = useState<string>("");
+  const [failed, setFailed] = useState(false);
 
   useEffect(() => {
     if (dict || !code) return;
@@ -770,23 +787,61 @@ export function BirdStickerThumb({
   }, [dict, code]);
 
   const urls = dict ? stickerUrlsForCode(dict, code) : null;
-  const src = urls ? (stage === 0 ? urls.cdnUrl : stage === 1 ? urls.rawUrl : "") : "";
+
+  useEffect(() => {
+    setThumbSrc("");
+    setFailed(false);
+    if (!urls) return;
+    let alive = true;
+    const load = () => {
+      loadThumbStickerUrl(urls.cdnUrl, urls.rawUrl, 128).then(res => {
+        if (!alive) return;
+        if (res) setThumbSrc(res);
+        else setFailed(true);
+      });
+    };
+    const el = ref.current;
+    if (!el || typeof IntersectionObserver === "undefined") {
+      load();
+      return () => {
+        alive = false;
+      };
+    }
+    const observer = new IntersectionObserver(
+      entries => {
+        if (entries.some(e => e.isIntersecting)) {
+          observer.disconnect();
+          load();
+        }
+      },
+      { rootMargin: "180px 0px" },
+    );
+    observer.observe(el);
+    return () => {
+      alive = false;
+      observer.disconnect();
+    };
+  }, [urls?.cdnUrl, urls?.rawUrl]);
+
+  const showImg = Boolean(thumbSrc) && !failed;
+  const expandSrc = urls?.cdnUrl || thumbSrc;
 
   return (
-    <span className="bird-sticker-thumb" aria-hidden={!src}>
-      {src ? (
+    <span ref={ref} className="bird-sticker-thumb" aria-hidden={!showImg}>
+      {showImg ? (
         <button
           type="button"
           aria-label={name + " 스티커 확대"}
           aria-haspopup="dialog"
-          onClick={() => expand(src)}
+          onClick={() => expand(expandSrc)}
         >
           <img
-            src={src}
+            src={thumbSrc}
             alt=""
             loading="lazy"
+            decoding="async"
             referrerPolicy="no-referrer"
-            onError={() => setStage(prev => (prev === 0 ? 1 : 2))}
+            onError={() => setFailed(true)}
           />
         </button>
       ) : (
@@ -846,16 +901,21 @@ export function BirdStickerPoster({
   const [ratio, setRatio] = useState<PosterRatioId>("9:16");
   const [showAll, setShowAll] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [savedExport, setSavedExport] = useState<SavedPosterExport | null>(null);
+  const saveDialogRef = useRef<HTMLDialogElement>(null);
   const { events, preview } = useBirdPreview();
-  const [fallbackSet, setFallbackSet] = useState<Record<string, true>>({});
-  const [hiddenSet, setHiddenSet] = useState<Record<string, true>>({});
   const [maskVersion, setMaskVersion] = useState(0);
+  const [atlasTick, setAtlasTick] = useState(0);
   const [customPositions, setCustomPositions] = useState<Record<string, { x: number; y: number }> | null>(null);
   const [draggingKey, setDraggingKey] = useState<string | null>(null);
+  const [hoveredKey, setHoveredKey] = useState<string | null>(null);
   const dragRef = useRef<DragSession | null>(null);
   const suppressClickKey = useRef<string | null>(null);
   const repackTimer = useRef<number | undefined>(undefined);
+  const drawRafRef = useRef<number | undefined>(undefined);
   const stageRef = useRef<HTMLDivElement>(null);
+  const stageCanvasRef = useRef<HTMLCanvasElement>(null);
+  const atlasRef = useRef<SpriteAtlas | null>(null);
   const [stageWidth, setStageWidth] = useState(420);
 
   const ratioCfg = POSTER_RATIOS[ratio];
@@ -872,8 +932,60 @@ export function BirdStickerPoster({
         if (loaded) setSizes(loaded);
       });
     }
-    return () => window.clearTimeout(repackTimer.current);
+    return () => {
+      window.clearTimeout(repackTimer.current);
+      if (drawRafRef.current !== undefined) window.cancelAnimationFrame(drawRafRef.current);
+    };
   }, [dict, sizes]);
+
+  // Free GPU canvas backing stores promptly on unmount (critical for iOS Safari Jetsam).
+  useEffect(() => {
+    return () => {
+      const atlas = atlasRef.current;
+      if (atlas) {
+        atlas.canvas.width = 0;
+        atlas.canvas.height = 0;
+        atlas.slots.clear();
+        atlasRef.current = null;
+      }
+      const sc = stageCanvasRef.current;
+      if (sc) {
+        sc.width = 0;
+        sc.height = 0;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    const el = saveDialogRef.current;
+    if (!el) return;
+    if (savedExport && !el.open) el.showModal();
+    else if (!savedExport && el.open) el.close();
+  }, [savedExport]);
+
+  const closeSaveDialog = useCallback(() => {
+    setSavedExport(prev => {
+      if (prev) {
+        try {
+          URL.revokeObjectURL(prev.url);
+        } catch {}
+      }
+      return null;
+    });
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      setSavedExport(prev => {
+        if (prev) {
+          try {
+            URL.revokeObjectURL(prev.url);
+          } catch {}
+        }
+        return null;
+      });
+    };
+  }, []);
 
   useEffect(() => {
     const el = stageRef.current;
@@ -912,6 +1024,7 @@ export function BirdStickerPoster({
   useEffect(() => {
     setCustomPositions(null);
     setDraggingKey(null);
+    setHoveredKey(null);
   }, [visibleSig]);
 
   const packed = useMemo(
@@ -930,10 +1043,172 @@ export function BirdStickerPoster({
 
   const scale = stageWidth / packed.width;
 
-  function scheduleRepack() {
+  const scheduleRepack = useCallback((count: number) => {
     window.clearTimeout(repackTimer.current);
-    repackTimer.current = window.setTimeout(() => setMaskVersion(v => v + 1), 180);
-  }
+    const delay = count > 180 ? 520 : 220;
+    repackTimer.current = window.setTimeout(() => setMaskVersion(v => v + 1), delay);
+  }, []);
+
+  // Stream-load visible stickers into a single reusable 2048x2048 sprite atlas canvas.
+  // Each full-resolution Image is released immediately after blitting + alpha-mask extraction,
+  // keeping GPU memory ~24MB even with 400-1000+ species on iOS Safari.
+  useEffect(() => {
+    if (!visible.length) return;
+    let alive = true;
+    const { cols, cell } = atlasGridForCount(visible.length);
+
+    let atlas = atlasRef.current;
+    if (!atlas) {
+      const canvas = document.createElement("canvas");
+      canvas.width = cols * cell;
+      canvas.height = cols * cell;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return;
+      atlas = { canvas, ctx, cols, cell, slots: new Map(), nextIdx: 0 };
+      atlasRef.current = atlas;
+    } else if (atlas.cols !== cols || atlas.cell !== cell || atlas.nextIdx + visible.length > atlas.cols * atlas.cols) {
+      const targetDim = cols * cell;
+      if (atlas.canvas.width !== targetDim || atlas.canvas.height !== targetDim) {
+        atlas.canvas.width = targetDim;
+        atlas.canvas.height = targetDim;
+      } else {
+        atlas.ctx.clearRect(0, 0, targetDim, targetDim);
+      }
+      atlas.cols = cols;
+      atlas.cell = cell;
+      atlas.slots.clear();
+      atlas.nextIdx = 0;
+    }
+
+    const toLoad: { key: string; cdnUrl: string; rawUrl: string }[] = [];
+    const seen = new Set<string>();
+    for (const v of visible) {
+      const key = v.species.key ?? v.species.name;
+      if (seen.has(key) || atlas.slots.has(key)) continue;
+      seen.add(key);
+      toLoad.push({ key, cdnUrl: v.cdnUrl, rawUrl: v.rawUrl });
+    }
+
+    if (!toLoad.length) {
+      setAtlasTick(t => t + 1);
+      return;
+    }
+
+    let pendingRedraw = false;
+    const bumpDraw = () => {
+      if (pendingRedraw || !alive) return;
+      pendingRedraw = true;
+      drawRafRef.current = window.requestAnimationFrame(() => {
+        pendingRedraw = false;
+        if (alive) setAtlasTick(t => t + 1);
+      });
+    };
+
+    const currentAtlas = atlas;
+    const capacity = currentAtlas.cols * currentAtlas.cols;
+
+    for (const item of toLoad) {
+      loadCorsStickerImage(item.cdnUrl, item.rawUrl).then(img => {
+        if (!alive || !img) {
+          if (img) img.src = "";
+          return;
+        }
+        if (atlasRef.current !== currentAtlas || currentAtlas.slots.has(item.key)) {
+          img.src = "";
+          return;
+        }
+        if (!alphaMaskCache.has(item.key)) {
+          const mask = extractAlphaMask(img);
+          if (mask) {
+            alphaMaskCache.set(item.key, mask);
+            scheduleRepack(visible.length);
+          }
+        }
+        if (currentAtlas.nextIdx < capacity) {
+          const idx = currentAtlas.nextIdx++;
+          const col = idx % currentAtlas.cols;
+          const row = Math.floor(idx / currentAtlas.cols);
+          const sx = col * currentAtlas.cell;
+          const sy = row * currentAtlas.cell;
+          const fit = containRect(img.naturalWidth, img.naturalHeight, currentAtlas.cell);
+          currentAtlas.ctx.clearRect(sx, sy, currentAtlas.cell, currentAtlas.cell);
+          currentAtlas.ctx.drawImage(img, sx + fit.x, sy + fit.y, fit.w, fit.h);
+          currentAtlas.slots.set(item.key, { sx, sy });
+          bumpDraw();
+        }
+        // Release decoded full-resolution bitmap immediately.
+        img.src = "";
+      });
+    }
+
+    return () => {
+      alive = false;
+    };
+  }, [visible, scheduleRepack]);
+
+  // Draw the entire poster onto a single crisp hardware-accelerated canvas.
+  useEffect(() => {
+    const canvas = stageCanvasRef.current;
+    if (!canvas) return;
+    const dpr = Math.min(2, Math.max(1, window.devicePixelRatio || 1));
+    const targetW = Math.round(packed.width * dpr);
+    const targetH = Math.round(packed.height * dpr);
+    if (canvas.width !== targetW || canvas.height !== targetH) {
+      canvas.width = targetW;
+      canvas.height = targetH;
+    }
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.fillStyle = "#f7f6f2";
+    ctx.fillRect(0, 0, packed.width, packed.height);
+
+    const atlas = atlasRef.current;
+    if (!atlas) return;
+
+    let topSticker: PackedSticker | null = null;
+    let topMode: "drag" | "hover" | null = null;
+
+    for (const st of displayStickers) {
+      const key = st.species.key ?? st.species.name;
+      if (key === draggingKey) {
+        topSticker = st;
+        topMode = "drag";
+        continue;
+      }
+      if (!draggingKey && key === hoveredKey) {
+        topSticker = st;
+        topMode = "hover";
+        continue;
+      }
+      const slot = atlas.slots.get(key);
+      if (!slot) continue;
+      ctx.save();
+      ctx.translate(st.x, st.y);
+      ctx.rotate((st.rotate * Math.PI) / 180);
+      ctx.drawImage(atlas.canvas, slot.sx, slot.sy, atlas.cell, atlas.cell, -st.size / 2, -st.size / 2, st.size, st.size);
+      ctx.restore();
+    }
+
+    if (topSticker) {
+      const key = topSticker.species.key ?? topSticker.species.name;
+      const slot = atlas.slots.get(key);
+      if (slot) {
+        const boost = topMode === "drag" ? 1.14 : 1.1;
+        const sz = topSticker.size * boost;
+        ctx.save();
+        ctx.translate(topSticker.x, topSticker.y);
+        if (topMode === "drag") {
+          ctx.shadowColor = "rgba(15, 34, 48, 0.28)";
+          ctx.shadowBlur = 14;
+          ctx.shadowOffsetY = 7;
+        }
+        ctx.drawImage(atlas.canvas, slot.sx, slot.sy, atlas.cell, atlas.cell, -sz / 2, -sz / 2, sz, sz);
+        ctx.restore();
+      }
+    }
+  }, [displayStickers, packed.width, packed.height, atlasTick, draggingKey, hoveredKey]);
 
   function finishDrag(e?: React.PointerEvent<HTMLElement>) {
     const sess = dragRef.current;
@@ -994,15 +1269,33 @@ export function BirdStickerPoster({
     setCustomPositions(nextPositions);
   }
 
+  async function shareSavedExport(exp: SavedPosterExport): Promise<boolean> {
+    if (typeof navigator === "undefined" || typeof navigator.share !== "function") return false;
+    try {
+      if (typeof navigator.canShare === "function" && !navigator.canShare({ files: [exp.file] })) {
+        return false;
+      }
+      await navigator.share({ files: [exp.file], title: exp.filename });
+      return true;
+    } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") {
+        return true;
+      }
+      return false;
+    }
+  }
+
   async function downloadPng() {
     if (saving || !displayStickers.length) return;
     setSaving(true);
+    let exportCanvas: HTMLCanvasElement | null = null;
     try {
       const exportScale = 2;
-      const canvas = document.createElement("canvas");
-      canvas.width = packed.width * exportScale;
-      canvas.height = packed.height * exportScale;
-      const ctx = canvas.getContext("2d")!;
+      exportCanvas = document.createElement("canvas");
+      exportCanvas.width = packed.width * exportScale;
+      exportCanvas.height = packed.height * exportScale;
+      const ctx = exportCanvas.getContext("2d");
+      if (!ctx) throw new Error("Canvas context unavailable");
       ctx.scale(exportScale, exportScale);
 
       ctx.fillStyle = "#f7f6f2";
@@ -1012,27 +1305,50 @@ export function BirdStickerPoster({
       ctx.lineWidth = 1.25;
       ctx.strokeRect(10, 10, packed.width - 20, packed.height - 20);
 
-      const loaded = new Array<HTMLImageElement | null>(displayStickers.length).fill(null);
-      let idx = 0;
-      const workers = Array.from({ length: 8 }, async () => {
-        while (idx < displayStickers.length) {
-          const i = idx++;
-          const st = displayStickers[i];
-          loaded[i] = await loadCorsImage(st.cdnUrl, st.rawUrl);
-        }
-      });
-      await Promise.all(workers);
+      const atlas = atlasRef.current;
+      // Draw in small sequential chunks so at most 6 full-res images exist in memory at once.
+      const CHUNK = 6;
+      for (let start = 0; start < displayStickers.length; start += CHUNK) {
+        const slice = displayStickers.slice(start, start + CHUNK);
+        const fetched = await Promise.all(
+          slice.map(async st => {
+            const key = st.species.key ?? st.species.name;
+            const slot = atlas?.slots.get(key);
+            if (atlas && slot && st.size * exportScale <= atlas.cell * 1.15) {
+              return { st, slot, img: null as HTMLImageElement | null };
+            }
+            const img = await loadCorsStickerImage(st.cdnUrl, st.rawUrl);
+            return { st, slot, img };
+          }),
+        );
 
-      for (let i = 0; i < displayStickers.length; i++) {
-        const st = displayStickers[i];
-        const img = loaded[i];
-        if (!img) continue;
-        const fit = containRect(img.naturalWidth, img.naturalHeight, st.size);
-        ctx.save();
-        ctx.translate(st.x, st.y);
-        ctx.rotate((st.rotate * Math.PI) / 180);
-        ctx.drawImage(img, -st.size / 2 + fit.x, -st.size / 2 + fit.y, fit.w, fit.h);
-        ctx.restore();
+        for (const { st, slot, img } of fetched) {
+          if (img) {
+            const fit = containRect(img.naturalWidth, img.naturalHeight, st.size);
+            ctx.save();
+            ctx.translate(st.x, st.y);
+            ctx.rotate((st.rotate * Math.PI) / 180);
+            ctx.drawImage(img, -st.size / 2 + fit.x, -st.size / 2 + fit.y, fit.w, fit.h);
+            ctx.restore();
+            img.src = "";
+          } else if (atlas && slot) {
+            ctx.save();
+            ctx.translate(st.x, st.y);
+            ctx.rotate((st.rotate * Math.PI) / 180);
+            ctx.drawImage(
+              atlas.canvas,
+              slot.sx,
+              slot.sy,
+              atlas.cell,
+              atlas.cell,
+              -st.size / 2,
+              -st.size / 2,
+              st.size,
+              st.size,
+            );
+            ctx.restore();
+          }
+        }
       }
 
       ctx.save();
@@ -1050,14 +1366,58 @@ export function BirdStickerPoster({
       ctx.fillText(label.length > 32 ? label.slice(0, 31) + "…" : label, packed.centerX, packed.centerY + 43);
       ctx.restore();
 
-      const a = document.createElement("a");
+      const blob = await new Promise<Blob | null>(resolve => exportCanvas!.toBlob(b => resolve(b), "image/png"));
+      // Release export canvas backing store immediately before sharing/downloading.
+      exportCanvas.width = 0;
+      exportCanvas.height = 0;
+      exportCanvas = null;
+
+      if (!blob) throw new Error("PNG 인코딩 실패");
+
       const safeName = `${title}-${filterLabel}`.replace(/[\\/:*?"<>|]/g, "-").slice(0, 44) || "lifer-atlas";
-      a.download = `${safeName}_${ratioCfg.fileTag}_포스터.png`;
-      a.href = canvas.toDataURL("image/png");
-      a.click();
+      const filename = `${safeName}_${ratioCfg.fileTag}_포스터.png`;
+      const blobUrl = URL.createObjectURL(blob);
+      const isTouchMobile =
+        mobileApp || (typeof navigator !== "undefined" && /iPhone|iPad|iPod|Android/i.test(navigator.userAgent));
+
+      if (isTouchMobile) {
+        const file = new File([blob], filename, { type: "image/png" });
+        const exp: SavedPosterExport = { url: blobUrl, file, filename };
+        // Try native Share Sheet immediately if user gesture is still active;
+        // if expired or unsupported (common on iOS Safari after async loads), show save modal.
+        const shared = await shareSavedExport(exp);
+        if (shared) {
+          URL.revokeObjectURL(blobUrl);
+        } else {
+          setSavedExport(prev => {
+            if (prev) {
+              try {
+                URL.revokeObjectURL(prev.url);
+              } catch {}
+            }
+            return exp;
+          });
+        }
+      } else {
+        const a = document.createElement("a");
+        a.download = filename;
+        a.href = blobUrl;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        window.setTimeout(() => {
+          try {
+            URL.revokeObjectURL(blobUrl);
+          } catch {}
+        }, 15000);
+      }
     } catch {
       alert("PNG 포스터 저장 중 오류가 발생했습니다.");
     } finally {
+      if (exportCanvas) {
+        exportCanvas.width = 0;
+        exportCanvas.height = 0;
+      }
       setSaving(false);
     }
   }
@@ -1130,6 +1490,13 @@ export function BirdStickerPoster({
                 transform: `translateX(-50%) scale(${scale})`,
               }}
             >
+              <canvas
+                ref={stageCanvasRef}
+                className="sticker-stage-canvas"
+                aria-hidden="true"
+                style={{ width: packed.width, height: packed.height }}
+              />
+
               <div className="sticker-center" style={{ left: packed.centerX, top: packed.centerY }}>
                 <div className="sticker-center-num">{visible.length}</div>
                 <div className="sticker-center-sub">{centerSubtitle.replaceAll(" ", "")}</div>
@@ -1138,9 +1505,7 @@ export function BirdStickerPoster({
 
               {displayStickers.map(st => {
                 const key = st.species.key ?? st.species.name;
-                if (hiddenSet[key]) return null;
                 const isDragging = draggingKey === key;
-                const src = fallbackSet[key] ? st.rawUrl : st.cdnUrl;
                 const subEnglish =
                   st.species.english && st.species.english !== st.species.name ? st.species.english : undefined;
                 const label = [
@@ -1156,11 +1521,10 @@ export function BirdStickerPoster({
                   top: st.y - st.size / 2,
                   width: st.size,
                   height: st.size,
-                  "--rot": `${st.rotate}deg`,
                 } as React.CSSProperties;
                 const previewEv = events(st.species);
                 const commonProps = {
-                  className: "sticker-item",
+                  className: "sticker-item sticker-hitbox",
                   style,
                   "aria-label": label,
                   "data-dragging": isDragging ? "true" : undefined,
@@ -1179,10 +1543,16 @@ export function BirdStickerPoster({
                   onPointerUp: (e: React.PointerEvent<HTMLElement>) => finishDrag(e),
                   onPointerCancel: (e: React.PointerEvent<HTMLElement>) => finishDrag(e),
                   onPointerEnter: (e: React.PointerEvent<HTMLElement>) => {
-                    if (!draggingKey) previewEv.onPointerEnter(e);
+                    if (!draggingKey) {
+                      if (e.pointerType === "mouse") setHoveredKey(key);
+                      previewEv.onPointerEnter(e);
+                    }
                   },
                   onPointerLeave: (e: React.PointerEvent<HTMLElement>) => {
-                    if (!draggingKey) previewEv.onPointerLeave(e);
+                    if (!draggingKey) {
+                      setHoveredKey(prev => (prev === key ? null : prev));
+                      previewEv.onPointerLeave(e);
+                    }
                   },
                   onClick: (e: React.MouseEvent) => {
                     if (suppressClickKey.current === key) {
@@ -1194,28 +1564,6 @@ export function BirdStickerPoster({
                     previewEv.onClick(e);
                   },
                 };
-                const img = (
-                  <img
-                    src={src}
-                    alt={st.species.name}
-                    loading="lazy"
-                    crossOrigin="anonymous"
-                    draggable={false}
-                    onLoad={e => {
-                      if (!alphaMaskCache.has(key)) {
-                        const mask = extractAlphaMask(e.currentTarget);
-                        if (mask) {
-                          alphaMaskCache.set(key, mask);
-                          scheduleRepack();
-                        }
-                      }
-                    }}
-                    onError={() => {
-                      if (!fallbackSet[key]) setFallbackSet(prev => ({ ...prev, [key]: true }));
-                      else setHiddenSet(prev => ({ ...prev, [key]: true }));
-                    }}
-                  />
-                );
                 return st.species.url ? (
                   <a
                     key={key}
@@ -1223,13 +1571,9 @@ export function BirdStickerPoster({
                     target={mobileApp ? undefined : "_blank"}
                     rel="noopener noreferrer"
                     {...commonProps}
-                  >
-                    {img}
-                  </a>
+                  />
                 ) : (
-                  <div key={key} {...commonProps}>
-                    {img}
-                  </div>
+                  <div key={key} {...commonProps} />
                 );
               })}
             </div>
@@ -1261,6 +1605,51 @@ export function BirdStickerPoster({
           {!draggingKey && preview}
         </div>
       </div>
+
+      {/* Mobile / iOS PNG Save & Share Modal */}
+      <dialog
+        ref={saveDialogRef}
+        className="poster-save-dialog"
+        aria-label="포스터 이미지 저장"
+        onClose={closeSaveDialog}
+        onClick={e => {
+          if (e.target === e.currentTarget) closeSaveDialog();
+        }}
+      >
+        {savedExport && (
+          <>
+            <header className="row poster-save-head">
+              <h2>포스터 저장</h2>
+              <button type="button" className="plain" aria-label="닫기" onClick={closeSaveDialog}>
+                <X size={18} />
+              </button>
+            </header>
+            <div className="poster-save-preview">
+              <img src={savedExport.url} alt="생성된 포스터 이미지" />
+            </div>
+            <p className="poster-save-tip">
+              아이폰에서는 아래 <b>공유 / 사진에 저장</b>을 누르거나, 위 이미지를 길게 눌러 <b>사진에 저장</b>하세요.
+            </p>
+            <div className="poster-save-actions">
+              {typeof navigator !== "undefined" && typeof navigator.share === "function" && (
+                <button
+                  type="button"
+                  className="primary"
+                  onClick={async () => {
+                    const ok = await shareSavedExport(savedExport);
+                    if (ok) closeSaveDialog();
+                  }}
+                >
+                  <Share2 size={15} />공유 / 사진에 저장
+                </button>
+              )}
+              <a className="poster-save-download-btn" href={savedExport.url} download={savedExport.filename}>
+                <Download size={15} />파일 다운로드
+              </a>
+            </div>
+          </>
+        )}
+      </dialog>
 
       {/* Mobile bottom-half live settings dock */}
       {mobileSettingsOpen && (

@@ -1220,6 +1220,13 @@ dialog.bird-preview {
   transform-origin: top center;
 }
 
+.sticker-stage-canvas {
+  position: absolute;
+  inset: 0;
+  display: block;
+  pointer-events: none;
+}
+
 .sticker-center {
   position: absolute;
   transform: translate(-50%, -50%);
@@ -1284,38 +1291,100 @@ dialog.bird-preview {
   user-select: none;
   -webkit-user-select: none;
   -webkit-touch-callout: none;
-  transform: rotate(var(--rot, 0deg));
-  transition: left 0.28s cubic-bezier(0.22, 1, 0.36, 1), top 0.28s cubic-bezier(0.22, 1, 0.36, 1), transform 0.16s ease;
-}
-
-@media (hover: hover) {
-  .sticker-item:hover {
-    transform: rotate(0deg) scale(1.12);
-    z-index: 20;
-  }
-}
-
-.sticker-item[data-bird-preview="active"] {
-  transform: rotate(0deg) scale(1.12);
-  z-index: 20;
+  z-index: 2;
 }
 
 .sticker-item[data-dragging="true"] {
   cursor: grabbing;
   touch-action: none;
   z-index: 40;
-  transform: rotate(0deg) scale(1.14);
-  transition: transform 0.12s ease;
-  filter: drop-shadow(0 8px 14px rgba(15, 34, 48, 0.28));
 }
 
-.sticker-item img {
-  width: 100%;
-  height: 100%;
-  object-fit: contain;
+.poster-save-dialog {
+  width: min(420px, 94vw);
+  max-height: 90dvh;
+  padding: 16px 18px 18px;
+}
+
+.poster-save-head {
+  margin-bottom: 12px;
+}
+
+.poster-save-head h2 {
+  font-size: 1.0625rem;
+}
+
+.poster-save-preview {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  background: #f3f5f6;
+  border: 1px solid #e2e8ec;
+  border-radius: 12px;
+  padding: 10px;
+  max-height: 52dvh;
+  overflow: hidden;
+}
+
+.poster-save-preview img {
   display: block;
+  max-width: 100%;
+  max-height: calc(52dvh - 20px);
+  width: auto;
+  height: auto;
+  border-radius: 8px;
+  box-shadow: 0 4px 16px rgba(16, 35, 52, 0.14);
+  -webkit-touch-callout: default;
+}
+
+.poster-save-tip {
+  margin: 10px 0 12px;
+  font-size: 0.78125rem;
+  line-height: 1.45;
+  color: #4f6476;
+  text-align: center;
+}
+
+.poster-save-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.poster-save-actions button,
+.poster-save-download-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  height: 42px;
+  border-radius: 10px;
+  font-size: 0.9rem;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.poster-save-download-btn {
+  background: #f4f7f8;
+  color: #192d40;
+  border: 1px solid #d4dfe5;
+}
+
+.lifelist-map-more-badge {
+  position: absolute;
+  right: -4px;
+  bottom: -4px;
+  z-index: 60;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: #087e72;
+  color: #fff;
+  font-size: 0.65rem;
+  font-weight: 700;
+  line-height: 1.35;
+  box-shadow: 0 1px 4px rgba(12, 30, 44, 0.35);
   pointer-events: none;
-  user-select: none;
 }
 
 .bird-board-credit {
