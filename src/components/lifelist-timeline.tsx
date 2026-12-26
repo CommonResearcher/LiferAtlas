@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Bird, ExternalLink, SlidersHorizontal, X } from "lucide-react";
+import { Bird, ExternalLink, X } from "lucide-react";
 import { loadStickerDict, stickerUrlsForCode, type StickerDict } from "./bird-stickers";
 import {
   getCachedSizeDict,
@@ -60,6 +60,8 @@ export function LifeListTimeline({
   countryOptions,
   weekStart = 0,
   mobileApp,
+  mobileSettingsOpen = false,
+  onCloseMobileSettings,
 }: {
   items: SummarySpecies[];
   worldTotal: number;
@@ -68,6 +70,8 @@ export function LifeListTimeline({
   countryOptions: { code: string; label: string; count: number }[];
   weekStart?: number;
   mobileApp: boolean;
+  mobileSettingsOpen?: boolean;
+  onCloseMobileSettings?: () => void;
 }) {
   const [dict, setDict] = useState<StickerDict | null>(null);
   const [sizes, setSizes] = useState<SizeDict | null>(() => getCachedSizeDict());
@@ -77,7 +81,6 @@ export function LifeListTimeline({
     typeof window !== "undefined" && window.innerWidth <= 640 ? 40 : 60,
   );
   const [sizeWeight, setSizeWeight] = useState(50);
-  const [mobileSettingsOpen, setMobileSettingsOpen] = useState(false);
   const [pickedDay, setPickedDay] = useState<{ iso: string; list: SummarySpecies[] } | null>(null);
   const dialogRef = useRef<HTMLDialogElement>(null);
 
@@ -189,11 +192,8 @@ export function LifeListTimeline({
 
   return (
     <div className="tl-wrap" style={{ "--tl-sticker": `${stickerSize}px` } as React.CSSProperties}>
-      {/* Desktop full toolbar (shown on > 640px, no settings button needed) */}
+      {/* Desktop full toolbar (shown on > 640px) */}
       <div className="tl-toolbar tl-toolbar-desktop">
-        <b className="lifelist-bar-count">
-          <Bird size={16} /> {items.length}종
-        </b>
         {countryOptions.length > 0 && (
           <select aria-label="국가" value={country} onChange={e => onCountryChange(e.target.value)}>
             <option value="">전세계 · {worldTotal}종</option>
@@ -231,7 +231,6 @@ export function LifeListTimeline({
             value={stickerSize}
             onChange={e => setStickerSize(Number(e.target.value))}
           />
-          <small>{stickerSize}px</small>
         </label>
 
         <label className="lifelist-size-control">
@@ -258,99 +257,6 @@ export function LifeListTimeline({
         </label>
 
         {undatedCount > 0 && <small className="tl-undated">날짜 미상 {undatedCount}종 제외</small>}
-      </div>
-
-      {/* Mobile compact header + Settings drawer */}
-      <div className="tl-mobile-bar">
-        <div className="tl-mobile-top">
-          <b className="lifelist-bar-count">
-            <Bird size={16} /> {items.length}종
-          </b>
-          <div className="tl-year-jumps tl-year-jumps-inline" role="navigation" aria-label="모바일 연도 바로가기">
-            {years.map(y => (
-              <button
-                key={y.year}
-                type="button"
-                onClick={() =>
-                  document.getElementById(`tl-year-${y.year}`)?.scrollIntoView({ behavior: "smooth", block: "start" })
-                }
-              >
-                <b>{y.year}</b>
-                <small>{y.total}</small>
-              </button>
-            ))}
-          </div>
-          <button
-            type="button"
-            className="tl-mobile-settings-btn"
-            aria-expanded={mobileSettingsOpen}
-            aria-pressed={mobileSettingsOpen}
-            onClick={() => setMobileSettingsOpen(v => !v)}
-          >
-            <SlidersHorizontal size={14} />설정
-          </button>
-        </div>
-
-        {mobileSettingsOpen && (
-          <div className="tl-mobile-settings" role="region" aria-label="타임라인 설정">
-            {countryOptions.length > 0 && (
-              <label className="settings-field">
-                <span>국가</span>
-                <select aria-label="타임라인 설정 국가" value={country} onChange={e => onCountryChange(e.target.value)}>
-                  <option value="">전세계 · {worldTotal}종</option>
-                  {countryOptions.map(o => (
-                    <option key={o.code} value={o.code}>
-                      {o.label} · {o.count}종
-                    </option>
-                  ))}
-                </select>
-              </label>
-            )}
-
-            <label className="settings-slider-row">
-              <span>크기</span>
-              <input
-                type="range"
-                aria-label="타임라인 설정 스티커 크기"
-                min={24}
-                max={96}
-                step={4}
-                value={stickerSize}
-                onChange={e => setStickerSize(Number(e.target.value))}
-              />
-              <small>{stickerSize}px</small>
-            </label>
-
-            <label className="settings-slider-row settings-slider-compact">
-              <span>실제 크기</span>
-              <input
-                type="range"
-                aria-label="타임라인 설정 실제 크기 반영"
-                min={0}
-                max={100}
-                step={5}
-                value={sizeWeight}
-                onChange={e => setSizeWeight(Number(e.target.value))}
-              />
-            </label>
-
-            <div className="tl-mobile-checks">
-              <label className="chance-filter">
-                <input type="checkbox" checked={reverseOrder} onChange={e => setReverseOrder(e.target.checked)} />
-                <span>최신순 (역순)</span>
-              </label>
-              <label className="chance-filter">
-                <input
-                  type="checkbox"
-                  checked={onlyActiveMonths}
-                  onChange={e => setOnlyActiveMonths(e.target.checked)}
-                />
-                <span>관찰 있는 달만</span>
-              </label>
-            </div>
-            {undatedCount > 0 && <small className="tl-undated">날짜 미상 {undatedCount}종 제외</small>}
-          </div>
-        )}
       </div>
 
       {!years.length ? (
@@ -467,6 +373,99 @@ export function LifeListTimeline({
               </div>
             </div>
           ))}
+        </div>
+      )}
+
+      {/* Mobile bottom-half live settings dock */}
+      {mobileSettingsOpen && (
+        <div className="mobile-bottom-sheet" role="region" aria-label="타임라인 설정">
+          <header>
+            <strong>타임라인 설정</strong>
+            <button type="button" className="plain" aria-label="닫기" onClick={onCloseMobileSettings}>
+              <X size={16} />
+            </button>
+          </header>
+          <div className="mobile-bottom-sheet-body">
+            {countryOptions.length > 0 && (
+              <label className="settings-field">
+                <span>국가</span>
+                <select aria-label="타임라인 설정 국가" value={country} onChange={e => onCountryChange(e.target.value)}>
+                  <option value="">전세계 · {worldTotal}종</option>
+                  {countryOptions.map(o => (
+                    <option key={o.code} value={o.code}>
+                      {o.label} · {o.count}종
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+
+            {years.length > 0 && (
+              <div className="settings-group-block">
+                <h4>연도 바로가기</h4>
+                <div className="tl-year-jumps">
+                  {years.map(y => (
+                    <button
+                      key={y.year}
+                      type="button"
+                      onClick={() =>
+                        document
+                          .getElementById(`tl-year-${y.year}`)
+                          ?.scrollIntoView({ behavior: "smooth", block: "start" })
+                      }
+                    >
+                      <b>{y.year}</b>
+                      <small>{y.total}종</small>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div className="settings-group-block">
+              <label className="settings-slider-row settings-slider-compact">
+                <span>크기</span>
+                <input
+                  type="range"
+                  aria-label="타임라인 설정 스티커 크기"
+                  min={24}
+                  max={96}
+                  step={4}
+                  value={stickerSize}
+                  onChange={e => setStickerSize(Number(e.target.value))}
+                />
+              </label>
+
+              <label className="settings-slider-row settings-slider-compact">
+                <span>실제 크기</span>
+                <input
+                  type="range"
+                  aria-label="타임라인 설정 실제 크기 반영"
+                  min={0}
+                  max={100}
+                  step={5}
+                  value={sizeWeight}
+                  onChange={e => setSizeWeight(Number(e.target.value))}
+                />
+              </label>
+            </div>
+
+            <div className="tl-mobile-checks">
+              <label className="chance-filter">
+                <input type="checkbox" checked={reverseOrder} onChange={e => setReverseOrder(e.target.checked)} />
+                <span>최신순 (역순)</span>
+              </label>
+              <label className="chance-filter">
+                <input
+                  type="checkbox"
+                  checked={onlyActiveMonths}
+                  onChange={e => setOnlyActiveMonths(e.target.checked)}
+                />
+                <span>관찰 있는 달만</span>
+              </label>
+            </div>
+            {undatedCount > 0 && <small className="tl-undated">날짜 미상 {undatedCount}종 제외</small>}
+          </div>
         </div>
       )}
 

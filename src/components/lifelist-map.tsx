@@ -88,6 +88,11 @@ export default function LifeListMap({
   onYearChange,
   yearOptions,
   mobileApp,
+  mobileSettingsOpen = false,
+  onToggleMobileSettings,
+  onCloseMobileSettings,
+  fullscreen,
+  onFullscreenChange,
 }: {
   items: SummarySpecies[];
   worldTotal: number;
@@ -98,6 +103,11 @@ export default function LifeListMap({
   onYearChange: (y: string) => void;
   yearOptions: [string, number][];
   mobileApp: boolean;
+  mobileSettingsOpen?: boolean;
+  onToggleMobileSettings?: () => void;
+  onCloseMobileSettings?: () => void;
+  fullscreen: boolean;
+  onFullscreenChange: (v: boolean) => void;
 }) {
   const panelRef = useRef<HTMLDivElement>(null);
   const host = useRef<HTMLDivElement>(null);
@@ -112,9 +122,7 @@ export default function LifeListMap({
   const [restScale, setRestScale] = useState(DEFAULT_REST_SCALE);
   const [hoverGap, setHoverGap] = useState(DEFAULT_HOVER_GAP);
   const [groupMenuOpen, setGroupMenuOpen] = useState(false);
-  const [mobileSettingsOpen, setMobileSettingsOpen] = useState(false);
   const [mapStyle, setMapStyle] = useState<MapStyleId>(loadMapStyle);
-  const [fullscreen, setFullscreen] = useState(false);
   const [selectedCluster, setSelectedCluster] = useState<Cluster | null>(null);
   const [failed, setFailed] = useState(false);
 
@@ -131,20 +139,20 @@ export default function LifeListMap({
     const syncNative = () => {
       if (!document.fullscreenElement && panelRef.current?.dataset.nativeFs === "1") {
         delete panelRef.current.dataset.nativeFs;
-        setFullscreen(false);
+        onFullscreenChange(false);
       }
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         if (mobileSettingsOpen) {
-          setMobileSettingsOpen(false);
+          onCloseMobileSettings?.();
           return;
         }
         if (groupMenuOpen) {
           setGroupMenuOpen(false);
           return;
         }
-        if (fullscreen && !document.fullscreenElement) setFullscreen(false);
+        if (fullscreen && !document.fullscreenElement) onFullscreenChange(false);
       }
     };
     document.addEventListener("fullscreenchange", syncNative);
@@ -153,14 +161,36 @@ export default function LifeListMap({
       document.removeEventListener("fullscreenchange", syncNative);
       window.removeEventListener("keydown", onKey);
     };
-  }, [fullscreen, mobileSettingsOpen, groupMenuOpen]);
+  }, [fullscreen, mobileSettingsOpen, groupMenuOpen, onFullscreenChange, onCloseMobileSettings]);
 
+  // Sync browser Fullscreen API when fullscreen prop changes
   useEffect(() => {
-    setMobileSettingsOpen(false);
+    const el = panelRef.current;
+    if (fullscreen) {
+      if (el?.requestFullscreen && document.fullscreenElement !== el) {
+        el.requestFullscreen()
+          .then(() => {
+            if (el) el.dataset.nativeFs = "1";
+          })
+          .catch(() => {
+            // Fixed full-viewport CSS fallback (e.g., iOS Safari)
+          });
+      }
+    } else {
+      if (document.fullscreenElement) {
+        document.exitFullscreen().catch(() => {});
+      }
+      if (el) delete el.dataset.nativeFs;
+    }
     setGroupMenuOpen(false);
     const timer = window.setTimeout(() => mapRef.current?.invalidateSize(), 60);
     return () => window.clearTimeout(timer);
   }, [fullscreen]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => mapRef.current?.invalidateSize(), 60);
+    return () => window.clearTimeout(timer);
+  }, [mobileSettingsOpen]);
 
   useEffect(
     () => () => {
@@ -170,29 +200,6 @@ export default function LifeListMap({
     },
     [],
   );
-
-  async function toggleFullscreen() {
-    const el = panelRef.current;
-    if (fullscreen) {
-      if (document.fullscreenElement) {
-        try {
-          await document.exitFullscreen();
-        } catch {}
-      }
-      if (el) delete el.dataset.nativeFs;
-      setFullscreen(false);
-      return;
-    }
-    setFullscreen(true);
-    if (el?.requestFullscreen) {
-      try {
-        await el.requestFullscreen();
-        el.dataset.nativeFs = "1";
-      } catch {
-        // Fallback to fixed full-viewport CSS mode (e.g., iOS Safari)
-      }
-    }
-  }
 
   const located = useMemo(() => {
     const filtered = year ? items.filter(i => i.date?.slice(0, 4) === year) : items;
@@ -219,7 +226,7 @@ export default function LifeListMap({
     if (!host.current) return;
     const m = L.map(host.current, {
       attributionControl: true,
-      zoomControl: true,
+      zoomControl: false,
       worldCopyJump: true,
       minZoom: 0.5,
       zoomSnap: 0.25,
@@ -389,14 +396,12 @@ export default function LifeListMap({
             const sizeCm = speciesSizeCm(sizes, sp.code, refSizeCm);
             return { sp, sizeCm, sizePx: birdSizePx(sp) };
           })
-          // Largest birds at the bottom layer, smallest birds on top so big birds never hide small ones.
           .sort((a, b) => b.sizePx - a.sizePx || b.sizeCm - a.sizeCm);
+
         const maxSizePx = sized.reduce((m, x) => Math.max(m, x.sizePx), stickerSize);
         const avgSizePx = sized.reduce((acc, x) => acc + x.sizePx, 0) / n;
 
         const restVisualBase = Math.max(12, Math.round(avgSizePx * restScaleRatio));
-        // Keep a true center-outward circular bouquet at all restScale & restGap settings
-        // (at default restScale=70% and restGap=1.0, outer diameter matches ~200% of stickerSize).
         const maxRestR = restVisualBase * 0.92 * restGap;
         const goldenAngle = Math.PI * (3 - Math.sqrt(5));
 
@@ -456,7 +461,6 @@ export default function LifeListMap({
           node.appendChild(slot);
         });
 
-        // Touch long-press expands cluster while held down, without triggering context menu or click sheet.
         let holdTimer: number | undefined;
         let startPt: { x: number; y: number } | null = null;
         let isHolding = false;
@@ -579,45 +583,8 @@ export default function LifeListMap({
 
   return (
     <div ref={panelRef} className="lifelist-map-panel" data-fullscreen={fullscreen || undefined}>
-      {/* Mobile minimal top bar (both normal & fullscreen): ONLY species count, settings, fullscreen toggle */}
-      <div className="map-mobile-bar">
-        <b className="lifelist-bar-count">
-          <Bird size={16} /> {located.length}종
-        </b>
-        <div className="map-fs-mobile-actions">
-          <button
-            type="button"
-            aria-expanded={mobileSettingsOpen}
-            aria-pressed={mobileSettingsOpen}
-            onClick={() => setMobileSettingsOpen(v => !v)}
-          >
-            <SlidersHorizontal size={14} />설정
-          </button>
-          <button
-            type="button"
-            className={fullscreen ? "primary" : undefined}
-            aria-pressed={fullscreen}
-            onClick={() => void toggleFullscreen()}
-          >
-            {fullscreen ? (
-              <>
-                <Minimize2 size={14} />전체 화면 닫기
-              </>
-            ) : (
-              <>
-                <Maximize2 size={14} />전체 화면
-              </>
-            )}
-          </button>
-        </div>
-      </div>
-
       {/* Desktop full toolbar (always shown on > 640px) */}
       <div className="lifelist-map-controls map-controls-desktop">
-        <b className="lifelist-bar-count">
-          <Bird size={16} /> {located.length}종
-        </b>
-
         <select aria-label="국가" value={country} onChange={e => onCountryChange(e.target.value)}>
           <option value="">전세계 · {worldTotal}종</option>
           {countryOptions.map(o => (
@@ -661,7 +628,6 @@ export default function LifeListMap({
             value={stickerSize}
             onChange={e => setStickerSize(Number(e.target.value))}
           />
-          <small>{stickerSize}px</small>
         </label>
 
         <label className="lifelist-size-control">
@@ -690,7 +656,7 @@ export default function LifeListMap({
           <LocateFixed size={14} />화면 맞춤
         </button>
 
-        <button type="button" aria-pressed={fullscreen} onClick={() => void toggleFullscreen()}>
+        <button type="button" aria-pressed={fullscreen} onClick={() => onFullscreenChange(!fullscreen)}>
           {fullscreen ? (
             <>
               <Minimize2 size={14} />전체 화면 닫기
@@ -708,7 +674,33 @@ export default function LifeListMap({
       <div className="lifelist-map-stage" data-map-style={mapStyle}>
         <div ref={host} className="lifelist-map-canvas" />
 
-        {/* Group settings floating card (Desktop & Mobile non-fullscreen) */}
+        {/* Mobile Fullscreen minimal floating icon controls (Settings + Exit Fullscreen only) */}
+        {fullscreen && (
+          <div className="map-fs-floating-actions">
+            <button
+              type="button"
+              className="tab-icon-btn"
+              aria-label="지도 설정"
+              title="지도 설정"
+              aria-expanded={mobileSettingsOpen}
+              aria-pressed={mobileSettingsOpen}
+              onClick={onToggleMobileSettings}
+            >
+              <SlidersHorizontal size={16} />
+            </button>
+            <button
+              type="button"
+              className="tab-icon-btn primary"
+              aria-label="전체 화면 닫기"
+              title="전체 화면 닫기"
+              onClick={() => onFullscreenChange(false)}
+            >
+              <Minimize2 size={16} />
+            </button>
+          </div>
+        )}
+
+        {/* Desktop group settings floating popover */}
         {groupMenuOpen && (
           <div className="map-settings-popover" role="dialog" aria-label="그룹 설정">
             <header>
@@ -718,105 +710,6 @@ export default function LifeListMap({
               </button>
             </header>
             {groupControlsContent}
-          </div>
-        )}
-
-        {/* Mobile unified Settings sheet (normal & fullscreen) */}
-        {mobileSettingsOpen && (
-          <div className="map-settings-popover map-fs-settings-sheet" role="dialog" aria-label="지도 설정">
-            <header>
-              <strong>지도 설정</strong>
-              <button type="button" className="plain" aria-label="닫기" onClick={() => setMobileSettingsOpen(false)}>
-                <X size={16} />
-              </button>
-            </header>
-            <div className="mobile-settings-body">
-              <div className="settings-select-grid">
-                <label className="settings-field">
-                  <span>국가</span>
-                  <select aria-label="지도 설정 국가" value={country} onChange={e => onCountryChange(e.target.value)}>
-                    <option value="">전세계 · {worldTotal}종</option>
-                    {countryOptions.map(o => (
-                      <option key={o.code} value={o.code}>
-                        {o.label} · {o.count}종
-                      </option>
-                    ))}
-                  </select>
-                </label>
-
-                {yearOptions.length > 0 && (
-                  <label className="settings-field">
-                    <span>연도</span>
-                    <select aria-label="지도 설정 연도" value={year} onChange={e => onYearChange(e.target.value)}>
-                      <option value="">모든 연도</option>
-                      {yearOptions.map(([y, cnt]) => (
-                        <option key={y} value={y}>
-                          {y}년 · {cnt}종
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                )}
-
-                <label className="settings-field settings-field-full">
-                  <span>지도 스타일</span>
-                  <select
-                    aria-label="지도 설정 스타일"
-                    value={mapStyle}
-                    onChange={e => setMapStyle(e.target.value as MapStyleId)}
-                  >
-                    {(Object.entries(MAP_STYLES) as [MapStyleId, { label: string }][]).map(([id, cfg]) => (
-                      <option key={id} value={id}>
-                        {cfg.label}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              </div>
-
-              <div className="settings-group-block">
-                <h4>스티커</h4>
-                <label className="settings-slider-row">
-                  <span>크기</span>
-                  <input
-                    type="range"
-                    aria-label="지도 설정 스티커 크기"
-                    min={24}
-                    max={120}
-                    step={4}
-                    value={stickerSize}
-                    onChange={e => setStickerSize(Number(e.target.value))}
-                  />
-                  <small>{stickerSize}px</small>
-                </label>
-                <label className="settings-slider-row settings-slider-compact">
-                  <span>실제 크기</span>
-                  <input
-                    type="range"
-                    aria-label="지도 설정 실제 크기 반영"
-                    min={0}
-                    max={100}
-                    step={5}
-                    value={sizeWeight}
-                    onChange={e => setSizeWeight(Number(e.target.value))}
-                  />
-                </label>
-              </div>
-
-              {groupControlsContent}
-
-              <button
-                type="button"
-                className="settings-fit-btn"
-                disabled={!located.length}
-                onClick={() => {
-                  fitView();
-                  setMobileSettingsOpen(false);
-                }}
-              >
-                <LocateFixed size={15} />화면 맞춤
-              </button>
-            </div>
           </div>
         )}
 
@@ -889,6 +782,101 @@ export default function LifeListMap({
           </aside>
         )}
       </div>
+
+      {/* Mobile bottom-half live settings dock (shows map unobstructed in top half!) */}
+      {mobileSettingsOpen && (
+        <div className="mobile-bottom-sheet" role="region" aria-label="지도 설정">
+          <header>
+            <strong>지도 설정</strong>
+            <button type="button" className="plain" aria-label="닫기" onClick={onCloseMobileSettings}>
+              <X size={16} />
+            </button>
+          </header>
+          <div className="mobile-bottom-sheet-body">
+            <div className="settings-select-grid">
+              <label className="settings-field">
+                <span>국가</span>
+                <select aria-label="지도 설정 국가" value={country} onChange={e => onCountryChange(e.target.value)}>
+                  <option value="">전세계 · {worldTotal}종</option>
+                  {countryOptions.map(o => (
+                    <option key={o.code} value={o.code}>
+                      {o.label} · {o.count}종
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              {yearOptions.length > 0 && (
+                <label className="settings-field">
+                  <span>연도</span>
+                  <select aria-label="지도 설정 연도" value={year} onChange={e => onYearChange(e.target.value)}>
+                    <option value="">모든 연도</option>
+                    {yearOptions.map(([y, cnt]) => (
+                      <option key={y} value={y}>
+                        {y}년 · {cnt}종
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+
+              <label className="settings-field settings-field-full">
+                <span>지도 스타일</span>
+                <select
+                  aria-label="지도 설정 스타일"
+                  value={mapStyle}
+                  onChange={e => setMapStyle(e.target.value as MapStyleId)}
+                >
+                  {(Object.entries(MAP_STYLES) as [MapStyleId, { label: string }][]).map(([id, cfg]) => (
+                    <option key={id} value={id}>
+                      {cfg.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+
+            <div className="settings-group-block">
+              <h4>스티커</h4>
+              <label className="settings-slider-row settings-slider-compact">
+                <span>크기</span>
+                <input
+                  type="range"
+                  aria-label="지도 설정 스티커 크기"
+                  min={24}
+                  max={120}
+                  step={4}
+                  value={stickerSize}
+                  onChange={e => setStickerSize(Number(e.target.value))}
+                />
+              </label>
+              <label className="settings-slider-row settings-slider-compact">
+                <span>실제 크기</span>
+                <input
+                  type="range"
+                  aria-label="지도 설정 실제 크기 반영"
+                  min={0}
+                  max={100}
+                  step={5}
+                  value={sizeWeight}
+                  onChange={e => setSizeWeight(Number(e.target.value))}
+                />
+              </label>
+            </div>
+
+            {groupControlsContent}
+
+            <button
+              type="button"
+              className="settings-fit-btn"
+              disabled={!located.length}
+              onClick={fitView}
+            >
+              <LocateFixed size={15} />화면 맞춤
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -95,15 +95,16 @@ export default function App() {
           onClear={() => void handleClear()}
         />
       ) : (
-        <UploadLanding
-          uploading={uploading}
-          error={error}
-          onUploadFile={file => void handleUploadFile(file)}
-          onLoadSample={() => void handleLoadSample()}
-        />
+        <>
+          <UploadLanding
+            uploading={uploading}
+            error={error}
+            onUploadFile={file => void handleUploadFile(file)}
+            onLoadSample={() => void handleLoadSample()}
+          />
+          <AppFooter />
+        </>
       )}
-
-      <AppFooter />
 
       {windowDragging && (
         <div className="global-drop-overlay" aria-hidden="true">

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Bird, Download, Shuffle, Sparkles } from "lucide-react";
+import { Bird, Download, Shuffle, Sparkles, X } from "lucide-react";
 import { useBirdPreview } from "./bird-preview";
 import {
   getCachedSizeDict,
@@ -309,6 +309,47 @@ function findNearestFreeCell(
   return bestGX >= 0 ? [bestGX, bestGY] : null;
 }
 
+function clampCenterToBounds(
+  x: number,
+  y: number,
+  spec: GridSpec,
+  offsets: number[],
+  size: number,
+): { x: number; y: number } {
+  let minOX = Number.POSITIVE_INFINITY;
+  let maxOX = Number.NEGATIVE_INFINITY;
+  let minOY = Number.POSITIVE_INFINITY;
+  let maxOY = Number.NEGATIVE_INFINITY;
+
+  for (let k = 0; k < offsets.length; k += 2) {
+    const ox = offsets[k] * CELL;
+    const oy = offsets[k + 1] * CELL;
+    if (ox < minOX) minOX = ox;
+    if (ox > maxOX) maxOX = ox;
+    if (oy < minOY) minOY = oy;
+    if (oy > maxOY) maxOY = oy;
+  }
+
+  if (!Number.isFinite(minOX)) {
+    const half = size * 0.48;
+    minOX = -half;
+    maxOX = half;
+    minOY = -half;
+    maxOY = half;
+  }
+
+  // Keep all opaque pixels of the sticker strictly inside the poster's inner bounds
+  const minX = spec.minGX * CELL - minOX;
+  const maxX = spec.maxGX * CELL - maxOX;
+  const minY = spec.minGY * CELL - minOY;
+  const maxY = spec.maxGY * CELL - maxOY;
+
+  return {
+    x: minX <= maxX ? Math.max(minX, Math.min(maxX, x)) : spec.centerX,
+    y: minY <= maxY ? Math.max(minY, Math.min(maxY, y)) : spec.centerY,
+  };
+}
+
 // Local-only reflow: moves `movedKey` to `(targetX, targetY)`, keeps all non-colliding birds untouched
 // at their base coordinates, and shifts ONLY colliding neighbors to their nearest open pocket.
 function reflowNeighbors(
@@ -323,15 +364,16 @@ function reflowNeighbors(
     return Object.fromEntries(baseStickers.map(s => [s.species.key ?? s.species.name, { x: s.x, y: s.y }]));
   }
 
-  const clampedX = Math.max(PAD + 8, Math.min(spec.width - PAD - 8, targetX));
-  const clampedY = Math.max(spec.stickerTop + 8, Math.min(spec.stickerBottom - 8, targetY));
+  const movedOffsets = stickerOffsets(movedKey, moved.size, moved.rotate);
+  const clampedMoved = clampCenterToBounds(targetX, targetY, spec, movedOffsets, moved.size);
+  const clampedX = clampedMoved.x;
+  const clampedY = clampedMoved.y;
   const movedGX = Math.round(clampedX / CELL);
   const movedGY = Math.round(clampedY / CELL);
 
   const occ = new Uint8Array(spec.gridW * spec.gridH);
   stampCenterHole(occ, spec, baseStickers.length);
 
-  const movedOffsets = stickerOffsets(movedKey, moved.size, moved.rotate);
   stampOffsets(occ, spec, movedGX, movedGY, movedOffsets);
 
   const result: Record<string, { x: number; y: number }> = {
@@ -360,15 +402,19 @@ function reflowNeighbors(
     const hit = findNearestFreeCell(occ, spec, item.gx, item.gy, item.offsets);
     if (hit) {
       stampOffsets(occ, spec, hit[0], hit[1], item.offsets);
-      result[item.key] = { x: hit[0] * CELL, y: hit[1] * CELL };
+      result[item.key] = clampCenterToBounds(hit[0] * CELL, hit[1] * CELL, spec, item.offsets, item.st.size);
     } else {
       const dx = item.st.x - clampedX || 1;
       const dy = item.st.y - clampedY || 1;
       const len = Math.hypot(dx, dy) || 1;
       const push = Math.max(24, (moved.size + item.st.size) * 0.35);
-      const nx = Math.max(PAD + 10, Math.min(spec.width - PAD - 10, item.st.x + (dx / len) * push));
-      const ny = Math.max(spec.stickerTop + 10, Math.min(spec.stickerBottom - 10, item.st.y + (dy / len) * push));
-      result[item.key] = { x: nx, y: ny };
+      result[item.key] = clampCenterToBounds(
+        item.st.x + (dx / len) * push,
+        item.st.y + (dy / len) * push,
+        spec,
+        item.offsets,
+        item.st.size,
+      );
     }
   }
 
@@ -610,15 +656,12 @@ export function BirdStickerThumb({
 type DragSession = {
   key: string;
   pointerId: number;
-  isTouch: boolean;
-  ready: boolean;
   moved: boolean;
   startClientX: number;
   startClientY: number;
   startItemX: number;
   startItemY: number;
   baseStickers: PackedSticker[];
-  holdTimer?: number;
 };
 
 export function BirdStickerPoster({
@@ -628,6 +671,14 @@ export function BirdStickerPoster({
   filterLabel,
   mobileApp,
   centerSubtitle = "L I F E  L I S T",
+  country,
+  onCountryChange,
+  countryOptions,
+  year,
+  onYearChange,
+  yearOptions,
+  mobileSettingsOpen = false,
+  onCloseMobileSettings,
 }: {
   items: StickerSpecies[];
   title: string;
@@ -635,6 +686,14 @@ export function BirdStickerPoster({
   filterLabel: string;
   mobileApp: boolean;
   centerSubtitle?: string;
+  country: string;
+  onCountryChange: (code: string) => void;
+  countryOptions: { code: string; label: string; count: number }[];
+  year: string;
+  onYearChange: (y: string) => void;
+  yearOptions: [string, number][];
+  mobileSettingsOpen?: boolean;
+  onCloseMobileSettings?: () => void;
 }) {
   const [dict, setDict] = useState<StickerDict | undefined>(() => cachedStickerDict ?? undefined);
   const [sizes, setSizes] = useState<SizeDict | undefined>(() => getCachedSizeDict() ?? undefined);
@@ -734,7 +793,6 @@ export function BirdStickerPoster({
   function finishDrag(e?: React.PointerEvent<HTMLElement>) {
     const sess = dragRef.current;
     if (!sess) return;
-    if (sess.holdTimer !== undefined) window.clearTimeout(sess.holdTimer);
     if (sess.moved) {
       suppressClickKey.current = sess.key;
       window.setTimeout(() => {
@@ -754,13 +812,9 @@ export function BirdStickerPoster({
 
   function handleStickerPointerDown(e: React.PointerEvent<HTMLElement>, st: PackedSticker, key: string) {
     if (!e.isPrimary || e.button !== 0) return;
-    const isTouch = e.pointerType !== "mouse";
-    const targetEl = e.currentTarget;
     const sess: DragSession = {
       key,
       pointerId: e.pointerId,
-      isTouch,
-      ready: !isTouch,
       moved: false,
       startClientX: e.clientX,
       startClientY: e.clientY,
@@ -768,19 +822,9 @@ export function BirdStickerPoster({
       startItemY: st.y,
       baseStickers: displayStickers.map(s => ({ ...s })),
     };
-
-    if (isTouch) {
-      sess.holdTimer = window.setTimeout(() => {
-        if (dragRef.current !== sess) return;
-        sess.ready = true;
-        sess.moved = true;
-        setDraggingKey(key);
-        try {
-          targetEl.setPointerCapture(sess.pointerId);
-        } catch {}
-      }, 180);
-    }
-
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {}
     dragRef.current = sess;
   }
 
@@ -792,18 +836,10 @@ export function BirdStickerPoster({
     const dyPx = e.clientY - sess.startClientY;
     const dist = Math.hypot(dxPx, dyPx);
 
-    if (!sess.ready) {
-      if (dist > 8) finishDrag();
-      return;
-    }
-
     if (!sess.moved) {
-      if (dist < 5) return;
+      if (dist < 4) return;
       sess.moved = true;
       setDraggingKey(sess.key);
-      try {
-        e.currentTarget.setPointerCapture(sess.pointerId);
-      } catch {}
     }
 
     e.preventDefault();
@@ -904,193 +940,267 @@ export function BirdStickerPoster({
   if (!matched.length) return <p className="sticker-loading">매칭되는 새 스티커가 없습니다.</p>;
 
   return (
-    <div className="sticker-poster-wrap">
-      <div className="sticker-toolbar-actions sticker-toolbar-top">
-        <label className="poster-size-slider">
-          <span>실제 크기</span>
-          <input
-            type="range"
-            aria-label="실제 크기 반영"
-            min={0}
-            max={100}
-            step={5}
-            value={sizeWeight}
-            onChange={e => setSizeWeight(Number(e.target.value))}
-          />
-        </label>
-
-        <select
-          className="poster-ratio-select"
-          aria-label="이미지 비율"
-          value={ratio}
-          onChange={e => setRatio(e.target.value as PosterRatioId)}
-        >
-          {(Object.entries(POSTER_RATIOS) as [PosterRatioId, PosterDims][]).map(([id, cfg]) => (
-            <option key={id} value={id}>
-              {cfg.label}
-            </option>
-          ))}
-        </select>
-      </div>
-
-      <div
-        className="sticker-stage-outer sticker-stage-frame"
-        ref={stageRef}
-        data-dragging={draggingKey ? "true" : undefined}
-        style={{
-          maxWidth: ratioCfg.maxPreviewWidth,
-          height: Math.ceil(packed.height * scale),
-        }}
-      >
-        <div
-          className="sticker-stage"
-          style={{
-            width: packed.width,
-            height: packed.height,
-            transform: `translateX(-50%) scale(${scale})`,
-          }}
-        >
-          <div className="sticker-center" style={{ left: packed.centerX, top: packed.centerY }}>
-            <div className="sticker-center-num">{visible.length}</div>
-            <div className="sticker-center-sub">{centerSubtitle.replaceAll(" ", "")}</div>
-            <div className="sticker-center-trip">{period ? `${filterLabel} · ${period}` : filterLabel}</div>
-          </div>
-
-          {displayStickers.map(st => {
-            const key = st.species.key ?? st.species.name;
-            if (hiddenSet[key]) return null;
-            const isDragging = draggingKey === key;
-            const src = fallbackSet[key] ? st.rawUrl : st.cdnUrl;
-            const subEnglish = st.species.english && st.species.english !== st.species.name ? st.species.english : undefined;
-            const label = [
-              st.species.name,
-              subEnglish,
-              st.species.scientific,
-              st.species.sizeCm != null ? `약 ${st.species.sizeCm}cm` : undefined,
-            ]
-              .filter(Boolean)
-              .join(" · ");
-            const style = {
-              left: st.x - st.size / 2,
-              top: st.y - st.size / 2,
-              width: st.size,
-              height: st.size,
-              "--rot": `${st.rotate}deg`,
-            } as React.CSSProperties;
-            const previewEv = events(st.species);
-            const commonProps = {
-              className: "sticker-item",
-              style,
-              "aria-label": label,
-              "data-dragging": isDragging ? "true" : undefined,
-              "data-bird-preview": previewEv["data-bird-preview"],
-              draggable: false,
-              onDragStart: (e: React.DragEvent) => e.preventDefault(),
-              onContextMenu: (e: React.MouseEvent) => e.preventDefault(),
-              onPointerDown: (e: React.PointerEvent<HTMLElement>) => {
-                previewEv.onPointerDown(e);
-                handleStickerPointerDown(e, st, key);
-              },
-              onPointerMove: (e: React.PointerEvent<HTMLElement>) => {
-                if (!draggingKey) previewEv.onPointerMove(e);
-                handleStickerPointerMove(e);
-              },
-              onPointerUp: (e: React.PointerEvent<HTMLElement>) => finishDrag(e),
-              onPointerCancel: (e: React.PointerEvent<HTMLElement>) => finishDrag(e),
-              onPointerEnter: (e: React.PointerEvent<HTMLElement>) => {
-                if (!draggingKey) previewEv.onPointerEnter(e);
-              },
-              onPointerLeave: (e: React.PointerEvent<HTMLElement>) => {
-                if (!draggingKey) previewEv.onPointerLeave(e);
-              },
-              onClick: (e: React.MouseEvent) => {
-                if (suppressClickKey.current === key) {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  suppressClickKey.current = null;
-                  return;
-                }
-                previewEv.onClick(e);
-              },
-            };
-            const img = (
-              <img
-                src={src}
-                alt={st.species.name}
-                loading="lazy"
-                crossOrigin="anonymous"
-                draggable={false}
-                onLoad={e => {
-                  if (!alphaMaskCache.has(key)) {
-                    const mask = extractAlphaMask(e.currentTarget);
-                    if (mask) {
-                      alphaMaskCache.set(key, mask);
-                      scheduleRepack();
-                    }
-                  }
-                }}
-                onError={() => {
-                  if (!fallbackSet[key]) setFallbackSet(prev => ({ ...prev, [key]: true }));
-                  else setHiddenSet(prev => ({ ...prev, [key]: true }));
-                }}
+    <div className="poster-shell">
+      <div className="poster-scroll-area">
+        <div className="sticker-poster-wrap">
+          <div className="sticker-toolbar-actions sticker-toolbar-top poster-desktop-controls">
+            <label className="poster-size-slider">
+              <span>실제 크기</span>
+              <input
+                type="range"
+                aria-label="실제 크기 반영"
+                min={0}
+                max={100}
+                step={5}
+                value={sizeWeight}
+                onChange={e => setSizeWeight(Number(e.target.value))}
               />
-            );
-            return st.species.url ? (
-              <a
-                key={key}
-                href={st.species.url}
-                target={mobileApp ? undefined : "_blank"}
-                rel="noopener noreferrer"
-                {...commonProps}
-              >
-                {img}
-              </a>
-            ) : (
-              <div key={key} {...commonProps}>
-                {img}
-              </div>
-            );
-          })}
+            </label>
 
-          <div className="sticker-stage-footer">
-            <span>{title} · Bird Album / huashu-bird-sticker · AVONET (CC BY 4.0)</span>
-            <span>eBird 비공식 도구 · 브라우저 로컬 처리</span>
+            <select
+              className="poster-ratio-select"
+              aria-label="이미지 비율"
+              value={ratio}
+              onChange={e => setRatio(e.target.value as PosterRatioId)}
+            >
+              {(Object.entries(POSTER_RATIOS) as [PosterRatioId, PosterDims][]).map(([id, cfg]) => (
+                <option key={id} value={id}>
+                  {cfg.label}
+                </option>
+              ))}
+            </select>
           </div>
+
+          <div
+            className="sticker-stage-outer sticker-stage-frame"
+            ref={stageRef}
+            data-dragging={draggingKey ? "true" : undefined}
+            style={{
+              maxWidth: ratioCfg.maxPreviewWidth,
+              height: Math.ceil(packed.height * scale),
+            }}
+          >
+            <div
+              className="sticker-stage"
+              style={{
+                width: packed.width,
+                height: packed.height,
+                transform: `translateX(-50%) scale(${scale})`,
+              }}
+            >
+              <div className="sticker-center" style={{ left: packed.centerX, top: packed.centerY }}>
+                <div className="sticker-center-num">{visible.length}</div>
+                <div className="sticker-center-sub">{centerSubtitle.replaceAll(" ", "")}</div>
+                <div className="sticker-center-trip">{period ? `${filterLabel} · ${period}` : filterLabel}</div>
+              </div>
+
+              {displayStickers.map(st => {
+                const key = st.species.key ?? st.species.name;
+                if (hiddenSet[key]) return null;
+                const isDragging = draggingKey === key;
+                const src = fallbackSet[key] ? st.rawUrl : st.cdnUrl;
+                const subEnglish =
+                  st.species.english && st.species.english !== st.species.name ? st.species.english : undefined;
+                const label = [
+                  st.species.name,
+                  subEnglish,
+                  st.species.scientific,
+                  st.species.sizeCm != null ? `약 ${st.species.sizeCm}cm` : undefined,
+                ]
+                  .filter(Boolean)
+                  .join(" · ");
+                const style = {
+                  left: st.x - st.size / 2,
+                  top: st.y - st.size / 2,
+                  width: st.size,
+                  height: st.size,
+                  "--rot": `${st.rotate}deg`,
+                } as React.CSSProperties;
+                const previewEv = events(st.species);
+                const commonProps = {
+                  className: "sticker-item",
+                  style,
+                  "aria-label": label,
+                  "data-dragging": isDragging ? "true" : undefined,
+                  "data-bird-preview": previewEv["data-bird-preview"],
+                  draggable: false,
+                  onDragStart: (e: React.DragEvent) => e.preventDefault(),
+                  onContextMenu: (e: React.MouseEvent) => e.preventDefault(),
+                  onPointerDown: (e: React.PointerEvent<HTMLElement>) => {
+                    previewEv.onPointerDown(e);
+                    handleStickerPointerDown(e, st, key);
+                  },
+                  onPointerMove: (e: React.PointerEvent<HTMLElement>) => {
+                    if (!draggingKey) previewEv.onPointerMove(e);
+                    handleStickerPointerMove(e);
+                  },
+                  onPointerUp: (e: React.PointerEvent<HTMLElement>) => finishDrag(e),
+                  onPointerCancel: (e: React.PointerEvent<HTMLElement>) => finishDrag(e),
+                  onPointerEnter: (e: React.PointerEvent<HTMLElement>) => {
+                    if (!draggingKey) previewEv.onPointerEnter(e);
+                  },
+                  onPointerLeave: (e: React.PointerEvent<HTMLElement>) => {
+                    if (!draggingKey) previewEv.onPointerLeave(e);
+                  },
+                  onClick: (e: React.MouseEvent) => {
+                    if (suppressClickKey.current === key) {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      suppressClickKey.current = null;
+                      return;
+                    }
+                    previewEv.onClick(e);
+                  },
+                };
+                const img = (
+                  <img
+                    src={src}
+                    alt={st.species.name}
+                    loading="lazy"
+                    crossOrigin="anonymous"
+                    draggable={false}
+                    onLoad={e => {
+                      if (!alphaMaskCache.has(key)) {
+                        const mask = extractAlphaMask(e.currentTarget);
+                        if (mask) {
+                          alphaMaskCache.set(key, mask);
+                          scheduleRepack();
+                        }
+                      }
+                    }}
+                    onError={() => {
+                      if (!fallbackSet[key]) setFallbackSet(prev => ({ ...prev, [key]: true }));
+                      else setHiddenSet(prev => ({ ...prev, [key]: true }));
+                    }}
+                  />
+                );
+                return st.species.url ? (
+                  <a
+                    key={key}
+                    href={st.species.url}
+                    target={mobileApp ? undefined : "_blank"}
+                    rel="noopener noreferrer"
+                    {...commonProps}
+                  >
+                    {img}
+                  </a>
+                ) : (
+                  <div key={key} {...commonProps}>
+                    {img}
+                  </div>
+                );
+              })}
+
+              <div className="sticker-stage-footer">
+                <span>{title} · Bird Album / huashu-bird-sticker · AVONET (CC BY 4.0)</span>
+                <span>eBird 비공식 도구 · 브라우저 로컬 처리</span>
+              </div>
+            </div>
+          </div>
+
+          <div className="sticker-toolbar-actions sticker-toolbar-bottom">
+            <button
+              type="button"
+              className="board-shuffle"
+              onClick={() => {
+                setCustomPositions(null);
+                setSeed(s => s + 1);
+              }}
+            >
+              <Shuffle size={14} />배치 섞기
+            </button>
+            <button type="button" className="primary" disabled={saving} onClick={downloadPng}>
+              <Download size={14} />
+              {saving ? "저장 중…" : "저장"}
+            </button>
+            {matched.length > INITIAL_LIMIT && (
+              <button type="button" onClick={() => setShowAll(v => !v)}>
+                <Sparkles size={14} />
+                {showAll ? `${INITIAL_LIMIT}종만` : `전체 ${matched.length}종`}
+              </button>
+            )}
+          </div>
+
+          {!draggingKey && preview}
         </div>
       </div>
 
-      <div className="sticker-toolbar-actions sticker-toolbar-bottom">
-        <button
-          type="button"
-          className="board-shuffle"
-          onClick={() => {
-            setCustomPositions(null);
-            setSeed(s => s + 1);
-          }}
-        >
-          <Shuffle size={14} />배치 섞기
-        </button>
-        <button type="button" className="primary" disabled={saving} onClick={downloadPng}>
-          <Download size={14} />
-          {saving ? "저장 중…" : "저장"}
-        </button>
-        {matched.length > INITIAL_LIMIT && (
-          <button type="button" onClick={() => setShowAll(v => !v)}>
-            <Sparkles size={14} />
-            {showAll ? `${INITIAL_LIMIT}종만` : `전체 ${matched.length}종`}
-          </button>
-        )}
-      </div>
+      {/* Mobile bottom-half live settings dock */}
+      {mobileSettingsOpen && (
+        <div className="mobile-bottom-sheet" role="region" aria-label="포스터 설정">
+          <header>
+            <strong>포스터 설정</strong>
+            <button type="button" className="plain" aria-label="닫기" onClick={onCloseMobileSettings}>
+              <X size={16} />
+            </button>
+          </header>
+          <div className="mobile-bottom-sheet-body">
+            <div className="settings-select-grid">
+              {countryOptions.length > 0 && (
+                <label className="settings-field">
+                  <span>국가</span>
+                  <select
+                    aria-label="포스터 설정 국가"
+                    value={country}
+                    onChange={e => onCountryChange(e.target.value)}
+                  >
+                    <option value="">전세계 · {countryOptions.length}개국</option>
+                    {countryOptions.map(o => (
+                      <option key={o.code} value={o.code}>
+                        {o.label} · {o.count}종
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
 
-      {!draggingKey && preview}
+              {yearOptions.length > 0 && (
+                <label className="settings-field">
+                  <span>연도</span>
+                  <select aria-label="포스터 설정 연도" value={year} onChange={e => onYearChange(e.target.value)}>
+                    <option value="">모든 연도</option>
+                    {yearOptions.map(([y, cnt]) => (
+                      <option key={y} value={y}>
+                        {y}년 · {cnt}종
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
 
-      <p className="bird-board-credit">
-        스티커:{" "}
-        <a href="https://birdalbum.com/" target="_blank" rel="noopener noreferrer">Bird Album</a> /{" "}
-        <a href="https://github.com/alchaincyf/huashu-bird-sticker" target="_blank" rel="noopener noreferrer">huashu-bird-sticker</a> · 크기:{" "}
-        <a href="https://doi.org/10.1111/ele.13898" target="_blank" rel="noopener noreferrer">AVONET</a>{" "}
-        (<a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer">CC BY 4.0</a>)
-      </p>
+              <label className="settings-field settings-field-full">
+                <span>이미지 비율</span>
+                <select
+                  aria-label="포스터 설정 비율"
+                  value={ratio}
+                  onChange={e => setRatio(e.target.value as PosterRatioId)}
+                >
+                  {(Object.entries(POSTER_RATIOS) as [PosterRatioId, PosterDims][]).map(([id, cfg]) => (
+                    <option key={id} value={id}>
+                      {cfg.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+
+            <div className="settings-group-block">
+              <label className="settings-slider-row settings-slider-compact">
+                <span>실제 크기</span>
+                <input
+                  type="range"
+                  aria-label="포스터 설정 실제 크기"
+                  min={0}
+                  max={100}
+                  step={5}
+                  value={sizeWeight}
+                  onChange={e => setSizeWeight(Number(e.target.value))}
+                />
+              </label>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

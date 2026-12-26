@@ -1,15 +1,17 @@
 import { Suspense, lazy, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
-  Bird,
   CalendarDays,
-  ChevronDown,
-  ChevronUp,
   ExternalLink,
   FileImage,
   List,
   Map as MapIcon,
+  Maximize2,
+  Minimize2,
+  Settings,
+  SlidersHorizontal,
   Trash2,
   Upload,
+  X,
 } from "lucide-react";
 import { BirdThumb } from "./bird-board";
 import { BirdStickerPoster, BirdStickerThumb, type StickerSpecies } from "./bird-stickers";
@@ -117,7 +119,9 @@ export function LifeListSummary({
   onClear: () => void;
 }) {
   const [tab, setTab] = useState<SummaryTab>("list");
-  const [chromeHidden, setChromeHidden] = useState(false);
+  const [tabSettingsOpen, setTabSettingsOpen] = useState(false);
+  const [appSettingsOpen, setAppSettingsOpen] = useState(false);
+  const [mapFullscreen, setMapFullscreen] = useState(false);
   const [dictionary, setDictionary] = useState<typeof import("../lib/species-lookup")>();
   const [mobileApp, setMobileApp] = useState(false);
   const [query, setQuery] = useState("");
@@ -125,6 +129,7 @@ export function LifeListSummary({
   const [year, setYear] = useState("");
   const [image, expand] = useState<{ name: string; src: string; original?: string; sticker?: boolean }>();
   const preview = useRef<HTMLDialogElement>(null);
+  const appSettingsRef = useRef<HTMLDialogElement>(null);
   const csvPicker = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -141,9 +146,21 @@ export function LifeListSummary({
     setQuery("");
   }, [lifeList.updatedAt, lifeList.sourceName]);
 
+  useEffect(() => {
+    setTabSettingsOpen(false);
+    if (tab !== "map") setMapFullscreen(false);
+  }, [tab]);
+
   useLayoutEffect(() => {
     if (image) preview.current?.showModal();
   }, [image]);
+
+  useEffect(() => {
+    const el = appSettingsRef.current;
+    if (!el) return;
+    if (appSettingsOpen && !el.open) el.showModal();
+    else if (!appSettingsOpen && el.open) el.close();
+  }, [appSettingsOpen]);
 
   const toSummarySpecies = useMemo(() => {
     return (entry: LifeListEntry, idx: number): SummarySpecies => {
@@ -337,40 +354,6 @@ export function LifeListSummary({
 
   return (
     <>
-      <header className="trip-top" data-mobile-hidden={chromeHidden || undefined}>
-        <div className="brand-mark" aria-hidden="true">
-          <Bird size={20} />
-        </div>
-        <div className="trip-info">
-          <div className="title-line">
-            <h1>LiferAtlas</h1>
-            {lifeList.isSample && <span className="sample-pill">샘플</span>}
-          </div>
-          <p>
-            {worldSpecies.length}종
-            {countryOptions.length > 0 ? ` · ${countryOptions.length}개국` : ""}
-            {` · ${periodSummary}`}
-            {!lifeList.isFullExport ? " · 요약 CSV" : ""}
-          </p>
-        </div>
-        <div className="actions">
-          <button type="button" className="primary" disabled={uploading} onClick={() => csvPicker.current?.click()}>
-            <Upload size={15} />
-            <span>{uploading ? "읽는 중…" : "파일 올리기"}</span>
-          </button>
-          <button
-            type="button"
-            className="danger-ghost"
-            onClick={onClear}
-            aria-label="데이터 지우기"
-            title="저장된 데이터 지우기"
-          >
-            <Trash2 size={15} />
-            <span>데이터 지우기</span>
-          </button>
-        </div>
-      </header>
-
       <input
         hidden
         ref={csvPicker}
@@ -379,7 +362,10 @@ export function LifeListSummary({
         onChange={e => {
           const file = e.target.files?.[0];
           e.target.value = "";
-          if (file) onUploadFile(file);
+          if (file) {
+            setAppSettingsOpen(false);
+            onUploadFile(file);
+          }
         }}
       />
 
@@ -397,42 +383,67 @@ export function LifeListSummary({
         </div>
       )}
 
-      <section className="lifelist-summary-section" data-chrome-hidden={chromeHidden || undefined}>
-        {chromeHidden && (
-          <button
-            type="button"
-            className="mobile-chrome-restore"
-            aria-label="상단 메뉴 열기"
-            title="상단 메뉴 열기"
-            onClick={() => setChromeHidden(false)}
-          >
-            <ChevronDown size={18} />
-          </button>
-        )}
-        <div className="toolbar" data-mobile-hidden={chromeHidden || undefined}>
+      <section className="lifelist-summary-section">
+        <div className="toolbar">
           <div className="zoom summary-tabs" role="tablist" aria-label="보기 방식">
             <button type="button" role="tab" aria-selected={tab === "list"} aria-pressed={tab === "list"} onClick={() => setTab("list")}>
-              <List size={15} />목록
+              <List size={15} />
+              <span>목록</span>
             </button>
             <button type="button" role="tab" aria-selected={tab === "stickers"} aria-pressed={tab === "stickers"} onClick={() => setTab("stickers")}>
-              <FileImage size={15} />포스터
+              <FileImage size={15} />
+              <span>포스터</span>
             </button>
             <button type="button" role="tab" aria-selected={tab === "map"} aria-pressed={tab === "map"} onClick={() => setTab("map")}>
-              <MapIcon size={15} />지도
+              <MapIcon size={15} />
+              <span>지도</span>
             </button>
             <button type="button" role="tab" aria-selected={tab === "timeline"} aria-pressed={tab === "timeline"} onClick={() => setTab("timeline")}>
-              <CalendarDays size={15} />타임라인
+              <CalendarDays size={15} />
+              <span>타임라인</span>
             </button>
           </div>
-          <button
-            type="button"
-            className="mobile-chrome-hide"
-            aria-label="상단 메뉴 숨기기"
-            title="상단 메뉴 숨기기"
-            onClick={() => setChromeHidden(true)}
-          >
-            <ChevronUp size={17} />
-          </button>
+
+          <div className="toolbar-right-actions">
+            {/* Mobile per-tab settings icon (sliders) */}
+            <button
+              type="button"
+              className="tab-icon-btn mobile-only-btn"
+              aria-label="탭 설정"
+              title="탭 설정"
+              aria-expanded={tabSettingsOpen}
+              aria-pressed={tabSettingsOpen}
+              onClick={() => setTabSettingsOpen(v => !v)}
+            >
+              <SlidersHorizontal size={16} />
+            </button>
+
+            {/* Mobile map fullscreen icon (only on map tab) */}
+            {tab === "map" && (
+              <button
+                type="button"
+                className="tab-icon-btn mobile-only-btn"
+                aria-label={mapFullscreen ? "전체 화면 닫기" : "전체 화면"}
+                title={mapFullscreen ? "전체 화면 닫기" : "전체 화면"}
+                aria-pressed={mapFullscreen}
+                onClick={() => setMapFullscreen(v => !v)}
+              >
+                {mapFullscreen ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
+              </button>
+            )}
+
+            {/* Global app settings (gear icon: upload file, clear data, credits) */}
+            <button
+              type="button"
+              className="tab-icon-btn app-settings-btn"
+              aria-label="설정"
+              title="설정"
+              aria-expanded={appSettingsOpen}
+              onClick={() => setAppSettingsOpen(true)}
+            >
+              <Settings size={16} />
+            </button>
+          </div>
         </div>
 
         {tab === "map" ? (
@@ -447,6 +458,11 @@ export function LifeListSummary({
               onYearChange={setYear}
               yearOptions={yearOptions}
               mobileApp={mobileApp}
+              mobileSettingsOpen={tabSettingsOpen}
+              onToggleMobileSettings={() => setTabSettingsOpen(v => !v)}
+              onCloseMobileSettings={() => setTabSettingsOpen(false)}
+              fullscreen={mapFullscreen}
+              onFullscreenChange={setMapFullscreen}
             />
           </Suspense>
         ) : tab === "timeline" ? (
@@ -458,23 +474,68 @@ export function LifeListSummary({
             countryOptions={countryOptions}
             weekStart={0}
             mobileApp={mobileApp}
+            mobileSettingsOpen={tabSettingsOpen}
+            onCloseMobileSettings={() => setTabSettingsOpen(false)}
           />
+        ) : tab === "stickers" ? (
+          <div className="bird-panel">
+            <div className="bird-tools bird-tools-desktop">
+              {countryOptions.length > 0 && (
+                <select className="bird-tools-country" aria-label="국가" value={country} onChange={e => setCountry(e.target.value)}>
+                  <option value="">전세계 · {countryOptions.length}개국</option>
+                  {countryOptions.map(o => (
+                    <option key={o.code} value={o.code}>
+                      {o.label} · {o.count}종
+                    </option>
+                  ))}
+                </select>
+              )}
+              {yearOptions.length > 0 && (
+                <select className="bird-tools-year" aria-label="연도" value={effectiveYear} onChange={e => setYear(e.target.value)}>
+                  <option value="">모든 연도</option>
+                  {yearOptions.map(([y, cnt]) => (
+                    <option key={y} value={y}>
+                      {y}년 · {cnt}종
+                    </option>
+                  ))}
+                </select>
+              )}
+            </div>
+
+            {!filtered.length ? (
+              <div className="bird-list">
+                <p>조건에 맞는 관찰 종이 없습니다.</p>
+              </div>
+            ) : (
+              <BirdStickerPoster
+                items={stickerItems}
+                title="LiferAtlas"
+                period={effectiveYear ? "" : periodSummary}
+                filterLabel={filterLabel}
+                mobileApp={mobileApp}
+                centerSubtitle="L I F E  L I S T"
+                country={country}
+                onCountryChange={setCountry}
+                countryOptions={countryOptions}
+                year={effectiveYear}
+                onYearChange={setYear}
+                yearOptions={yearOptions}
+                mobileSettingsOpen={tabSettingsOpen}
+                onCloseMobileSettings={() => setTabSettingsOpen(false)}
+              />
+            )}
+          </div>
         ) : (
           <div className="bird-panel">
-            <div className="bird-tools">
-              <b className="bird-tools-count">
-                <Bird size={16} /> {filtered.length}종
-              </b>
-              {tab === "list" && (
-                <input
-                  className="bird-tools-search"
-                  aria-label="종 검색"
-                  type="search"
-                  placeholder="종명, 과명, 국가, 장소 검색"
-                  value={query}
-                  onChange={e => setQuery(e.target.value)}
-                />
-              )}
+            <div className="bird-tools bird-tools-desktop">
+              <input
+                className="bird-tools-search"
+                aria-label="종 검색"
+                type="search"
+                placeholder="종명, 과명, 국가, 장소 검색"
+                value={query}
+                onChange={e => setQuery(e.target.value)}
+              />
               {countryOptions.length > 0 && (
                 <select className="bird-tools-country" aria-label="국가" value={country} onChange={e => setCountry(e.target.value)}>
                   <option value="">전세계 · {countryOptions.length}개국</option>
@@ -500,15 +561,6 @@ export function LifeListSummary({
             <div className="bird-list">
               {!filtered.length ? (
                 <p>조건에 맞는 관찰 종이 없습니다.</p>
-              ) : tab === "stickers" ? (
-                <BirdStickerPoster
-                  items={stickerItems}
-                  title="LiferAtlas"
-                  period={effectiveYear ? "" : periodSummary}
-                  filterLabel={filterLabel}
-                  mobileApp={mobileApp}
-                  centerSubtitle="L I F E  L I S T"
-                />
               ) : (
                 familyGroups.map(group => (
                   <div className="family-group" key={group.key}>
@@ -595,9 +647,136 @@ export function LifeListSummary({
                 ))
               )}
             </div>
+
+            {/* Mobile bottom-half live settings dock for List tab */}
+            {tabSettingsOpen && (
+              <div className="mobile-bottom-sheet" role="region" aria-label="목록 설정">
+                <header>
+                  <strong>목록 설정</strong>
+                  <button type="button" className="plain" aria-label="닫기" onClick={() => setTabSettingsOpen(false)}>
+                    <X size={16} />
+                  </button>
+                </header>
+                <div className="mobile-bottom-sheet-body">
+                  <label className="settings-field">
+                    <span>종 검색</span>
+                    <input
+                      aria-label="목록 설정 종 검색"
+                      type="search"
+                      placeholder="종명, 과명, 국가, 장소 검색"
+                      value={query}
+                      onChange={e => setQuery(e.target.value)}
+                    />
+                  </label>
+                  <div className="settings-select-grid">
+                    {countryOptions.length > 0 && (
+                      <label className="settings-field">
+                        <span>국가</span>
+                        <select
+                          aria-label="목록 설정 국가"
+                          value={country}
+                          onChange={e => setCountry(e.target.value)}
+                        >
+                          <option value="">전세계 · {countryOptions.length}개국</option>
+                          {countryOptions.map(o => (
+                            <option key={o.code} value={o.code}>
+                              {o.label} · {o.count}종
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    )}
+                    {yearOptions.length > 0 && (
+                      <label className="settings-field">
+                        <span>연도</span>
+                        <select
+                          aria-label="목록 설정 연도"
+                          value={effectiveYear}
+                          onChange={e => setYear(e.target.value)}
+                        >
+                          <option value="">모든 연도</option>
+                          {yearOptions.map(([y, cnt]) => (
+                            <option key={y} value={y}>
+                              {y}년 · {cnt}종
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
         )}
       </section>
+
+      {/* Global App Settings Dialog (Gear icon) */}
+      <dialog
+        ref={appSettingsRef}
+        className="app-settings-dialog"
+        aria-label="설정"
+        onClose={() => setAppSettingsOpen(false)}
+        onClick={e => {
+          if (e.target === e.currentTarget) setAppSettingsOpen(false);
+        }}
+      >
+        <header className="row app-settings-head">
+          <h2>설정</h2>
+          <button type="button" className="plain" aria-label="닫기" onClick={() => setAppSettingsOpen(false)}>
+            <X size={18} />
+          </button>
+        </header>
+
+        <div className="app-settings-actions">
+          <button
+            type="button"
+            className="primary"
+            disabled={uploading}
+            onClick={() => csvPicker.current?.click()}
+          >
+            <Upload size={16} />
+            {uploading ? "읽는 중…" : "파일 올리기"}
+          </button>
+          <button
+            type="button"
+            className="danger-ghost"
+            onClick={() => {
+              setAppSettingsOpen(false);
+              onClear();
+            }}
+          >
+            <Trash2 size={16} />
+            데이터 지우기
+          </button>
+        </div>
+
+        <div className="app-settings-credits">
+          <p>
+            스티커:{" "}
+            <a href="https://birdalbum.com/" target="_blank" rel="noopener noreferrer">
+              Bird Album
+            </a>{" "}
+            /{" "}
+            <a href="https://github.com/alchaincyf/huashu-bird-sticker" target="_blank" rel="noopener noreferrer">
+              huashu-bird-sticker
+            </a>{" "}
+            (
+            <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer">
+              CC BY 4.0
+            </a>
+            ) · 지도: Esri,{" "}
+            <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">
+              OpenStreetMap contributors
+            </a>{" "}
+            · 사진: Wikipedia / Wikimedia Commons
+          </p>
+          <p>
+            eBird / Cornell Lab과 무관한 비공식 도구이며, 업로드한 CSV는 브라우저에서만 처리되고 서버로 전송되지
+            않습니다.
+          </p>
+        </div>
+      </dialog>
 
       <dialog
         className="bird-preview"
