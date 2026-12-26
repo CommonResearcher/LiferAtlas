@@ -1432,33 +1432,35 @@ export default function LifeListMap({
               </div>
             </div>
 
-            <div className="map-family-grid" role="group" aria-label="과 목록">
-              {visibleFamilyOptions.length === 0 ? (
-                <p className="map-family-empty">일치하는 과가 없습니다.</p>
-              ) : (
-                visibleFamilyOptions.map(fam => {
-                  const checked = selectedFamilySet === null || selectedFamilySet.has(fam.key);
-                  return (
-                    <button
-                      key={fam.key}
-                      type="button"
-                      role="checkbox"
-                      aria-checked={checked}
-                      className={checked ? "family-filter-card is-checked" : "family-filter-card"}
-                      onClick={() => toggleFamily(fam.key)}
-                    >
-                      <span className="family-filter-check" aria-hidden="true">
-                        {checked && <Check size={11} strokeWidth={3} />}
-                      </span>
-                      <span className="family-filter-icon">
-                        <FamilyStickerIcon urls={fam.iconUrls} label={fam.korean} />
-                      </span>
-                      <span className="family-filter-name">{fam.korean}</span>
-                      <span className="family-filter-count">{fam.count}종</span>
-                    </button>
-                  );
-                })
-              )}
+            <div className="map-family-scroll">
+              <div className="map-family-grid" role="group" aria-label="과 목록">
+                {visibleFamilyOptions.length === 0 ? (
+                  <p className="map-family-empty">일치하는 과가 없습니다.</p>
+                ) : (
+                  visibleFamilyOptions.map(fam => {
+                    const checked = selectedFamilySet === null || selectedFamilySet.has(fam.key);
+                    return (
+                      <button
+                        key={fam.key}
+                        type="button"
+                        role="checkbox"
+                        aria-checked={checked}
+                        className={checked ? "family-filter-card is-checked" : "family-filter-card"}
+                        onClick={() => toggleFamily(fam.key)}
+                      >
+                        <span className="family-filter-check" aria-hidden="true">
+                          {checked && <Check size={11} strokeWidth={3} />}
+                        </span>
+                        <span className="family-filter-icon">
+                          <FamilyStickerIcon urls={fam.iconUrls} label={fam.korean} />
+                        </span>
+                        <span className="family-filter-name">{fam.korean}</span>
+                        <span className="family-filter-count">{fam.count}종</span>
+                      </button>
+                    );
+                  })
+                )}
+              </div>
             </div>
 
             <footer className="map-family-dialog-foot">
