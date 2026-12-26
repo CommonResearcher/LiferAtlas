@@ -44,6 +44,13 @@ type AlphaMask = {
 };
 
 type PosterRatioId = "9:16" | "3:4" | "1:1" | "4:3" | "16:9";
+type PosterSizePlacement = "default" | "center" | "edge";
+
+const POSTER_SIZE_PLACEMENTS: { id: PosterSizePlacement; label: string }[] = [
+  { id: "default", label: "고르게" },
+  { id: "center", label: "가운데" },
+  { id: "edge", label: "가장자리" },
+];
 
 type PosterDims = {
   label: string;
@@ -281,29 +288,82 @@ function stampOffsets(occ: Uint8Array, spec: GridSpec, gx: number, gy: number, o
   }
 }
 
+type RadialBias = {
+  mode: "center" | "edge";
+  weight: number;
+};
+
+function pointOnRectPerimeter(
+  minX: number,
+  maxX: number,
+  minY: number,
+  maxY: number,
+  u: number,
+): [number, number] {
+  const w = Math.max(0, maxX - minX);
+  const h = Math.max(0, maxY - minY);
+  const perim = 2 * (w + h);
+  if (perim <= 0) return [(minX + maxX) / 2, (minY + maxY) / 2];
+  let d = (((u % 1) + 1) % 1) * perim;
+  if (d <= w) return [minX + d, minY];
+  d -= w;
+  if (d <= h) return [maxX, minY + d];
+  d -= h;
+  if (d <= w) return [maxX - d, maxY];
+  d -= w;
+  return [minX, maxY - d];
+}
+
 function findNearestFreeCell(
   occ: Uint8Array,
   spec: GridSpec,
   targetGX: number,
   targetGY: number,
   offsets: number[],
+  radialBias?: RadialBias,
 ): [number, number] | null {
   let bestGX = -1;
   let bestGY = -1;
-  let bestDist2 = Number.POSITIVE_INFINITY;
+  let bestScore = Number.POSITIVE_INFINITY;
   const count = spec.candX.length;
 
+  if (!radialBias || radialBias.weight <= 0) {
+    for (let idx = 0; idx < count; idx++) {
+      const gx = spec.candX[idx];
+      const gy = spec.candY[idx];
+      const dx = gx - targetGX;
+      const dy = gy - targetGY;
+      const d2 = dx * dx + dy * dy;
+      if (d2 >= bestScore) continue;
+      if (!collidesAt(occ, spec, gx, gy, offsets)) {
+        bestGX = gx;
+        bestGY = gy;
+        bestScore = d2;
+      }
+    }
+    return bestGX >= 0 ? [bestGX, bestGY] : null;
+  }
+
+  const { mode, weight } = radialBias;
   for (let idx = 0; idx < count; idx++) {
     const gx = spec.candX[idx];
     const gy = spec.candY[idx];
     const dx = gx - targetGX;
     const dy = gy - targetGY;
-    const d2 = dx * dx + dy * dy;
-    if (d2 >= bestDist2) continue;
+    let score = Math.sqrt(dx * dx + dy * dy);
+    if (mode === "center") {
+      const cdx = gx - spec.centerGX;
+      const cdy = gy - spec.centerGY;
+      score += weight * Math.sqrt(cdx * cdx + cdy * cdy);
+    } else {
+      const edgeDist = Math.min(gx - spec.minGX, spec.maxGX - gx, gy - spec.minGY, spec.maxGY - gy);
+      score += weight * edgeDist;
+    }
+    if (score >= bestScore) continue;
     if (!collidesAt(occ, spec, gx, gy, offsets)) {
       bestGX = gx;
       bestGY = gy;
-      bestDist2 = d2;
+      bestScore = score;
     }
   }
   return bestGX >= 0 ? [bestGX, bestGY] : null;
@@ -427,6 +487,7 @@ function packRectStickers(
   spec: GridSpec,
   seed: number,
   sizeWeight: number,
+  sizePlacement: PosterSizePlacement,
   maskVersion: number,
 ) {
   void maskVersion;
@@ -458,9 +519,10 @@ function packRectStickers(
   });
 
   const ordered = [...withFactor].sort((a, b) => {
-    if (p > 0.04) {
+    if (p > 0.04 || sizePlacement !== "default") {
       const diff = b.factor - a.factor;
       if (Math.abs(diff) > 0.04) return diff;
+      if (sizePlacement !== "default" && b.sizeCm !== a.sizeCm) return b.sizeCm - a.sizeCm;
     }
     return a.ordHash - b.ordHash;
   });
@@ -470,11 +532,14 @@ function packRectStickers(
 
   const A1 = 0.7548776662466927;
   const A2 = 0.5698402909980532;
+  const PHI = 0.6180339887498949;
   const seedOffX = (hashString(`sx#${seed}`) % 10000) / 10000;
   const seedOffY = (hashString(`sy#${seed}`) % 10000) / 10000;
+  const seedPerim = (hashString(`sp#${seed}`) % 10000) / 10000;
+  const totalArea = Math.max(0.01, sumF2);
 
   const maxStickerPx = Math.min(330, Math.round(Math.min(usableW, usableH) * 0.64));
-  const areaScale = Math.sqrt(usableArea / (Math.max(0.01, sumF2) * 0.86));
+  const areaScale = Math.sqrt(usableArea / (totalArea * 0.86));
   const maxAllowedByGiant = maxStickerPx / maxF;
   const maxAllowedUniform = p < 0.05 ? 134 : maxStickerPx;
   const initialUnitScale = Math.min(areaScale, maxAllowedByGiant, maxAllowedUniform);
@@ -485,6 +550,7 @@ function packRectStickers(
 
     const placed: PackedSticker[] = [];
     let allFit = true;
+    let cumArea = 0;
 
     for (let i = 0; i < ordered.length; i++) {
       const entry = ordered[i];
@@ -496,34 +562,78 @@ function packRectStickers(
       const offsets = stickerOffsets(maskKey, size, rotate);
       const halfSpan = size / (2 * CELL);
 
-      const ux = (seedOffX + (i + 1) * A1) % 1;
-      const uy = (seedOffY + (i + 1) * A2) % 1;
+      const f2 = entry.factor * entry.factor;
+      const areaMid = Math.min(1, (cumArea + f2 * 0.5) / totalArea);
+      cumArea += f2;
+
       const margin = Math.max(4, Math.ceil(halfSpan * 0.72));
       const tMinX = Math.min(spec.centerGX, spec.minGX + margin);
       const tMaxX = Math.max(spec.centerGX, spec.maxGX - margin);
       const tMinY = Math.min(spec.centerGY, spec.minGY + margin);
       const tMaxY = Math.max(spec.centerGY, spec.maxGY - margin);
-      let targetGX = tMinX + ux * (tMaxX - tMinX);
-      let targetGY = tMinY + uy * (tMaxY - tMinY);
 
-      if (
-        Math.abs(targetGX - spec.centerGX) < holeHalfW / CELL &&
-        Math.abs(targetGY - spec.centerGY) < holeHalfH / CELL
-      ) {
-        if (spec.width > spec.height) {
-          targetGX =
-            targetGX < spec.centerGX
-              ? Math.max(tMinX, spec.centerGX - holeHalfW / CELL - margin * 0.75)
-              : Math.min(tMaxX, spec.centerGX + holeHalfW / CELL + margin * 0.75);
+      let targetGX: number;
+      let targetGY: number;
+      let radialBias: RadialBias | undefined;
+
+      if (sizePlacement === "default") {
+        const ux = (seedOffX + (i + 1) * A1) % 1;
+        const uy = (seedOffY + (i + 1) * A2) % 1;
+        targetGX = tMinX + ux * (tMaxX - tMinX);
+        targetGY = tMinY + uy * (tMaxY - tMinY);
+
+        if (
+          Math.abs(targetGX - spec.centerGX) < holeHalfW / CELL &&
+          Math.abs(targetGY - spec.centerGY) < holeHalfH / CELL
+        ) {
+          if (spec.width > spec.height) {
+            targetGX =
+              targetGX < spec.centerGX
+                ? Math.max(tMinX, spec.centerGX - holeHalfW / CELL - margin * 0.75)
+                : Math.min(tMaxX, spec.centerGX + holeHalfW / CELL + margin * 0.75);
+          } else {
+            targetGY =
+              targetGY < spec.centerGY
+                ? Math.max(tMinY, spec.centerGY - holeHalfH / CELL - margin * 0.75)
+                : Math.min(tMaxY, spec.centerGY + holeHalfH / CELL + margin * 0.75);
+          }
+        }
+      } else {
+        const uPerim = (seedPerim + (i + 0.5) * PHI) % 1;
+        const [perimX, perimY] = pointOnRectPerimeter(tMinX, tMaxX, tMinY, tMaxY, uPerim);
+        const rTarget = sizePlacement === "center" ? Math.sqrt(areaMid) : Math.sqrt(Math.max(0, 1 - areaMid));
+
+        const rdx = perimX - spec.centerGX;
+        const rdy = perimY - spec.centerGY;
+        const holeGX = holeHalfW / CELL + margin * 0.55;
+        const holeGY = holeHalfH / CELL + margin * 0.55;
+        const tx = Math.abs(rdx) > 1e-3 ? holeGX / Math.abs(rdx) : Number.POSITIVE_INFINITY;
+        const ty = Math.abs(rdy) > 1e-3 ? holeGY / Math.abs(rdy) : Number.POSITIVE_INFINITY;
+        const effR = Math.min(1, Math.max(rTarget, Math.min(tx, ty)));
+
+        targetGX = spec.centerGX + rdx * effR;
+        targetGY = spec.centerGY + rdy * effR;
+
+        if (sizePlacement === "center") {
+          if (areaMid < 0.65) {
+            const t = 1 - areaMid / 0.65;
+            radialBias = { mode: "center", weight: 0.35 + t * 0.95 };
+          } else {
+            const t = (areaMid - 0.65) / 0.35;
+            radialBias = { mode: "edge", weight: t * 0.65 };
+          }
         } else {
-          targetGY =
-            targetGY < spec.centerGY
-              ? Math.max(tMinY, spec.centerGY - holeHalfH / CELL - margin * 0.75)
-              : Math.min(tMaxY, spec.centerGY + holeHalfH / CELL + margin * 0.75);
+          if (areaMid < 0.72) {
+            const t = 1 - areaMid / 0.72;
+            radialBias = { mode: "edge", weight: 0.35 + t * 1.3 };
+          } else {
+            const t = (areaMid - 0.72) / 0.28;
+            radialBias = { mode: "center", weight: 0.55 + t * 1.1 };
+          }
         }
       }
 
-      const hit = findNearestFreeCell(occ, spec, targetGX, targetGY, offsets);
+      const hit = findNearestFreeCell(occ, spec, targetGX, targetGY, offsets, radialBias);
       if (!hit) {
         allFit = false;
         break;
@@ -699,6 +809,7 @@ export function BirdStickerPoster({
   const [sizes, setSizes] = useState<SizeDict | undefined>(() => getCachedSizeDict() ?? undefined);
   const [seed, setSeed] = useState(1);
   const [sizeWeight, setSizeWeight] = useState(50);
+  const [sizePlacement, setSizePlacement] = useState<PosterSizePlacement>("default");
   const [ratio, setRatio] = useState<PosterRatioId>("9:16");
   const [showAll, setShowAll] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -760,8 +871,9 @@ export function BirdStickerPoster({
   );
 
   const visibleSig = useMemo(
-    () => `${seed}|${sizeWeight}|${ratio}|${showAll}|${visible.map(v => v.species.key ?? v.species.name).join(",")}`,
-    [seed, sizeWeight, ratio, showAll, visible],
+    () =>
+      `${seed}|${sizeWeight}|${sizePlacement}|${ratio}|${showAll}|${visible.map(v => v.species.key ?? v.species.name).join(",")}`,
+    [seed, sizeWeight, sizePlacement, ratio, showAll, visible],
   );
 
   useEffect(() => {
@@ -770,8 +882,8 @@ export function BirdStickerPoster({
   }, [visibleSig]);
 
   const packed = useMemo(
-    () => packRectStickers(visible, spec, seed, sizeWeight, maskVersion),
-    [visible, spec, seed, sizeWeight, maskVersion],
+    () => packRectStickers(visible, spec, seed, sizeWeight, sizePlacement, maskVersion),
+    [visible, spec, seed, sizeWeight, sizePlacement, maskVersion],
   );
 
   const displayStickers = useMemo(() => {
@@ -956,6 +1068,22 @@ export function BirdStickerPoster({
                 onChange={e => setSizeWeight(Number(e.target.value))}
               />
             </label>
+
+            <div className="poster-placement-control" role="group" aria-label="큰 새 배치">
+              <span>큰 새</span>
+              <div className="poster-placement-group">
+                {POSTER_SIZE_PLACEMENTS.map(opt => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    aria-pressed={sizePlacement === opt.id}
+                    onClick={() => setSizePlacement(opt.id)}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
 
             <select
               className="poster-ratio-select"
@@ -1197,6 +1325,22 @@ export function BirdStickerPoster({
                   onChange={e => setSizeWeight(Number(e.target.value))}
                 />
               </label>
+
+              <div className="settings-segmented-row" role="group" aria-label="포스터 설정 큰 새 배치">
+                <span>큰 새 배치</span>
+                <div className="settings-segmented-group">
+                  {POSTER_SIZE_PLACEMENTS.map(opt => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      aria-pressed={sizePlacement === opt.id}
+                      onClick={() => setSizePlacement(opt.id)}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
             </div>
           </div>
         </div>
