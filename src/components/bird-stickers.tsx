@@ -150,7 +150,6 @@ function hashString(text: string) {
   return hash >>> 0;
 }
 
-const FOOTER_BAND = 52;
 const PAD = 16;
 const CELL = 3;
 
@@ -183,7 +182,7 @@ function getGridSpec(width: number, height: number): GridSpec {
   const gridW = Math.round(width / CELL);
   const gridH = Math.round(height / CELL);
   const stickerTop = PAD;
-  const stickerBottom = height - FOOTER_BAND - 8;
+  const stickerBottom = height - PAD;
   const centerX = width / 2;
   const centerY = Math.round((stickerTop + stickerBottom) / 2);
   const minGX = Math.ceil(PAD / CELL);
@@ -361,19 +360,23 @@ function findNearestFreeCell(
   }
 
   const { mode, weight } = radialBias;
+  const halfW = Math.max(1, (spec.maxGX - spec.minGX) / 2);
+  const halfH = Math.max(1, (spec.maxGY - spec.minGY) / 2);
+  const scaleRef = (halfW + halfH) / 2;
+
   for (let idx = 0; idx < count; idx++) {
     const gx = spec.candX[idx];
     const gy = spec.candY[idx];
     const dx = gx - targetGX;
     const dy = gy - targetGY;
     let score = Math.sqrt(dx * dx + dy * dy);
+    const nx = (gx - spec.centerGX) / halfW;
+    const ny = (gy - spec.centerGY) / halfH;
     if (mode === "center") {
-      const cdx = gx - spec.centerGX;
-      const cdy = gy - spec.centerGY;
-      score += weight * Math.sqrt(cdx * cdx + cdy * cdy);
+      score += weight * scaleRef * Math.sqrt(nx * nx + ny * ny);
     } else {
-      const edgeDist = Math.min(gx - spec.minGX, spec.maxGX - gx, gy - spec.minGY, spec.maxGY - gy);
-      score += weight * edgeDist;
+      const boxR = Math.max(Math.abs(nx), Math.abs(ny));
+      score += weight * scaleRef * Math.max(0, 1 - boxR);
     }
     if (score >= bestScore) continue;
     if (!collidesAt(occ, spec, gx, gy, offsets)) {
@@ -617,7 +620,39 @@ function packRectStickers(
       } else {
         const uPerim = (seedPerim + (i + 0.5) * PHI) % 1;
         const [perimX, perimY] = pointOnRectPerimeter(tMinX, tMaxX, tMinY, tMaxY, uPerim);
-        const rTarget = sizePlacement === "center" ? Math.sqrt(areaMid) : Math.sqrt(Math.max(0, 1 - areaMid));
+        let rTarget = sizePlacement === "center" ? Math.sqrt(areaMid) : Math.sqrt(Math.max(0, 1 - areaMid));
+
+        if (sizePlacement === "center") {
+          if (areaMid < 0.4) {
+            const t = 1 - areaMid / 0.4;
+            radialBias = { mode: "center", weight: 0.45 + t * 0.75 };
+          } else if (areaMid < 0.72) {
+            const t = 1 - (areaMid - 0.4) / 0.32;
+            radialBias = { mode: "center", weight: 0.05 + t * 0.35 };
+          } else if (i % 4 === 0) {
+            // Tuck a subset of small birds into pockets between large center stickers
+            rTarget = 0.22 + ((h >>> 11) % 36) / 100;
+            radialBias = { mode: "center", weight: 0.25 };
+          } else {
+            const t = (areaMid - 0.72) / 0.28;
+            radialBias = { mode: "edge", weight: 0.15 + t * 0.45 };
+          }
+        } else {
+          if (areaMid < 0.35) {
+            const t = 1 - areaMid / 0.35;
+            radialBias = { mode: "edge", weight: 0.45 + t * 0.75 };
+          } else if (areaMid < 0.7) {
+            const t = 1 - (areaMid - 0.35) / 0.35;
+            radialBias = { mode: "edge", weight: 0.05 + t * 0.35 };
+          } else if (i % 3 === 0) {
+            // Tuck a subset of small birds into empty pockets between large outer stickers
+            rTarget = 0.74 + ((h >>> 11) % 24) / 100;
+            radialBias = { mode: "edge", weight: 0.25 };
+          } else {
+            const t = (areaMid - 0.7) / 0.3;
+            radialBias = { mode: "center", weight: 0.35 + t * 0.55 };
+          }
+        }
 
         const rdx = perimX - spec.centerGX;
         const rdy = perimY - spec.centerGY;
@@ -629,24 +664,6 @@ function packRectStickers(
 
         targetGX = spec.centerGX + rdx * effR;
         targetGY = spec.centerGY + rdy * effR;
-
-        if (sizePlacement === "center") {
-          if (areaMid < 0.65) {
-            const t = 1 - areaMid / 0.65;
-            radialBias = { mode: "center", weight: 0.35 + t * 0.95 };
-          } else {
-            const t = (areaMid - 0.65) / 0.35;
-            radialBias = { mode: "edge", weight: t * 0.65 };
-          }
-        } else {
-          if (areaMid < 0.72) {
-            const t = 1 - areaMid / 0.72;
-            radialBias = { mode: "edge", weight: 0.35 + t * 1.3 };
-          } else {
-            const t = (areaMid - 0.72) / 0.28;
-            radialBias = { mode: "center", weight: 0.55 + t * 1.1 };
-          }
-        }
       }
 
       const hit = findNearestFreeCell(occ, spec, targetGX, targetGY, offsets, radialBias);
@@ -1033,26 +1050,6 @@ export function BirdStickerPoster({
       ctx.fillText(label.length > 32 ? label.slice(0, 31) + "…" : label, packed.centerX, packed.centerY + 43);
       ctx.restore();
 
-      ctx.save();
-      ctx.strokeStyle = "#e6e3da";
-      ctx.lineWidth = 0.8;
-      ctx.beginPath();
-      ctx.moveTo(22, packed.height - FOOTER_BAND + 2);
-      ctx.lineTo(packed.width - 22, packed.height - FOOTER_BAND + 2);
-      ctx.stroke();
-
-      ctx.textAlign = "center";
-      ctx.font = "500 9px Arial, 'Noto Sans CJK KR', sans-serif";
-      ctx.fillStyle = "#6e685c";
-      const footer = [
-        `${title} · Bird Album / huashu-bird-sticker · AVONET (CC BY 4.0)`,
-        "eBird / Cornell Lab과 무관한 비공식 도구 · 브라우저 로컬 처리",
-      ];
-      footer.forEach((line, i) =>
-        ctx.fillText(line, packed.width / 2, packed.height - FOOTER_BAND + 18 + i * 14, packed.width - 36),
-      );
-      ctx.restore();
-
       const a = document.createElement("a");
       const safeName = `${title}-${filterLabel}`.replace(/[\\/:*?"<>|]/g, "-").slice(0, 44) || "lifer-atlas";
       a.download = `${safeName}_${ratioCfg.fileTag}_포스터.png`;
@@ -1235,11 +1232,6 @@ export function BirdStickerPoster({
                   </div>
                 );
               })}
-
-              <div className="sticker-stage-footer">
-                <span>{title} · Bird Album / huashu-bird-sticker · AVONET (CC BY 4.0)</span>
-                <span>eBird 비공식 도구 · 브라우저 로컬 처리</span>
-              </div>
             </div>
           </div>
 
