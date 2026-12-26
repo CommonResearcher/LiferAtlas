@@ -59,6 +59,9 @@ export default function App() {
   async function handleClear() {
     setError("");
     setLifeList(null);
+    try {
+      window.history.replaceState(null, "", window.location.pathname + window.location.search);
+    } catch {}
     await clearStoredLifeList();
   }
 
