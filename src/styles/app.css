@@ -1072,7 +1072,7 @@ dialog.bird-preview {
   flex-wrap: wrap;
   gap: 8px 12px;
   width: 100%;
-  max-width: 560px;
+  max-width: 760px;
 }
 
 .poster-size-slider {
@@ -1097,6 +1097,80 @@ dialog.bird-preview {
   border: 0;
   background: transparent;
   accent-color: #087e72;
+}
+
+.poster-placement-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  padding: 0 4px 0 12px;
+  border-radius: 9px;
+  background: #f3f9f7;
+  border: 1px solid #cce3dd;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: #16594f;
+  white-space: nowrap;
+}
+
+.poster-placement-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 7px;
+  background: #e5f2ee;
+}
+
+.poster-placement-control .poster-placement-group button,
+.settings-segmented-group button {
+  height: 26px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #466964;
+  font-size: 0.78125rem;
+  font-weight: 600;
+}
+
+.poster-placement-control .poster-placement-group button[aria-pressed="true"],
+.settings-segmented-group button[aria-pressed="true"] {
+  background: white;
+  color: #08776a;
+  box-shadow: 0 1px 3px rgba(16, 35, 52, 0.14);
+  filter: none;
+}
+
+.settings-segmented-row {
+  display: grid;
+  grid-template-columns: 78px minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: #36595a;
+}
+
+.settings-segmented-row > span {
+  white-space: nowrap;
+}
+
+.settings-segmented-group {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 2px;
+  padding: 2px;
+  border-radius: 8px;
+  background: #e5f2ee;
+}
+
+.settings-segmented-group button {
+  width: 100%;
+  height: 30px;
+  padding: 0 6px;
+  font-size: 0.8125rem;
 }
 
 .poster-ratio-select {
