@@ -511,11 +511,17 @@ select::picker-icon {
 }
 
 .lifelist-summary-section {
+  position: relative;
   display: flex;
   flex-direction: column;
   flex: 1;
   min-height: 0;
   overflow: hidden;
+}
+
+.mobile-chrome-hide,
+.mobile-chrome-restore {
+  display: none;
 }
 
 .summary-tabs {
@@ -2006,28 +2012,76 @@ dialog.bird-preview {
     padding: 0;
   }
 
-  /* Equal 4-tab bar with zero horizontal scroll on mobile */
+  /* Equal 4-tab bar + right-side hide button on mobile */
+  .trip-top[data-mobile-hidden="true"],
+  .toolbar[data-mobile-hidden="true"] {
+    display: none;
+  }
+
   .toolbar {
     padding: 6px 8px;
+    flex-wrap: nowrap;
+    gap: 6px;
   }
 
   .summary-tabs {
     display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));
-    width: 100%;
+    flex: 1;
+    min-width: 0;
     overflow: visible;
   }
 
   .summary-tabs button {
-    padding: 7px 4px;
-    font-size: 0.78rem;
-    gap: 4px;
+    padding: 7px 3px;
+    font-size: 0.76rem;
+    gap: 3px;
     min-width: 0;
   }
 
   .summary-tabs button svg {
     width: 14px;
     height: 14px;
+  }
+
+  .mobile-chrome-hide {
+    display: flex;
+    flex: none;
+    width: 34px;
+    height: 34px;
+    padding: 0;
+    border-radius: 9px;
+    background: #f3f7f8;
+    border: 1px solid #d5e1e6;
+    color: #3f5869;
+  }
+
+  .mobile-chrome-restore {
+    display: flex;
+    position: absolute;
+    top: 7px;
+    right: 8px;
+    z-index: 25;
+    width: 34px;
+    height: 34px;
+    padding: 0;
+    border-radius: 9px;
+    background: white;
+    border: 1px solid #c9d8de;
+    color: #087567;
+    box-shadow: 0 2px 8px rgba(16, 35, 52, 0.14);
+  }
+
+  .lifelist-summary-section[data-chrome-hidden="true"] .bird-tools,
+  .lifelist-summary-section[data-chrome-hidden="true"] .map-mobile-bar,
+  .lifelist-summary-section[data-chrome-hidden="true"] .tl-mobile-top {
+    padding-right: 48px;
+  }
+
+  .lifelist-summary-section[data-chrome-hidden="true"] .bird-panel,
+  .lifelist-summary-section[data-chrome-hidden="true"] .lifelist-map-panel,
+  .lifelist-summary-section[data-chrome-hidden="true"] .tl-wrap {
+    border-top: 0;
   }
 
   /* Compact 2-row filter bar on mobile (count always visible!) */

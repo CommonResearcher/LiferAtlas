@@ -2,6 +2,8 @@ import { Suspense, lazy, useEffect, useLayoutEffect, useMemo, useRef, useState }
 import {
   Bird,
   CalendarDays,
+  ChevronDown,
+  ChevronUp,
   ExternalLink,
   FileImage,
   List,
@@ -115,6 +117,7 @@ export function LifeListSummary({
   onClear: () => void;
 }) {
   const [tab, setTab] = useState<SummaryTab>("list");
+  const [chromeHidden, setChromeHidden] = useState(false);
   const [dictionary, setDictionary] = useState<typeof import("../lib/species-lookup")>();
   const [mobileApp, setMobileApp] = useState(false);
   const [query, setQuery] = useState("");
@@ -334,7 +337,7 @@ export function LifeListSummary({
 
   return (
     <>
-      <header className="trip-top">
+      <header className="trip-top" data-mobile-hidden={chromeHidden || undefined}>
         <div className="brand-mark" aria-hidden="true">
           <Bird size={20} />
         </div>
@@ -394,8 +397,19 @@ export function LifeListSummary({
         </div>
       )}
 
-      <section className="lifelist-summary-section">
-        <div className="toolbar">
+      <section className="lifelist-summary-section" data-chrome-hidden={chromeHidden || undefined}>
+        {chromeHidden && (
+          <button
+            type="button"
+            className="mobile-chrome-restore"
+            aria-label="상단 메뉴 열기"
+            title="상단 메뉴 열기"
+            onClick={() => setChromeHidden(false)}
+          >
+            <ChevronDown size={18} />
+          </button>
+        )}
+        <div className="toolbar" data-mobile-hidden={chromeHidden || undefined}>
           <div className="zoom summary-tabs" role="tablist" aria-label="보기 방식">
             <button type="button" role="tab" aria-selected={tab === "list"} aria-pressed={tab === "list"} onClick={() => setTab("list")}>
               <List size={15} />목록
@@ -410,6 +424,15 @@ export function LifeListSummary({
               <CalendarDays size={15} />타임라인
             </button>
           </div>
+          <button
+            type="button"
+            className="mobile-chrome-hide"
+            aria-label="상단 메뉴 숨기기"
+            title="상단 메뉴 숨기기"
+            onClick={() => setChromeHidden(true)}
+          >
+            <ChevronUp size={17} />
+          </button>
         </div>
 
         {tab === "map" ? (
