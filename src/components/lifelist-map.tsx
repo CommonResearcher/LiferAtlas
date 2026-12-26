@@ -69,6 +69,16 @@ function loadMapStyle(): MapStyleId {
   return "blank";
 }
 
+// Shift western-hemisphere longitudes (< -30°W, mid-Atlantic) by +360° so the
+// map stays contiguous around the Pacific Ocean (~150°E center).
+const PACIFIC_SPLIT_LON = -30;
+
+function toPacificLon(lon: number): number {
+  let wrapped = ((((lon + 180) % 360) + 360) % 360) - 180;
+  if (wrapped < PACIFIC_SPLIT_LON) wrapped += 360;
+  return wrapped;
+}
+
 type Cluster = {
   id: string;
   lat: number;
@@ -206,12 +216,12 @@ export default function LifeListMap({
     const out: { item: SummarySpecies; point: GeoPoint }[] = [];
     for (const item of filtered) {
       if (typeof item.lat === "number" && typeof item.lon === "number") {
-        out.push({ item, point: { lat: item.lat, lon: item.lon, exact: true } });
+        out.push({ item, point: { lat: item.lat, lon: toPacificLon(item.lon), exact: true } });
         continue;
       }
       const reg = coordsForRegion(item.sp);
       if (reg) {
-        out.push({ item, point: { lat: reg[0], lon: reg[1], exact: false } });
+        out.push({ item, point: { lat: reg[0], lon: toPacificLon(reg[1]), exact: false } });
       }
     }
     return out;
@@ -227,7 +237,7 @@ export default function LifeListMap({
     const m = L.map(host.current, {
       attributionControl: true,
       zoomControl: false,
-      worldCopyJump: true,
+      worldCopyJump: false,
       minZoom: 0.5,
       zoomSnap: 0.25,
     });
@@ -238,7 +248,7 @@ export default function LifeListMap({
       setSelectedCluster(null);
       setGroupMenuOpen(false);
     });
-    m.setView([25, 120], 3, { animate: false });
+    m.setView([20, 150], 2.5, { animate: false });
     const ro = new ResizeObserver(() => m.invalidateSize());
     ro.observe(host.current);
     return () => {
