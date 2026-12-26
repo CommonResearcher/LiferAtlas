@@ -1700,6 +1700,7 @@ dialog.bird-preview {
 }
 
 .map-family-dialog-head {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1723,6 +1724,7 @@ dialog.bird-preview {
 }
 
 .map-family-dialog-tools {
+  flex-shrink: 0;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -1753,16 +1755,21 @@ dialog.bird-preview {
   font-weight: 600;
 }
 
-.map-family-grid {
-  flex: 1;
+.map-family-scroll {
+  flex: 1 1 auto;
   min-height: 0;
+  max-height: calc(min(82dvh, 680px) - 175px);
   overflow-y: auto;
   overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
+}
+
+.map-family-grid {
   padding: 10px 12px 12px;
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(84px, 1fr));
-  gap: 7px;
+  grid-template-columns: repeat(auto-fill, minmax(92px, 1fr));
+  grid-auto-rows: max-content;
+  gap: 8px;
   align-content: start;
 }
 
@@ -1780,16 +1787,18 @@ dialog.bird-preview {
   flex-direction: column;
   align-items: center;
   justify-content: flex-start;
-  gap: 3px;
-  padding: 7px 5px 6px;
+  gap: 4px;
+  padding: 9px 6px 8px;
+  width: 100%;
   height: auto;
-  min-height: 0;
+  min-height: 92px;
+  white-space: normal;
   border-radius: 10px;
   border: 1.5px solid #dce6eb;
   background: #f8fbfc;
   color: #365063;
   text-align: center;
-  opacity: 0.6;
+  opacity: 0.62;
   transition: border-color 0.14s ease, background 0.14s ease, opacity 0.14s ease, box-shadow 0.14s ease;
 }
 
@@ -1808,8 +1817,8 @@ dialog.bird-preview {
 
 .family-filter-check {
   position: absolute;
-  top: 4px;
-  right: 4px;
+  top: 5px;
+  right: 5px;
   width: 16px;
   height: 16px;
   border-radius: 999px;
@@ -1820,14 +1829,19 @@ dialog.bird-preview {
   color: #ffffff;
 }
 
+.family-filter-check svg {
+  width: 11px;
+  height: 11px;
+}
+
 .family-filter-card.is-checked .family-filter-check {
   border-color: #087e72;
   background: #087e72;
 }
 
 .family-filter-icon {
-  width: 38px;
-  height: 38px;
+  width: 40px;
+  height: 40px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1843,8 +1857,8 @@ dialog.bird-preview {
 }
 
 .family-filter-icon-fallback {
-  width: 30px;
-  height: 30px;
+  width: 32px;
+  height: 32px;
   border-radius: 999px;
   background: #e9f4f2;
   color: #087e72;
@@ -1853,7 +1867,7 @@ dialog.bird-preview {
 }
 
 .family-filter-name {
-  font-size: 0.71875rem;
+  font-size: 0.75rem;
   font-weight: 700;
   line-height: 1.25;
   word-break: keep-all;
@@ -1872,6 +1886,7 @@ dialog.bird-preview {
 }
 
 .map-family-dialog-foot {
+  flex-shrink: 0;
   padding: 10px 14px calc(10px + env(safe-area-inset-bottom));
   border-top: 1px solid #e4ecef;
   background: #ffffff;
@@ -1891,9 +1906,14 @@ dialog.bird-preview {
     padding: 8px 10px 10px;
   }
 
+  .family-filter-card {
+    min-height: 86px;
+    padding: 8px 4px 7px;
+  }
+
   .family-filter-icon {
-    width: 34px;
-    height: 34px;
+    width: 36px;
+    height: 36px;
   }
 }
 
