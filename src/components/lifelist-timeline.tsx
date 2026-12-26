@@ -10,6 +10,7 @@ import {
   speciesSizeCm,
   type SizeDict,
 } from "../lib/species-sizes";
+import { loadBoolPref, loadNumberPref, savePref } from "../lib/prefs";
 import type { SummarySpecies } from "./lifelist-summary";
 
 function daysInMonth(year: number, month: number) {
@@ -101,12 +102,26 @@ export function LifeListTimeline({
 }) {
   const [dict, setDict] = useState<StickerDict | null>(null);
   const [sizes, setSizes] = useState<SizeDict | null>(() => getCachedSizeDict());
-  const [onlyActiveMonths, setOnlyActiveMonths] = useState(false);
-  const [reverseOrder, setReverseOrder] = useState(true);
+  const [onlyActiveMonths, setOnlyActiveMonths] = useState(() => loadBoolPref("timeline.onlyActiveMonths", false));
+  const [reverseOrder, setReverseOrder] = useState(() => loadBoolPref("timeline.reverseOrder", true));
   const [stickerSize, setStickerSize] = useState(() =>
-    typeof window !== "undefined" && window.innerWidth <= 640 ? 40 : 60,
+    Math.round(
+      loadNumberPref(
+        "timeline.stickerSize",
+        typeof window !== "undefined" && window.innerWidth <= 640 ? 40 : 60,
+        24,
+        96,
+      ),
+    ),
   );
-  const [sizeWeight, setSizeWeight] = useState(50);
+  const [sizeWeight, setSizeWeight] = useState(() => Math.round(loadNumberPref("timeline.sizeWeight", 50, 0, 100)));
+
+  useEffect(() => {
+    savePref("timeline.onlyActiveMonths", onlyActiveMonths);
+    savePref("timeline.reverseOrder", reverseOrder);
+    savePref("timeline.stickerSize", stickerSize);
+    savePref("timeline.sizeWeight", sizeWeight);
+  }, [onlyActiveMonths, reverseOrder, stickerSize, sizeWeight]);
   const [pickedDay, setPickedDay] = useState<{ iso: string; list: SummarySpecies[] } | null>(null);
   const dialogRef = useRef<HTMLDialogElement>(null);
 

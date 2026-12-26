@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   CalendarDays,
   ExternalLink,
@@ -17,6 +17,15 @@ import { BirdThumb } from "./bird-board";
 import { BirdStickerPoster, BirdStickerThumb, type StickerSpecies } from "./bird-stickers";
 import { LifeListTimeline } from "./lifelist-timeline";
 import { speciesKey, type LifeListEntry, type StoredLifeList } from "../lib/life-list";
+import {
+  buildNavHash,
+  isNavTab,
+  loadInitialNavState,
+  parseNavHash,
+  saveNavPrefs,
+  type NavState,
+  type NavTab,
+} from "../lib/prefs";
 import { countryCodeOfSp, countryName } from "../lib/region-coords";
 import type { FamilyInfo } from "../lib/species-lookup";
 
@@ -45,8 +54,6 @@ export type SummarySpecies = {
   lon?: number;
   order: number;
 };
-
-type SummaryTab = "list" | "stickers" | "map" | "timeline";
 
 const hasHangul = (s: string) => /[가-힣]/.test(s.normalize("NFC"));
 
@@ -118,19 +125,23 @@ export function LifeListSummary({
   onUploadFile: (file: File) => void;
   onClear: () => void;
 }) {
-  const [tab, setTab] = useState<SummaryTab>("list");
+  const [initialNav] = useState<NavState>(() => loadInitialNavState());
+  const [tab, setTab] = useState<NavTab>(initialNav.tab);
   const [tabSettingsOpen, setTabSettingsOpen] = useState(false);
   const [appSettingsOpen, setAppSettingsOpen] = useState(false);
   const [mapFullscreen, setMapFullscreen] = useState(false);
   const [dictionary, setDictionary] = useState<typeof import("../lib/species-lookup")>();
   const [mobileApp, setMobileApp] = useState(false);
   const [query, setQuery] = useState("");
-  const [country, setCountry] = useState("");
-  const [year, setYear] = useState("");
+  const [country, setCountry] = useState(initialNav.country);
+  const [year, setYear] = useState(initialNav.year);
   const [image, expand] = useState<{ name: string; src: string; original?: string; sticker?: boolean }>();
   const preview = useRef<HTMLDialogElement>(null);
   const appSettingsRef = useRef<HTMLDialogElement>(null);
   const csvPicker = useRef<HTMLInputElement>(null);
+  const navRef = useRef<NavState>({ tab, country, year });
+  navRef.current = { tab, country, year };
+  const prevLifeListSigRef = useRef(`${lifeList.updatedAt}|${lifeList.sourceName}`);
 
   useEffect(() => {
     setMobileApp(
@@ -139,12 +150,6 @@ export function LifeListSummary({
     );
     import("../lib/species-lookup").then(setDictionary).catch(() => {});
   }, []);
-
-  useEffect(() => {
-    setCountry("");
-    setYear("");
-    setQuery("");
-  }, [lifeList.updatedAt, lifeList.sourceName]);
 
   useEffect(() => {
     setTabSettingsOpen(false);
@@ -259,9 +264,11 @@ export function LifeListSummary({
     return list.sort((a, b) => b.count - a.count || a.label.localeCompare(b.label, "ko"));
   }, [countrySpeciesMap]);
 
+  const effectiveCountry = country && countrySpeciesMap.has(country) ? country : "";
+
   const activeSpecies = useMemo(
-    () => (country ? (countrySpeciesMap.get(country) ?? []) : worldSpecies),
-    [country, countrySpeciesMap, worldSpecies],
+    () => (effectiveCountry ? (countrySpeciesMap.get(effectiveCountry) ?? []) : worldSpecies),
+    [effectiveCountry, countrySpeciesMap, worldSpecies],
   );
 
   const yearOptions = useMemo(() => {
@@ -274,6 +281,96 @@ export function LifeListSummary({
   }, [activeSpecies]);
 
   const effectiveYear = year && yearOptions.some(([y]) => y === year) ? year : "";
+
+  const navigate = useCallback(
+    (patch: Partial<NavState>, mode: "push" | "replace" = "push") => {
+      const prev = navRef.current;
+      const nextTab = patch.tab ?? prev.tab;
+      const rawCountry = patch.country !== undefined ? patch.country : prev.country;
+      const nextCountry = rawCountry && countrySpeciesMap.has(rawCountry) ? rawCountry : "";
+      let nextYear = patch.year !== undefined ? patch.year : prev.year;
+      if (nextYear) {
+        const pool = nextCountry ? (countrySpeciesMap.get(nextCountry) ?? []) : worldSpecies;
+        if (!pool.some(s => s.date?.slice(0, 4) === nextYear)) nextYear = "";
+      }
+      if (nextTab === prev.tab && nextCountry === prev.country && nextYear === prev.year) {
+        return;
+      }
+      const next: NavState = { tab: nextTab, country: nextCountry, year: nextYear };
+      navRef.current = next;
+      setTab(next.tab);
+      setCountry(next.country);
+      setYear(next.year);
+      saveNavPrefs(next);
+      try {
+        const hash = buildNavHash(next);
+        if (mode === "push") window.history.pushState(next, "", hash);
+        else window.history.replaceState(next, "", hash);
+      } catch {}
+    },
+    [countrySpeciesMap, worldSpecies],
+  );
+
+  const handleTabChange = useCallback((nextTab: NavTab) => navigate({ tab: nextTab }), [navigate]);
+  const handleCountryChange = useCallback((nextCountry: string) => navigate({ country: nextCountry }), [navigate]);
+  const handleYearChange = useCallback((nextYear: string) => navigate({ year: nextYear }), [navigate]);
+
+  useEffect(() => {
+    const initial: NavState = {
+      tab: initialNav.tab,
+      country: effectiveCountry,
+      year: effectiveYear,
+    };
+    navRef.current = initial;
+    if (country !== initial.country) setCountry(initial.country);
+    if (year !== initial.year) setYear(initial.year);
+    saveNavPrefs(initial);
+    try {
+      window.history.replaceState(initial, "", buildNavHash(initial));
+    } catch {}
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    const onPopState = (e: PopStateEvent) => {
+      const st = e.state as Partial<NavState> | null;
+      const fromHash = parseNavHash(window.location.hash);
+      const next: NavState =
+        st && isNavTab(st.tab)
+          ? {
+              tab: st.tab,
+              country: typeof st.country === "string" ? st.country : "",
+              year: typeof st.year === "string" ? st.year : "",
+            }
+          : fromHash?.tab
+            ? {
+                tab: fromHash.tab,
+                country: fromHash.country ?? "",
+                year: fromHash.year ?? "",
+              }
+            : { tab: "list", country: "", year: "" };
+      navRef.current = next;
+      setTab(next.tab);
+      setCountry(next.country);
+      setYear(next.year);
+      setTabSettingsOpen(false);
+      setMapFullscreen(false);
+      setAppSettingsOpen(false);
+      if (preview.current?.open) preview.current.close();
+      expand(undefined);
+      saveNavPrefs(next);
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
+
+  useEffect(() => {
+    const sig = `${lifeList.updatedAt}|${lifeList.sourceName}`;
+    if (prevLifeListSigRef.current === sig) return;
+    prevLifeListSigRef.current = sig;
+    setQuery("");
+    navigate({ country: "", year: "" }, "replace");
+  }, [lifeList.updatedAt, lifeList.sourceName, navigate]);
 
   const term = speciesKey(query);
   const filtered = useMemo(() => {
@@ -311,7 +408,7 @@ export function LifeListSummary({
 
   useEffect(() => {
     setListLimit(120);
-  }, [country, effectiveYear, query, lifeList.updatedAt, lifeList.sourceName]);
+  }, [effectiveCountry, effectiveYear, query, lifeList.updatedAt, lifeList.sourceName]);
 
   useEffect(() => {
     if (tab !== "list" || listLimit >= taxonomicResults.length) return;
@@ -377,8 +474,8 @@ export function LifeListSummary({
         ? `${yearOptions[0][0]}년`
         : new Date(lifeList.updatedAt).toLocaleDateString("ko-KR");
 
-  const activeCountryLabel = country
-    ? (countryOptions.find(c => c.code === country)?.label ?? countryName(country))
+  const activeCountryLabel = effectiveCountry
+    ? (countryOptions.find(c => c.code === effectiveCountry)?.label ?? countryName(effectiveCountry))
     : "전세계";
 
   const filterLabel = [activeCountryLabel, effectiveYear ? `${effectiveYear}년` : ""].filter(Boolean).join(" · ");
@@ -417,19 +514,19 @@ export function LifeListSummary({
       <section className="lifelist-summary-section">
         <div className="toolbar">
           <div className="zoom summary-tabs" role="tablist" aria-label="보기 방식">
-            <button type="button" role="tab" aria-selected={tab === "list"} aria-pressed={tab === "list"} onClick={() => setTab("list")}>
+            <button type="button" role="tab" aria-selected={tab === "list"} aria-pressed={tab === "list"} onClick={() => handleTabChange("list")}>
               <List size={15} />
               <span>목록</span>
             </button>
-            <button type="button" role="tab" aria-selected={tab === "stickers"} aria-pressed={tab === "stickers"} onClick={() => setTab("stickers")}>
+            <button type="button" role="tab" aria-selected={tab === "stickers"} aria-pressed={tab === "stickers"} onClick={() => handleTabChange("stickers")}>
               <FileImage size={15} />
               <span>포스터</span>
             </button>
-            <button type="button" role="tab" aria-selected={tab === "map"} aria-pressed={tab === "map"} onClick={() => setTab("map")}>
+            <button type="button" role="tab" aria-selected={tab === "map"} aria-pressed={tab === "map"} onClick={() => handleTabChange("map")}>
               <MapIcon size={15} />
               <span>지도</span>
             </button>
-            <button type="button" role="tab" aria-selected={tab === "timeline"} aria-pressed={tab === "timeline"} onClick={() => setTab("timeline")}>
+            <button type="button" role="tab" aria-selected={tab === "timeline"} aria-pressed={tab === "timeline"} onClick={() => handleTabChange("timeline")}>
               <CalendarDays size={15} />
               <span>타임라인</span>
             </button>
@@ -482,11 +579,11 @@ export function LifeListSummary({
             <LifeListMap
               items={activeSpecies}
               worldTotal={worldSpecies.length}
-              country={country}
-              onCountryChange={setCountry}
+              country={effectiveCountry}
+              onCountryChange={handleCountryChange}
               countryOptions={countryOptions}
               year={effectiveYear}
-              onYearChange={setYear}
+              onYearChange={handleYearChange}
               yearOptions={yearOptions}
               mobileApp={mobileApp}
               mobileSettingsOpen={tabSettingsOpen}
@@ -500,8 +597,8 @@ export function LifeListSummary({
           <LifeListTimeline
             items={activeSpecies}
             worldTotal={worldSpecies.length}
-            country={country}
-            onCountryChange={setCountry}
+            country={effectiveCountry}
+            onCountryChange={handleCountryChange}
             countryOptions={countryOptions}
             weekStart={0}
             mobileApp={mobileApp}
@@ -512,7 +609,7 @@ export function LifeListSummary({
           <div className="bird-panel">
             <div className="bird-tools bird-tools-desktop">
               {countryOptions.length > 0 && (
-                <select className="bird-tools-country" aria-label="국가" value={country} onChange={e => setCountry(e.target.value)}>
+                <select className="bird-tools-country" aria-label="국가" value={effectiveCountry} onChange={e => handleCountryChange(e.target.value)}>
                   <option value="">전세계 · {countryOptions.length}개국</option>
                   {countryOptions.map(o => (
                     <option key={o.code} value={o.code}>
@@ -522,7 +619,7 @@ export function LifeListSummary({
                 </select>
               )}
               {yearOptions.length > 0 && (
-                <select className="bird-tools-year" aria-label="연도" value={effectiveYear} onChange={e => setYear(e.target.value)}>
+                <select className="bird-tools-year" aria-label="연도" value={effectiveYear} onChange={e => handleYearChange(e.target.value)}>
                   <option value="">모든 연도</option>
                   {yearOptions.map(([y, cnt]) => (
                     <option key={y} value={y}>
@@ -545,11 +642,11 @@ export function LifeListSummary({
                 filterLabel={filterLabel}
                 mobileApp={mobileApp}
                 centerSubtitle="L I F E  L I S T"
-                country={country}
-                onCountryChange={setCountry}
+                country={effectiveCountry}
+                onCountryChange={handleCountryChange}
                 countryOptions={countryOptions}
                 year={effectiveYear}
-                onYearChange={setYear}
+                onYearChange={handleYearChange}
                 yearOptions={yearOptions}
                 mobileSettingsOpen={tabSettingsOpen}
                 onCloseMobileSettings={() => setTabSettingsOpen(false)}
@@ -568,7 +665,7 @@ export function LifeListSummary({
                 onChange={e => setQuery(e.target.value)}
               />
               {countryOptions.length > 0 && (
-                <select className="bird-tools-country" aria-label="국가" value={country} onChange={e => setCountry(e.target.value)}>
+                <select className="bird-tools-country" aria-label="국가" value={effectiveCountry} onChange={e => handleCountryChange(e.target.value)}>
                   <option value="">전세계 · {countryOptions.length}개국</option>
                   {countryOptions.map(o => (
                     <option key={o.code} value={o.code}>
@@ -578,7 +675,7 @@ export function LifeListSummary({
                 </select>
               )}
               {yearOptions.length > 0 && (
-                <select className="bird-tools-year" aria-label="연도" value={effectiveYear} onChange={e => setYear(e.target.value)}>
+                <select className="bird-tools-year" aria-label="연도" value={effectiveYear} onChange={e => handleYearChange(e.target.value)}>
                   <option value="">모든 연도</option>
                   {yearOptions.map(([y, cnt]) => (
                     <option key={y} value={y}>
@@ -708,8 +805,8 @@ export function LifeListSummary({
                         <span>국가</span>
                         <select
                           aria-label="목록 설정 국가"
-                          value={country}
-                          onChange={e => setCountry(e.target.value)}
+                          value={effectiveCountry}
+                          onChange={e => handleCountryChange(e.target.value)}
                         >
                           <option value="">전세계 · {countryOptions.length}개국</option>
                           {countryOptions.map(o => (
@@ -726,7 +823,7 @@ export function LifeListSummary({
                         <select
                           aria-label="목록 설정 연도"
                           value={effectiveYear}
-                          onChange={e => setYear(e.target.value)}
+                          onChange={e => handleYearChange(e.target.value)}
                         >
                           <option value="">모든 연도</option>
                           {yearOptions.map(([y, cnt]) => (

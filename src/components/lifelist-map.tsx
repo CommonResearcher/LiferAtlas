@@ -12,6 +12,7 @@ import {
   speciesSizeCm,
   type SizeDict,
 } from "../lib/species-sizes";
+import { loadNumberPref, savePref } from "../lib/prefs";
 import type { SummarySpecies } from "./lifelist-summary";
 
 type GeoPoint = { lat: number; lon: number; exact: boolean };
@@ -126,11 +127,21 @@ export default function LifeListMap({
   const layerRef = useRef<L.LayerGroup | null>(null);
   const [dict, setDict] = useState<StickerDict | null>(null);
   const [sizes, setSizes] = useState<SizeDict | null>(() => getCachedSizeDict());
-  const [stickerSize, setStickerSize] = useState(60);
-  const [sizeWeight, setSizeWeight] = useState(50);
-  const [restGap, setRestGap] = useState(DEFAULT_REST_GAP);
-  const [restScale, setRestScale] = useState(DEFAULT_REST_SCALE);
-  const [hoverGap, setHoverGap] = useState(DEFAULT_HOVER_GAP);
+  const [stickerSize, setStickerSize] = useState(() => Math.round(loadNumberPref("map.stickerSize", 60, 24, 120)));
+  const [sizeWeight, setSizeWeight] = useState(() => Math.round(loadNumberPref("map.sizeWeight", 50, 0, 100)));
+  const [restGap, setRestGap] = useState(() => loadNumberPref("map.restGap", DEFAULT_REST_GAP, 0.55, 1.8));
+  const [restScale, setRestScale] = useState(() =>
+    Math.round(loadNumberPref("map.restScale", DEFAULT_REST_SCALE, 30, 120)),
+  );
+  const [hoverGap, setHoverGap] = useState(() => loadNumberPref("map.hoverGap", DEFAULT_HOVER_GAP, 0.5, 0.75));
+
+  useEffect(() => {
+    savePref("map.stickerSize", stickerSize);
+    savePref("map.sizeWeight", sizeWeight);
+    savePref("map.restGap", restGap);
+    savePref("map.restScale", restScale);
+    savePref("map.hoverGap", hoverGap);
+  }, [stickerSize, sizeWeight, restGap, restScale, hoverGap]);
   const [groupMenuOpen, setGroupMenuOpen] = useState(false);
   const [mapStyle, setMapStyle] = useState<MapStyleId>(loadMapStyle);
   const [selectedCluster, setSelectedCluster] = useState<Cluster | null>(null);

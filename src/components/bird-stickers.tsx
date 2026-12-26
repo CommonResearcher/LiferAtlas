@@ -9,6 +9,7 @@ import {
   speciesSizeCm,
   type SizeDict,
 } from "../lib/species-sizes";
+import { loadBoolPref, loadNumberPref, loadPref, savePref } from "../lib/prefs";
 import { containRect, loadCorsStickerImage } from "../lib/sticker-loader";
 
 export type StickerSpecies = {
@@ -874,11 +875,31 @@ export function BirdStickerPoster({
 }) {
   const [dict, setDict] = useState<StickerDict | undefined>(() => cachedStickerDict ?? undefined);
   const [sizes, setSizes] = useState<SizeDict | undefined>(() => getCachedSizeDict() ?? undefined);
-  const [seed, setSeed] = useState(1);
-  const [sizeWeight, setSizeWeight] = useState(50);
-  const [sizePlacement, setSizePlacement] = useState<PosterSizePlacement>("default");
-  const [ratio, setRatio] = useState<PosterRatioId>("9:16");
-  const [showAll, setShowAll] = useState(false);
+  const [seed, setSeed] = useState(() => Math.round(loadNumberPref("poster.seed", 1, 1, 999999)));
+  const [sizeWeight, setSizeWeight] = useState(() => Math.round(loadNumberPref("poster.sizeWeight", 50, 0, 100)));
+  const [sizePlacement, setSizePlacement] = useState<PosterSizePlacement>(() =>
+    loadPref<PosterSizePlacement>(
+      "poster.sizePlacement",
+      "default",
+      (v): v is PosterSizePlacement => v === "default" || v === "center" || v === "edge",
+    ),
+  );
+  const [ratio, setRatio] = useState<PosterRatioId>(() =>
+    loadPref<PosterRatioId>(
+      "poster.ratio",
+      "9:16",
+      (v): v is PosterRatioId => typeof v === "string" && v in POSTER_RATIOS,
+    ),
+  );
+  const [showAll, setShowAll] = useState(() => loadBoolPref("poster.showAll", false));
+
+  useEffect(() => {
+    savePref("poster.seed", seed);
+    savePref("poster.sizeWeight", sizeWeight);
+    savePref("poster.sizePlacement", sizePlacement);
+    savePref("poster.ratio", ratio);
+    savePref("poster.showAll", showAll);
+  }, [seed, sizeWeight, sizePlacement, ratio, showAll]);
   const [saving, setSaving] = useState(false);
   const [loadProgress, setLoadProgress] = useState<{ loaded: number; total: number } | null>(null);
   const [savedExport, setSavedExport] = useState<SavedPosterExport | null>(null);
