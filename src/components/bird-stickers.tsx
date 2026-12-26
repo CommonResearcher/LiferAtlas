@@ -72,6 +72,21 @@ const POSTER_RATIOS: Record<PosterRatioId, PosterDims> = {
 const MASK_RES = 28;
 const alphaMaskCache = new Map<string, AlphaMask>();
 
+function containRect(natW: number, natH: number, boxSize: number): { x: number; y: number; w: number; h: number } {
+  if (natW <= 0 || natH <= 0) {
+    return { x: 0, y: 0, w: boxSize, h: boxSize };
+  }
+  const s = Math.min(boxSize / natW, boxSize / natH);
+  const w = natW * s;
+  const h = natH * s;
+  return {
+    x: (boxSize - w) / 2,
+    y: (boxSize - h) / 2,
+    w,
+    h,
+  };
+}
+
 function extractAlphaMask(img: HTMLImageElement): AlphaMask | null {
   try {
     const canvas = document.createElement("canvas");
@@ -80,7 +95,8 @@ function extractAlphaMask(img: HTMLImageElement): AlphaMask | null {
     const ctx = canvas.getContext("2d", { willReadFrequently: true });
     if (!ctx) return null;
     ctx.clearRect(0, 0, MASK_RES, MASK_RES);
-    ctx.drawImage(img, 0, 0, MASK_RES, MASK_RES);
+    const fit = containRect(img.naturalWidth, img.naturalHeight, MASK_RES);
+    ctx.drawImage(img, fit.x, fit.y, fit.w, fit.h);
     const data = ctx.getImageData(0, 0, MASK_RES, MASK_RES).data;
 
     const raw = new Uint8Array(MASK_RES * MASK_RES);
@@ -994,10 +1010,11 @@ export function BirdStickerPoster({
         const st = displayStickers[i];
         const img = loaded[i];
         if (!img) continue;
+        const fit = containRect(img.naturalWidth, img.naturalHeight, st.size);
         ctx.save();
         ctx.translate(st.x, st.y);
         ctx.rotate((st.rotate * Math.PI) / 180);
-        ctx.drawImage(img, -st.size / 2, -st.size / 2, st.size, st.size);
+        ctx.drawImage(img, -st.size / 2 + fit.x, -st.size / 2 + fit.y, fit.w, fit.h);
         ctx.restore();
       }
 
