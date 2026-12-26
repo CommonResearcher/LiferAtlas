@@ -32,7 +32,7 @@ const CANVAS_MODE_THRESHOLD = 150;
 const SPRITE_CACHE_PX = 160;
 
 type GeoPoint = { lat: number; lon: number; exact: boolean };
-type MapStyleId = "blank" | "terrain" | "satellite" | "soft" | "osm";
+type MapStyleId = "blank" | "opentopo" | "worldTopo" | "natgeo" | "terrain" | "satellite" | "soft" | "osm";
 type FamilyOption = {
   key: string;
   index: number;
@@ -79,12 +79,39 @@ const OSM_ATTR =
   '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap contributors</a>';
 const ESRI_ATTR = "Tiles &copy; Esri";
 
-const MAP_STYLES: Record<MapStyleId, { label: string; url: string; attribution: string; maxZoom: number }> = {
+const OPENTOPO_ATTR =
+  'Map data: &copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap</a>, SRTM | Style: &copy; <a href="https://opentopomap.org" target="_blank" rel="noreferrer">OpenTopoMap</a>';
+
+const MAP_STYLES: Record<
+  MapStyleId,
+  { label: string; url: string; attribution: string; maxZoom: number; maxNativeZoom?: number; subdomains?: string }
+> = {
   blank: {
     label: "미니멀 백지도",
     url: "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}",
     attribution: ESRI_ATTR,
     maxZoom: 16,
+  },
+  opentopo: {
+    label: "아웃도어 지형도",
+    url: "https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png",
+    attribution: OPENTOPO_ATTR,
+    maxZoom: 18,
+    maxNativeZoom: 17,
+    subdomains: "abc",
+  },
+  worldTopo: {
+    label: "컬러 지형도",
+    url: "https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}",
+    attribution: ESRI_ATTR,
+    maxZoom: 18,
+  },
+  natgeo: {
+    label: "내셔널 지오그래픽",
+    url: "https://server.arcgisonline.com/ArcGIS/rest/services/NatGeo_World_Map/MapServer/tile/{z}/{y}/{x}",
+    attribution: "Tiles &copy; Esri — National Geographic, Esri, DeLorme, NAVTEQ",
+    maxZoom: 16,
+    maxNativeZoom: 12,
   },
   terrain: {
     label: "자연 지형도",
@@ -509,9 +536,12 @@ export default function LifeListMap({
     const cfg = MAP_STYLES[mapStyle];
     const layer = L.tileLayer(cfg.url, {
       maxZoom: cfg.maxZoom,
+      ...(cfg.maxNativeZoom ? { maxNativeZoom: cfg.maxNativeZoom } : {}),
+      ...(cfg.subdomains ? { subdomains: cfg.subdomains } : {}),
       attribution: cfg.attribution,
     });
     layer.on("tileerror", () => setFailed(true));
+    layer.on("tileload", () => setFailed(false));
     layer.addTo(m);
     tileRef.current = layer;
     try {
