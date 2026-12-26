@@ -306,10 +306,41 @@ export function LifeListSummary({
     });
   }, [filtered]);
 
+  const [listLimit, setListLimit] = useState(120);
+  const listSentinelRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    setListLimit(120);
+  }, [country, effectiveYear, query, lifeList.updatedAt, lifeList.sourceName]);
+
+  useEffect(() => {
+    if (tab !== "list" || listLimit >= taxonomicResults.length) return;
+    const el = listSentinelRef.current;
+    if (!el || typeof IntersectionObserver === "undefined") {
+      setListLimit(taxonomicResults.length);
+      return;
+    }
+    const observer = new IntersectionObserver(
+      entries => {
+        if (entries.some(e => e.isIntersecting)) {
+          setListLimit(prev => Math.min(taxonomicResults.length, prev + 120));
+        }
+      },
+      { rootMargin: "420px 0px" },
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [tab, listLimit, taxonomicResults.length]);
+
+  const visibleListRows = useMemo(
+    () => (taxonomicResults.length > listLimit ? taxonomicResults.slice(0, listLimit) : taxonomicResults),
+    [taxonomicResults, listLimit],
+  );
+
   const familyGroups = useMemo(() => {
     type Group = { key: string; korean: string; english?: string; scientific?: string; rows: SummarySpecies[] };
     const groups: Group[] = [];
-    for (const row of taxonomicResults) {
+    for (const row of visibleListRows) {
       const fam = row.family;
       const key = fam ? String(fam.index) : "other";
       const prev = groups.at(-1);
@@ -325,7 +356,7 @@ export function LifeListSummary({
       }
     }
     return groups;
-  }, [taxonomicResults]);
+  }, [visibleListRows]);
 
   const stickerItems = useMemo<StickerSpecies[]>(() => {
     return taxonomicResults.map(row => ({
@@ -645,6 +676,9 @@ export function LifeListSummary({
                     ))}
                   </div>
                 ))
+              )}
+              {listLimit < taxonomicResults.length && (
+                <div ref={listSentinelRef} style={{ height: 1 }} aria-hidden="true" />
               )}
             </div>
 
