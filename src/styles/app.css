@@ -963,24 +963,17 @@ dialog.bird-preview {
   justify-content: center;
   align-items: center;
   flex-wrap: wrap;
-  gap: 8px 14px;
+  gap: 8px 12px;
   width: 100%;
-  max-width: 520px;
-}
-
-.poster-btn-group {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-wrap: wrap;
-  gap: 8px;
+  max-width: 560px;
 }
 
 .poster-size-slider {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  padding: 5px 12px;
+  height: 36px;
+  padding: 0 12px;
   border-radius: 9px;
   background: #f3f9f7;
   border: 1px solid #cce3dd;
@@ -991,7 +984,7 @@ dialog.bird-preview {
 }
 
 .poster-size-slider input[type="range"] {
-  width: 120px;
+  width: 132px;
   margin: 0;
   padding: 0;
   border: 0;
@@ -999,24 +992,19 @@ dialog.bird-preview {
   accent-color: #087e72;
 }
 
-.poster-size-slider small {
-  min-width: 56px;
-  text-align: right;
-  font-size: 0.78125rem;
-  font-weight: 700;
-  color: #087e72;
-  font-variant-numeric: tabular-nums;
+.poster-ratio-select {
+  width: auto;
+  min-width: 138px;
+  height: 36px;
+  font-size: 0.8125rem;
 }
 
 .sticker-toolbar-top {
-  margin-bottom: 8px;
+  margin-bottom: 14px;
 }
 
-.poster-drag-hint {
-  margin: 0 0 10px;
-  font-size: 0.75rem;
-  color: #607585;
-  text-align: center;
+.sticker-toolbar-bottom {
+  margin-top: 14px;
 }
 
 .sticker-stage-outer[data-dragging="true"] {
@@ -1025,7 +1013,7 @@ dialog.bird-preview {
 }
 
 .sticker-toolbar-actions button {
-  padding: 7px 13px;
+  padding: 7px 14px;
   font-size: 0.8125rem;
   gap: 5px;
 }
@@ -1040,8 +1028,7 @@ dialog.bird-preview {
   box-shadow: 0 8px 28px #181c2212;
 }
 
-.sticker-stage-phone {
-  max-width: 420px;
+.sticker-stage-frame {
   margin: 0 auto;
 }
 
@@ -2087,18 +2074,30 @@ dialog.bird-preview {
     padding: 10px 10px 18px;
   }
 
+  .sticker-toolbar-top {
+    flex-wrap: nowrap;
+    gap: 8px;
+  }
+
   .poster-size-slider {
-    width: 100%;
-    justify-content: space-between;
+    flex: 1;
+    min-width: 0;
+    padding: 0 10px;
   }
 
   .poster-size-slider input[type="range"] {
     flex: 1;
+    min-width: 60px;
     width: auto;
   }
 
-  .sticker-stage-phone {
-    max-width: 100%;
+  .poster-ratio-select {
+    flex: none;
+    min-width: 120px;
+  }
+
+  .sticker-stage-frame {
+    max-width: 100% !important;
   }
 
   /* Map mobile: minimal 3-item top bar (count, settings, fullscreen) */

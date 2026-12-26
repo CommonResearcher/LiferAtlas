@@ -9,7 +9,6 @@ import {
   loadSizeDict,
   medianSizeCm,
   relativeSizeFactor,
-  sizeWeightLabel,
   speciesSizeCm,
   type SizeDict,
 } from "../lib/species-sizes";
@@ -665,7 +664,7 @@ export default function LifeListMap({
           <small>{stickerSize}px</small>
         </label>
 
-        <label className="lifelist-size-control lifelist-ratio-control">
+        <label className="lifelist-size-control">
           <span>실제 크기</span>
           <input
             type="range"
@@ -676,7 +675,6 @@ export default function LifeListMap({
             value={sizeWeight}
             onChange={e => setSizeWeight(Number(e.target.value))}
           />
-          <small>{sizeWeightLabel(sizeWeight)}</small>
         </label>
 
         <button
@@ -791,7 +789,7 @@ export default function LifeListMap({
                   />
                   <small>{stickerSize}px</small>
                 </label>
-                <label className="settings-slider-row">
+                <label className="settings-slider-row settings-slider-compact">
                   <span>실제 크기</span>
                   <input
                     type="range"
@@ -802,7 +800,6 @@ export default function LifeListMap({
                     value={sizeWeight}
                     onChange={e => setSizeWeight(Number(e.target.value))}
                   />
-                  <small>{sizeWeightLabel(sizeWeight)}</small>
                 </label>
               </div>
 
