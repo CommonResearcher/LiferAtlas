@@ -3,7 +3,6 @@ import L from "leaflet";
 import "leaflet/dist/leaflet.css";
 import { Bird, ExternalLink, Layers, LocateFixed, Maximize2, Minimize2, RotateCcw, SlidersHorizontal, X } from "lucide-react";
 import { loadStickerDict, stickerUrlsForCode, type StickerDict } from "./bird-stickers";
-import { loadThumbStickerUrl } from "../lib/sticker-loader";
 import { coordsForRegion } from "../lib/region-coords";
 import {
   getCachedSizeDict,
@@ -136,6 +135,7 @@ export default function LifeListMap({
   const [mapStyle, setMapStyle] = useState<MapStyleId>(loadMapStyle);
   const [selectedCluster, setSelectedCluster] = useState<Cluster | null>(null);
   const [failed, setFailed] = useState(false);
+  const [mapViewTick, setMapViewTick] = useState(0);
 
   useEffect(() => {
     loadStickerDict().then(loaded => {
@@ -249,6 +249,9 @@ export default function LifeListMap({
       setSelectedCluster(null);
       setGroupMenuOpen(false);
     });
+    const bumpView = () => setMapViewTick(t => t + 1);
+    m.on("moveend", bumpView);
+    m.on("zoomend", bumpView);
     m.setView([20, 150], 2.5, { animate: false });
     const ro = new ResizeObserver(() => m.invalidateSize());
     ro.observe(host.current);
@@ -334,12 +337,59 @@ export default function LifeListMap({
   useEffect(() => {
     const layer = layerRef.current;
     const map = mapRef.current;
-    if (!layer) return;
-    let alive = true;
+    if (!layer || !map) return;
     layer.clearLayers();
 
-    const thumbMaxPx = mobileApp ? 96 : 128;
-    const maxRosette = mobileApp ? 10 : 20;
+    const paddedBounds = map.getBounds().pad(0.35);
+    const inViewClusters = clusters.filter(c => paddedBounds.contains([c.lat, c.lon]));
+    const visibleSpeciesTotal = inViewClusters.reduce((acc, c) => acc + c.items.length, 0);
+
+    // When > 180 species are visible simultaneously (e.g., 400-1,300 species at world zoom),
+    // merge overlapping screen-space clusters so every rendered sticker stays 100% original HD
+    // without exceeding iOS Safari's GPU texture limit. Zooming in automatically unpacks all birds.
+    const denseView = visibleSpeciesTotal > 180;
+    let renderClusters: Cluster[] = inViewClusters;
+    if (denseView) {
+      const cellPx = mobileApp ? 58 : 68;
+      const grid = new Map<string, { latSum: number; lonSum: number; weight: number; items: SummarySpecies[]; exact: boolean; lead: SummarySpecies }>();
+      for (const c of inViewClusters) {
+        const pt = map.latLngToContainerPoint([c.lat, c.lon]);
+        const gx = Math.floor(pt.x / cellPx);
+        const gy = Math.floor(pt.y / cellPx);
+        const gKey = `${gx},${gy}`;
+        const existing = grid.get(gKey);
+        if (!existing) {
+          grid.set(gKey, {
+            latSum: c.lat * c.items.length,
+            lonSum: c.lon * c.items.length,
+            weight: c.items.length,
+            items: [...c.items],
+            exact: c.exact,
+            lead: c.lead,
+          });
+        } else {
+          existing.latSum += c.lat * c.items.length;
+          existing.lonSum += c.lon * c.items.length;
+          existing.weight += c.items.length;
+          existing.items.push(...c.items);
+          existing.exact = existing.exact || c.exact;
+        }
+      }
+      renderClusters = [];
+      for (const [id, b] of grid) {
+        const withSticker = dict ? b.items.find(s => Boolean(stickerUrlsForCode(dict, s.code))) : undefined;
+        renderClusters.push({
+          id: `grid:${id}`,
+          lat: b.latSum / b.weight,
+          lon: b.lonSum / b.weight,
+          items: b.items,
+          lead: withSticker ?? b.lead,
+          exact: b.exact,
+        });
+      }
+    }
+
+    const maxRosette = denseView ? (mobileApp ? 4 : 6) : Number.POSITIVE_INFINITY;
 
     const birdSizePx = (sp: SummarySpecies) => {
       const cm = speciesSizeCm(sizes, sp.code, refSizeCm);
@@ -351,6 +401,7 @@ export default function LifeListMap({
       const urls = dict ? stickerUrlsForCode(dict, sp.code) : null;
       if (urls) {
         const img = document.createElement("img");
+        img.src = urls.cdnUrl;
         img.alt = sp.displayName;
         img.title = sp.displayName;
         img.width = sizePx;
@@ -360,13 +411,9 @@ export default function LifeListMap({
         img.decoding = "async";
         img.referrerPolicy = "no-referrer";
         img.onerror = () => {
-          img.style.display = "none";
-        };
-        loadThumbStickerUrl(urls.cdnUrl, urls.rawUrl, thumbMaxPx).then(thumbUrl => {
-          if (!alive) return;
-          if (thumbUrl) img.src = thumbUrl;
+          if (img.src !== urls.rawUrl) img.src = urls.rawUrl;
           else img.style.display = "none";
-        });
+        };
         return img;
       }
       const fallback = document.createElement("span");
@@ -379,7 +426,7 @@ export default function LifeListMap({
 
     const restScaleRatio = restScale / 100;
 
-    for (const cluster of clusters) {
+    for (const cluster of renderClusters) {
       const total = cluster.items.length;
       const node = document.createElement("button");
       node.type = "button";
@@ -483,7 +530,7 @@ export default function LifeListMap({
         if (hiddenCount > 0) {
           const badge = document.createElement("span");
           badge.className = "lifelist-map-more-badge";
-          badge.textContent = `+${hiddenCount}`;
+          badge.textContent = `${total}종`;
           node.appendChild(badge);
         }
 
@@ -545,11 +592,7 @@ export default function LifeListMap({
       });
       marker.addTo(layer);
     }
-
-    return () => {
-      alive = false;
-    };
-  }, [clusters, dict, sizes, refSizeCm, stickerSize, sizeWeight, restGap, restScale, hoverGap, mobileApp]);
+  }, [clusters, dict, sizes, refSizeCm, stickerSize, sizeWeight, restGap, restScale, hoverGap, mobileApp, mapViewTick]);
 
   function resetGroupSettings() {
     setRestGap(DEFAULT_REST_GAP);

@@ -2,7 +2,6 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Bird, ExternalLink, X } from "lucide-react";
 import { loadStickerDict, stickerUrlsForCode, type StickerDict } from "./bird-stickers";
-import { loadThumbStickerUrl } from "../lib/sticker-loader";
 import {
   getCachedSizeDict,
   loadSizeDict,
@@ -33,61 +32,49 @@ function StickerMini({
 }) {
   const ref = useRef<HTMLSpanElement>(null);
   const urls = dict ? stickerUrlsForCode(dict, code) : null;
-  const [thumbSrc, setThumbSrc] = useState("");
-  const [failed, setFailed] = useState(false);
+  const [inView, setInView] = useState(false);
+  const [stage, setStage] = useState<0 | 1 | 2>(0);
 
   useEffect(() => {
-    setThumbSrc("");
-    setFailed(false);
+    setStage(0);
+  }, [code]);
+
+  useEffect(() => {
     if (!urls) return;
-    let alive = true;
-    const load = () => {
-      loadThumbStickerUrl(urls.cdnUrl, urls.rawUrl, 96).then(res => {
-        if (!alive) return;
-        if (res) setThumbSrc(res);
-        else setFailed(true);
-      });
-    };
     const el = ref.current;
     if (!el || typeof IntersectionObserver === "undefined") {
-      load();
-      return () => {
-        alive = false;
-      };
+      setInView(true);
+      return;
     }
     const observer = new IntersectionObserver(
       entries => {
-        if (entries.some(e => e.isIntersecting)) {
-          observer.disconnect();
-          load();
-        }
+        setInView(entries.some(e => e.isIntersecting));
       },
-      { rootMargin: "200px 0px" },
+      { rootMargin: "420px 0px" },
     );
     observer.observe(el);
-    return () => {
-      alive = false;
-      observer.disconnect();
-    };
+    return () => observer.disconnect();
   }, [urls?.cdnUrl, urls?.rawUrl]);
 
-  if (!thumbSrc || failed) {
-    return (
-      <span ref={ref} className="tl-sticker-fallback" title={name}>
-        <Bird size={12} />
-      </span>
-    );
-  }
+  const src = urls && inView ? (stage === 0 ? urls.cdnUrl : stage === 1 ? urls.rawUrl : "") : "";
+
   return (
-    <img
-      src={thumbSrc}
-      alt={name}
-      title={name}
-      loading="lazy"
-      decoding="async"
-      referrerPolicy="no-referrer"
-      onError={() => setFailed(true)}
-    />
+    <span ref={ref} className="tl-sticker-slot" title={name}>
+      {src ? (
+        <img
+          src={src}
+          alt={name}
+          title={name}
+          decoding="async"
+          referrerPolicy="no-referrer"
+          onError={() => setStage(prev => (prev === 0 ? 1 : 2))}
+        />
+      ) : (
+        <span className="tl-sticker-fallback" title={name}>
+          <Bird size={12} />
+        </span>
+      )}
+    </span>
   );
 }
 

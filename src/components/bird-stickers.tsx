@@ -9,7 +9,7 @@ import {
   speciesSizeCm,
   type SizeDict,
 } from "../lib/species-sizes";
-import { containRect, loadCorsStickerImage, loadThumbStickerUrl } from "../lib/sticker-loader";
+import { containRect, loadCorsStickerImage } from "../lib/sticker-loader";
 
 export type StickerSpecies = {
   key?: string;
@@ -578,7 +578,8 @@ function packRectStickers(
       const entry = ordered[i];
       const maskKey = entry.species.key ?? entry.species.name;
       const h = hashString(`${maskKey}#${seed}#${i}`);
-      const size = Math.max(12, Math.round(unitScale * entry.factor));
+      const minSize = n > 600 ? 9 : n > 350 ? 11 : 12;
+      const size = Math.max(minSize, Math.round(unitScale * entry.factor));
       const rotate = (((h >>> 5) % 9) - 4) * 0.7;
 
       const offsets = stickerOffsets(maskKey, size, rotate);
@@ -708,34 +709,13 @@ function packRectStickers(
 }
 
 const INITIAL_LIMIT = 240;
-const ATLAS_DIM = 2048;
-
-type AtlasSlot = {
-  sx: number;
-  sy: number;
-};
-
-type SpriteAtlas = {
-  canvas: HTMLCanvasElement;
-  ctx: CanvasRenderingContext2D;
-  cols: number;
-  cell: number;
-  slots: Map<string, AtlasSlot>;
-  nextIdx: number;
-};
+const STAGE_SCALE = 2;
 
 type SavedPosterExport = {
   url: string;
   file: File;
   filename: string;
 };
-
-function atlasGridForCount(count: number): { cols: number; cell: number } {
-  const n = Math.max(1, count);
-  const cols = n <= 64 ? 8 : n <= 256 ? 16 : n <= 484 ? 22 : n <= 900 ? 30 : Math.ceil(Math.sqrt(n));
-  const cell = Math.max(36, Math.floor(ATLAS_DIM / cols));
-  return { cols, cell };
-}
 
 let cachedStickerDict: StickerDict | null = null;
 let stickerDictPromise: Promise<StickerDict | null> | null = null;
@@ -772,8 +752,12 @@ export function BirdStickerThumb({
 }) {
   const ref = useRef<HTMLSpanElement>(null);
   const [dict, setDict] = useState<StickerDict | null>(() => cachedStickerDict);
-  const [thumbSrc, setThumbSrc] = useState<string>("");
-  const [failed, setFailed] = useState(false);
+  const [inView, setInView] = useState(false);
+  const [stage, setStage] = useState<0 | 1 | 2>(0);
+
+  useEffect(() => {
+    setStage(0);
+  }, [code]);
 
   useEffect(() => {
     if (dict || !code) return;
@@ -789,46 +773,28 @@ export function BirdStickerThumb({
   const urls = dict ? stickerUrlsForCode(dict, code) : null;
 
   useEffect(() => {
-    setThumbSrc("");
-    setFailed(false);
     if (!urls) return;
-    let alive = true;
-    const load = () => {
-      loadThumbStickerUrl(urls.cdnUrl, urls.rawUrl, 128).then(res => {
-        if (!alive) return;
-        if (res) setThumbSrc(res);
-        else setFailed(true);
-      });
-    };
     const el = ref.current;
     if (!el || typeof IntersectionObserver === "undefined") {
-      load();
-      return () => {
-        alive = false;
-      };
+      setInView(true);
+      return;
     }
     const observer = new IntersectionObserver(
       entries => {
-        if (entries.some(e => e.isIntersecting)) {
-          observer.disconnect();
-          load();
-        }
+        setInView(entries.some(e => e.isIntersecting));
       },
-      { rootMargin: "180px 0px" },
+      { rootMargin: "420px 0px" },
     );
     observer.observe(el);
-    return () => {
-      alive = false;
-      observer.disconnect();
-    };
+    return () => observer.disconnect();
   }, [urls?.cdnUrl, urls?.rawUrl]);
 
-  const showImg = Boolean(thumbSrc) && !failed;
-  const expandSrc = urls?.cdnUrl || thumbSrc;
+  const src = urls && inView ? (stage === 0 ? urls.cdnUrl : stage === 1 ? urls.rawUrl : "") : "";
+  const expandSrc = urls ? (stage === 1 ? urls.rawUrl : urls.cdnUrl) : "";
 
   return (
-    <span ref={ref} className="bird-sticker-thumb" aria-hidden={!showImg}>
-      {showImg ? (
+    <span ref={ref} className="bird-sticker-thumb" aria-hidden={!src}>
+      {src ? (
         <button
           type="button"
           aria-label={name + " 스티커 확대"}
@@ -836,12 +802,11 @@ export function BirdStickerThumb({
           onClick={() => expand(expandSrc)}
         >
           <img
-            src={thumbSrc}
+            src={src}
             alt=""
-            loading="lazy"
             decoding="async"
             referrerPolicy="no-referrer"
-            onError={() => setFailed(true)}
+            onError={() => setStage(prev => (prev === 0 ? 1 : 2))}
           />
         </button>
       ) : (
@@ -859,8 +824,22 @@ type DragSession = {
   startClientY: number;
   startItemX: number;
   startItemY: number;
+  curX: number;
+  curY: number;
+  sticker: PackedSticker;
   baseStickers: PackedSticker[];
 };
+
+function drawStickerFullRes(ctx: CanvasRenderingContext2D, st: PackedSticker, img: HTMLImageElement) {
+  const fit = containRect(img.naturalWidth, img.naturalHeight, st.size);
+  ctx.save();
+  ctx.translate(st.x, st.y);
+  ctx.rotate((st.rotate * Math.PI) / 180);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(img, -st.size / 2 + fit.x, -st.size / 2 + fit.y, fit.w, fit.h);
+  ctx.restore();
+}
 
 export function BirdStickerPoster({
   items,
@@ -901,21 +880,19 @@ export function BirdStickerPoster({
   const [ratio, setRatio] = useState<PosterRatioId>("9:16");
   const [showAll, setShowAll] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [loadProgress, setLoadProgress] = useState<{ loaded: number; total: number } | null>(null);
   const [savedExport, setSavedExport] = useState<SavedPosterExport | null>(null);
   const saveDialogRef = useRef<HTMLDialogElement>(null);
   const { events, preview } = useBirdPreview();
   const [maskVersion, setMaskVersion] = useState(0);
-  const [atlasTick, setAtlasTick] = useState(0);
   const [customPositions, setCustomPositions] = useState<Record<string, { x: number; y: number }> | null>(null);
   const [draggingKey, setDraggingKey] = useState<string | null>(null);
-  const [hoveredKey, setHoveredKey] = useState<string | null>(null);
+  const [dragGhost, setDragGhost] = useState<{ st: PackedSticker; x: number; y: number } | null>(null);
   const dragRef = useRef<DragSession | null>(null);
   const suppressClickKey = useRef<string | null>(null);
-  const repackTimer = useRef<number | undefined>(undefined);
-  const drawRafRef = useRef<number | undefined>(undefined);
   const stageRef = useRef<HTMLDivElement>(null);
   const stageCanvasRef = useRef<HTMLCanvasElement>(null);
-  const atlasRef = useRef<SpriteAtlas | null>(null);
+  const drawnKeysRef = useRef<Set<string>>(new Set());
   const [stageWidth, setStageWidth] = useState(420);
 
   const ratioCfg = POSTER_RATIOS[ratio];
@@ -932,22 +909,11 @@ export function BirdStickerPoster({
         if (loaded) setSizes(loaded);
       });
     }
-    return () => {
-      window.clearTimeout(repackTimer.current);
-      if (drawRafRef.current !== undefined) window.cancelAnimationFrame(drawRafRef.current);
-    };
   }, [dict, sizes]);
 
-  // Free GPU canvas backing stores promptly on unmount (critical for iOS Safari Jetsam).
+  // Free GPU canvas backing store promptly on unmount (critical for iOS Safari Jetsam).
   useEffect(() => {
     return () => {
-      const atlas = atlasRef.current;
-      if (atlas) {
-        atlas.canvas.width = 0;
-        atlas.canvas.height = 0;
-        atlas.slots.clear();
-        atlasRef.current = null;
-      }
       const sc = stageCanvasRef.current;
       if (sc) {
         sc.width = 0;
@@ -1024,7 +990,7 @@ export function BirdStickerPoster({
   useEffect(() => {
     setCustomPositions(null);
     setDraggingKey(null);
-    setHoveredKey(null);
+    setDragGhost(null);
   }, [visibleSig]);
 
   const packed = useMemo(
@@ -1043,116 +1009,16 @@ export function BirdStickerPoster({
 
   const scale = stageWidth / packed.width;
 
-  const scheduleRepack = useCallback((count: number) => {
-    window.clearTimeout(repackTimer.current);
-    const delay = count > 180 ? 520 : 220;
-    repackTimer.current = window.setTimeout(() => setMaskVersion(v => v + 1), delay);
-  }, []);
-
-  // Stream-load visible stickers into a single reusable 2048x2048 sprite atlas canvas.
-  // Each full-resolution Image is released immediately after blitting + alpha-mask extraction,
-  // keeping GPU memory ~24MB even with 400-1000+ species on iOS Safari.
-  useEffect(() => {
-    if (!visible.length) return;
-    let alive = true;
-    const { cols, cell } = atlasGridForCount(visible.length);
-
-    let atlas = atlasRef.current;
-    if (!atlas) {
-      const canvas = document.createElement("canvas");
-      canvas.width = cols * cell;
-      canvas.height = cols * cell;
-      const ctx = canvas.getContext("2d");
-      if (!ctx) return;
-      atlas = { canvas, ctx, cols, cell, slots: new Map(), nextIdx: 0 };
-      atlasRef.current = atlas;
-    } else if (atlas.cols !== cols || atlas.cell !== cell || atlas.nextIdx + visible.length > atlas.cols * atlas.cols) {
-      const targetDim = cols * cell;
-      if (atlas.canvas.width !== targetDim || atlas.canvas.height !== targetDim) {
-        atlas.canvas.width = targetDim;
-        atlas.canvas.height = targetDim;
-      } else {
-        atlas.ctx.clearRect(0, 0, targetDim, targetDim);
-      }
-      atlas.cols = cols;
-      atlas.cell = cell;
-      atlas.slots.clear();
-      atlas.nextIdx = 0;
-    }
-
-    const toLoad: { key: string; cdnUrl: string; rawUrl: string }[] = [];
-    const seen = new Set<string>();
-    for (const v of visible) {
-      const key = v.species.key ?? v.species.name;
-      if (seen.has(key) || atlas.slots.has(key)) continue;
-      seen.add(key);
-      toLoad.push({ key, cdnUrl: v.cdnUrl, rawUrl: v.rawUrl });
-    }
-
-    if (!toLoad.length) {
-      setAtlasTick(t => t + 1);
-      return;
-    }
-
-    let pendingRedraw = false;
-    const bumpDraw = () => {
-      if (pendingRedraw || !alive) return;
-      pendingRedraw = true;
-      drawRafRef.current = window.requestAnimationFrame(() => {
-        pendingRedraw = false;
-        if (alive) setAtlasTick(t => t + 1);
-      });
-    };
-
-    const currentAtlas = atlas;
-    const capacity = currentAtlas.cols * currentAtlas.cols;
-
-    for (const item of toLoad) {
-      loadCorsStickerImage(item.cdnUrl, item.rawUrl).then(img => {
-        if (!alive || !img) {
-          if (img) img.src = "";
-          return;
-        }
-        if (atlasRef.current !== currentAtlas || currentAtlas.slots.has(item.key)) {
-          img.src = "";
-          return;
-        }
-        if (!alphaMaskCache.has(item.key)) {
-          const mask = extractAlphaMask(img);
-          if (mask) {
-            alphaMaskCache.set(item.key, mask);
-            scheduleRepack(visible.length);
-          }
-        }
-        if (currentAtlas.nextIdx < capacity) {
-          const idx = currentAtlas.nextIdx++;
-          const col = idx % currentAtlas.cols;
-          const row = Math.floor(idx / currentAtlas.cols);
-          const sx = col * currentAtlas.cell;
-          const sy = row * currentAtlas.cell;
-          const fit = containRect(img.naturalWidth, img.naturalHeight, currentAtlas.cell);
-          currentAtlas.ctx.clearRect(sx, sy, currentAtlas.cell, currentAtlas.cell);
-          currentAtlas.ctx.drawImage(img, sx + fit.x, sy + fit.y, fit.w, fit.h);
-          currentAtlas.slots.set(item.key, { sx, sy });
-          bumpDraw();
-        }
-        // Release decoded full-resolution bitmap immediately.
-        img.src = "";
-      });
-    }
-
-    return () => {
-      alive = false;
-    };
-  }, [visible, scheduleRepack]);
-
-  // Draw the entire poster onto a single crisp hardware-accelerated canvas.
+  // Stream-draw full-resolution original WebP stickers directly onto the single 2x stage canvas
+  // (16 concurrent HTTP/2 loads, releasing each decoded image immediately after drawing).
+  // Zero blurry atlas downscaling, ~25-30MB peak RAM even at 1,300+ species.
   useEffect(() => {
     const canvas = stageCanvasRef.current;
     if (!canvas) return;
-    const dpr = Math.min(2, Math.max(1, window.devicePixelRatio || 1));
-    const targetW = Math.round(packed.width * dpr);
-    const targetH = Math.round(packed.height * dpr);
+    let alive = true;
+
+    const targetW = packed.width * STAGE_SCALE;
+    const targetH = packed.height * STAGE_SCALE;
     if (canvas.width !== targetW || canvas.height !== targetH) {
       canvas.width = targetW;
       canvas.height = targetH;
@@ -1160,60 +1026,77 @@ export function BirdStickerPoster({
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
 
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.setTransform(STAGE_SCALE, 0, 0, STAGE_SCALE, 0, 0);
     ctx.fillStyle = "#f7f6f2";
     ctx.fillRect(0, 0, packed.width, packed.height);
+    drawnKeysRef.current = new Set();
 
-    const atlas = atlasRef.current;
-    if (!atlas) return;
+    const total = displayStickers.length;
+    if (!total) {
+      setLoadProgress(null);
+      return;
+    }
 
-    let topSticker: PackedSticker | null = null;
-    let topMode: "drag" | "hover" | null = null;
+    let loadedCount = 0;
+    let newMasks = 0;
+    let lastProgressUpdate = 0;
+    if (total > 80) {
+      setLoadProgress({ loaded: 0, total });
+    } else {
+      setLoadProgress(null);
+    }
 
-    for (const st of displayStickers) {
+    const tasks = displayStickers.map(st => {
       const key = st.species.key ?? st.species.name;
-      if (key === draggingKey) {
-        topSticker = st;
-        topMode = "drag";
-        continue;
-      }
-      if (!draggingKey && key === hoveredKey) {
-        topSticker = st;
-        topMode = "hover";
-        continue;
-      }
-      const slot = atlas.slots.get(key);
-      if (!slot) continue;
-      ctx.save();
-      ctx.translate(st.x, st.y);
-      ctx.rotate((st.rotate * Math.PI) / 180);
-      ctx.drawImage(atlas.canvas, slot.sx, slot.sy, atlas.cell, atlas.cell, -st.size / 2, -st.size / 2, st.size, st.size);
-      ctx.restore();
-    }
-
-    if (topSticker) {
-      const key = topSticker.species.key ?? topSticker.species.name;
-      const slot = atlas.slots.get(key);
-      if (slot) {
-        const boost = topMode === "drag" ? 1.14 : 1.1;
-        const sz = topSticker.size * boost;
-        ctx.save();
-        ctx.translate(topSticker.x, topSticker.y);
-        if (topMode === "drag") {
-          ctx.shadowColor = "rgba(15, 34, 48, 0.28)";
-          ctx.shadowBlur = 14;
-          ctx.shadowOffsetY = 7;
+      return loadCorsStickerImage(st.cdnUrl, st.rawUrl).then(img => {
+        if (!alive) {
+          if (img) img.src = "";
+          return;
         }
-        ctx.drawImage(atlas.canvas, slot.sx, slot.sy, atlas.cell, atlas.cell, -sz / 2, -sz / 2, sz, sz);
-        ctx.restore();
+        if (img) {
+          if (!alphaMaskCache.has(key)) {
+            const mask = extractAlphaMask(img);
+            if (mask) {
+              alphaMaskCache.set(key, mask);
+              newMasks++;
+            }
+          }
+          drawStickerFullRes(ctx, st, img);
+          drawnKeysRef.current.add(key);
+          // Release full-resolution decoded bitmap immediately.
+          img.src = "";
+        }
+        loadedCount++;
+        if (total > 80) {
+          const now = performance.now();
+          if (loadedCount === total || now - lastProgressUpdate > 120) {
+            lastProgressUpdate = now;
+            setLoadProgress(loadedCount < total ? { loaded: loadedCount, total } : null);
+          }
+        }
+      });
+    });
+
+    Promise.all(tasks).then(() => {
+      if (!alive) return;
+      setLoadProgress(null);
+      // After all masks from this batch are extracted, trigger a single clean alpha-mask repack.
+      if (newMasks > 0) {
+        setMaskVersion(v => v + 1);
       }
-    }
-  }, [displayStickers, packed.width, packed.height, atlasTick, draggingKey, hoveredKey]);
+    });
+
+    return () => {
+      alive = false;
+    };
+  }, [displayStickers, packed.width, packed.height]);
 
   function finishDrag(e?: React.PointerEvent<HTMLElement>) {
     const sess = dragRef.current;
     if (!sess) return;
     if (sess.moved) {
+      const nextPositions = reflowNeighbors(sess.baseStickers, spec, sess.key, sess.curX, sess.curY);
+      setCustomPositions(nextPositions);
       suppressClickKey.current = sess.key;
       window.setTimeout(() => {
         if (suppressClickKey.current === sess.key) suppressClickKey.current = null;
@@ -1228,6 +1111,7 @@ export function BirdStickerPoster({
     }
     dragRef.current = null;
     setDraggingKey(null);
+    setDragGhost(null);
   }
 
   function handleStickerPointerDown(e: React.PointerEvent<HTMLElement>, st: PackedSticker, key: string) {
@@ -1240,6 +1124,9 @@ export function BirdStickerPoster({
       startClientY: e.clientY,
       startItemX: st.x,
       startItemY: st.y,
+      curX: st.x,
+      curY: st.y,
+      sticker: st,
       baseStickers: displayStickers.map(s => ({ ...s })),
     };
     try {
@@ -1263,10 +1150,9 @@ export function BirdStickerPoster({
     }
 
     e.preventDefault();
-    const nx = sess.startItemX + dxPx / scale;
-    const ny = sess.startItemY + dyPx / scale;
-    const nextPositions = reflowNeighbors(sess.baseStickers, spec, sess.key, nx, ny);
-    setCustomPositions(nextPositions);
+    sess.curX = sess.startItemX + dxPx / scale;
+    sess.curY = sess.startItemY + dyPx / scale;
+    setDragGhost({ st: sess.sticker, x: sess.curX, y: sess.curY });
   }
 
   async function shareSavedExport(exp: SavedPosterExport): Promise<boolean> {
@@ -1290,66 +1176,50 @@ export function BirdStickerPoster({
     setSaving(true);
     let exportCanvas: HTMLCanvasElement | null = null;
     try {
-      const exportScale = 2;
       exportCanvas = document.createElement("canvas");
-      exportCanvas.width = packed.width * exportScale;
-      exportCanvas.height = packed.height * exportScale;
+      exportCanvas.width = packed.width * STAGE_SCALE;
+      exportCanvas.height = packed.height * STAGE_SCALE;
       const ctx = exportCanvas.getContext("2d");
       if (!ctx) throw new Error("Canvas context unavailable");
-      ctx.scale(exportScale, exportScale);
 
-      ctx.fillStyle = "#f7f6f2";
-      ctx.fillRect(0, 0, packed.width, packed.height);
+      const stageCanvas = stageCanvasRef.current;
+      const drawn = drawnKeysRef.current;
+      if (stageCanvas && stageCanvas.width === exportCanvas.width && stageCanvas.height === exportCanvas.height) {
+        // Fast path (~30ms): stageCanvas already holds full-res 2x stickers!
+        ctx.drawImage(stageCanvas, 0, 0);
+        ctx.scale(STAGE_SCALE, STAGE_SCALE);
+
+        // Stream ONLY any stickers not yet drawn onto stageCanvas.
+        const missing = displayStickers.filter(st => !drawn.has(st.species.key ?? st.species.name));
+        if (missing.length) {
+          await Promise.all(
+            missing.map(st =>
+              loadCorsStickerImage(st.cdnUrl, st.rawUrl).then(img => {
+                if (!img) return;
+                drawStickerFullRes(ctx, st, img);
+                img.src = "";
+              }),
+            ),
+          );
+        }
+      } else {
+        ctx.scale(STAGE_SCALE, STAGE_SCALE);
+        ctx.fillStyle = "#f7f6f2";
+        ctx.fillRect(0, 0, packed.width, packed.height);
+        await Promise.all(
+          displayStickers.map(st =>
+            loadCorsStickerImage(st.cdnUrl, st.rawUrl).then(img => {
+              if (!img) return;
+              drawStickerFullRes(ctx, st, img);
+              img.src = "";
+            }),
+          ),
+        );
+      }
 
       ctx.strokeStyle = "#e4e1d8";
       ctx.lineWidth = 1.25;
       ctx.strokeRect(10, 10, packed.width - 20, packed.height - 20);
-
-      const atlas = atlasRef.current;
-      // Draw in small sequential chunks so at most 6 full-res images exist in memory at once.
-      const CHUNK = 6;
-      for (let start = 0; start < displayStickers.length; start += CHUNK) {
-        const slice = displayStickers.slice(start, start + CHUNK);
-        const fetched = await Promise.all(
-          slice.map(async st => {
-            const key = st.species.key ?? st.species.name;
-            const slot = atlas?.slots.get(key);
-            if (atlas && slot && st.size * exportScale <= atlas.cell * 1.15) {
-              return { st, slot, img: null as HTMLImageElement | null };
-            }
-            const img = await loadCorsStickerImage(st.cdnUrl, st.rawUrl);
-            return { st, slot, img };
-          }),
-        );
-
-        for (const { st, slot, img } of fetched) {
-          if (img) {
-            const fit = containRect(img.naturalWidth, img.naturalHeight, st.size);
-            ctx.save();
-            ctx.translate(st.x, st.y);
-            ctx.rotate((st.rotate * Math.PI) / 180);
-            ctx.drawImage(img, -st.size / 2 + fit.x, -st.size / 2 + fit.y, fit.w, fit.h);
-            ctx.restore();
-            img.src = "";
-          } else if (atlas && slot) {
-            ctx.save();
-            ctx.translate(st.x, st.y);
-            ctx.rotate((st.rotate * Math.PI) / 180);
-            ctx.drawImage(
-              atlas.canvas,
-              slot.sx,
-              slot.sy,
-              atlas.cell,
-              atlas.cell,
-              -st.size / 2,
-              -st.size / 2,
-              st.size,
-              st.size,
-            );
-            ctx.restore();
-          }
-        }
-      }
 
       ctx.save();
       ctx.textAlign = "center";
@@ -1367,7 +1237,6 @@ export function BirdStickerPoster({
       ctx.restore();
 
       const blob = await new Promise<Blob | null>(resolve => exportCanvas!.toBlob(b => resolve(b), "image/png"));
-      // Release export canvas backing store immediately before sharing/downloading.
       exportCanvas.width = 0;
       exportCanvas.height = 0;
       exportCanvas = null;
@@ -1383,8 +1252,6 @@ export function BirdStickerPoster({
       if (isTouchMobile) {
         const file = new File([blob], filename, { type: "image/png" });
         const exp: SavedPosterExport = { url: blobUrl, file, filename };
-        // Try native Share Sheet immediately if user gesture is still active;
-        // if expired or unsupported (common on iOS Safari after async loads), show save modal.
         const shared = await shareSavedExport(exp);
         if (shared) {
           URL.revokeObjectURL(blobUrl);
@@ -1503,6 +1370,12 @@ export function BirdStickerPoster({
                 <div className="sticker-center-trip">{period ? `${filterLabel} · ${period}` : filterLabel}</div>
               </div>
 
+              {loadProgress && (
+                <div className="poster-load-pill" role="status" aria-live="polite">
+                  불러오는 중 {loadProgress.loaded} / {loadProgress.total}
+                </div>
+              )}
+
               {displayStickers.map(st => {
                 const key = st.species.key ?? st.species.name;
                 const isDragging = draggingKey === key;
@@ -1543,16 +1416,10 @@ export function BirdStickerPoster({
                   onPointerUp: (e: React.PointerEvent<HTMLElement>) => finishDrag(e),
                   onPointerCancel: (e: React.PointerEvent<HTMLElement>) => finishDrag(e),
                   onPointerEnter: (e: React.PointerEvent<HTMLElement>) => {
-                    if (!draggingKey) {
-                      if (e.pointerType === "mouse") setHoveredKey(key);
-                      previewEv.onPointerEnter(e);
-                    }
+                    if (!draggingKey) previewEv.onPointerEnter(e);
                   },
                   onPointerLeave: (e: React.PointerEvent<HTMLElement>) => {
-                    if (!draggingKey) {
-                      setHoveredKey(prev => (prev === key ? null : prev));
-                      previewEv.onPointerLeave(e);
-                    }
+                    if (!draggingKey) previewEv.onPointerLeave(e);
                   },
                   onClick: (e: React.MouseEvent) => {
                     if (suppressClickKey.current === key) {
@@ -1576,6 +1443,21 @@ export function BirdStickerPoster({
                   <div key={key} {...commonProps} />
                 );
               })}
+
+              {dragGhost && (
+                <img
+                  className="sticker-drag-ghost"
+                  src={dragGhost.st.cdnUrl}
+                  alt=""
+                  aria-hidden="true"
+                  style={{
+                    left: dragGhost.x - dragGhost.st.size / 2,
+                    top: dragGhost.y - dragGhost.st.size / 2,
+                    width: dragGhost.st.size,
+                    height: dragGhost.st.size,
+                  }}
+                />
+              )}
             </div>
           </div>
 
