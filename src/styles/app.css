@@ -1412,20 +1412,13 @@ dialog.bird-preview {
   border: 1px solid #d4dfe5;
 }
 
-.lifelist-map-more-badge {
+.lifelist-map-sticker-canvas {
   position: absolute;
-  right: -4px;
-  bottom: -4px;
-  z-index: 60;
-  padding: 1px 5px;
-  border-radius: 999px;
-  background: #087e72;
-  color: #fff;
-  font-size: 0.65rem;
-  font-weight: 700;
-  line-height: 1.35;
-  box-shadow: 0 1px 4px rgba(12, 30, 44, 0.35);
+  left: 0;
+  top: 0;
+  display: block;
   pointer-events: none;
+  transform-origin: 0 0;
 }
 
 .bird-board-credit {

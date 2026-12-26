@@ -13,7 +13,11 @@ import {
   type SizeDict,
 } from "../lib/species-sizes";
 import { loadNumberPref, savePref } from "../lib/prefs";
+import { containRect, loadCorsStickerImage } from "../lib/sticker-loader";
 import type { SummarySpecies } from "./lifelist-summary";
+
+const CANVAS_MODE_THRESHOLD = 150;
+const SPRITE_CACHE_PX = 160;
 
 type GeoPoint = { lat: number; lon: number; exact: boolean };
 type MapStyleId = "blank" | "terrain" | "satellite" | "soft" | "osm";
@@ -125,6 +129,11 @@ export default function LifeListMap({
   const mapRef = useRef<L.Map | null>(null);
   const tileRef = useRef<L.TileLayer | null>(null);
   const layerRef = useRef<L.LayerGroup | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const canvasOriginRef = useRef<{ latLng: L.LatLng; zoom: number } | null>(null);
+  const canvasModeRef = useRef(false);
+  const hitTargetsRef = useRef<{ cluster: Cluster; lat: number; lon: number; hitR: number }[]>([]);
+  const spriteCacheRef = useRef<Map<string, HTMLCanvasElement>>(new Map());
   const [dict, setDict] = useState<StickerDict | null>(null);
   const [sizes, setSizes] = useState<SizeDict | null>(() => getCachedSizeDict());
   const [stickerSize, setStickerSize] = useState(() => Math.round(loadNumberPref("map.stickerSize", 60, 24, 120)));
@@ -256,18 +265,73 @@ export default function LifeListMap({
     mapRef.current = m;
     m.attributionControl.setPrefix(false);
     layerRef.current = L.layerGroup().addTo(m);
-    m.on("click", () => {
+
+    const cv = document.createElement("canvas");
+    cv.className = "lifelist-map-sticker-canvas leaflet-zoom-animated";
+    cv.style.display = "none";
+    m.getPanes().markerPane.appendChild(cv);
+    canvasRef.current = cv;
+
+    const findHitCluster = (pt: L.Point): Cluster | null => {
+      const targets = hitTargetsRef.current;
+      for (let i = targets.length - 1; i >= 0; i--) {
+        const t = targets[i];
+        const center = m.latLngToContainerPoint([t.lat, t.lon]);
+        if (Math.hypot(pt.x - center.x, pt.y - center.y) <= t.hitR) {
+          return t.cluster;
+        }
+      }
+      return null;
+    };
+
+    m.on("click", (e: L.LeafletMouseEvent) => {
+      if (canvasModeRef.current) {
+        const hit = findHitCluster(e.containerPoint);
+        if (hit) {
+          setSelectedCluster(hit);
+          return;
+        }
+      }
       setSelectedCluster(null);
       setGroupMenuOpen(false);
     });
+
+    m.on("mousemove", (e: L.LeafletMouseEvent) => {
+      if (!canvasModeRef.current) return;
+      const hit = findHitCluster(e.containerPoint);
+      m.getContainer().style.cursor = hit ? "pointer" : "";
+    });
+
+    m.on("zoomanim", (e: L.ZoomAnimEvent) => {
+      const origin = canvasOriginRef.current;
+      if (!canvasModeRef.current || !origin || cv.width === 0) return;
+      const scale = m.getZoomScale(e.zoom, origin.zoom);
+      const newOrigin = m.project(e.center, e.zoom).subtract(m.getSize().divideBy(2));
+      const newContainerPos = m.project(origin.latLng, e.zoom).subtract(newOrigin);
+      const offset = newContainerPos.add(m.containerPointToLayerPoint([0, 0]));
+      L.DomUtil.setTransform(cv, offset, scale);
+    });
+
     const bumpView = () => setMapViewTick(t => t + 1);
     m.on("moveend", bumpView);
     m.on("zoomend", bumpView);
+    m.on("resize", bumpView);
     m.setView([20, 150], 2.5, { animate: false });
     const ro = new ResizeObserver(() => m.invalidateSize());
     ro.observe(host.current);
     return () => {
       ro.disconnect();
+      for (const sprite of spriteCacheRef.current.values()) {
+        sprite.width = 0;
+        sprite.height = 0;
+      }
+      spriteCacheRef.current.clear();
+      cv.width = 0;
+      cv.height = 0;
+      cv.remove();
+      canvasRef.current = null;
+      canvasOriginRef.current = null;
+      hitTargetsRef.current = [];
       tileRef.current = null;
       m.remove();
       mapRef.current = null;
@@ -348,6 +412,7 @@ export default function LifeListMap({
   useEffect(() => {
     const layer = layerRef.current;
     const map = mapRef.current;
+    const cv = canvasRef.current;
     if (!layer || !map) return;
     layer.clearLayers();
 
@@ -355,58 +420,273 @@ export default function LifeListMap({
     const inViewClusters = clusters.filter(c => paddedBounds.contains([c.lat, c.lon]));
     const visibleSpeciesTotal = inViewClusters.reduce((acc, c) => acc + c.items.length, 0);
 
-    // When > 180 species are visible simultaneously (e.g., 400-1,300 species at world zoom),
-    // merge overlapping screen-space clusters so every rendered sticker stays 100% original HD
-    // without exceeding iOS Safari's GPU texture limit. Zooming in automatically unpacks all birds.
-    const denseView = visibleSpeciesTotal > 180;
-    let renderClusters: Cluster[] = inViewClusters;
-    if (denseView) {
-      const cellPx = mobileApp ? 58 : 68;
-      const grid = new Map<string, { latSum: number; lonSum: number; weight: number; items: SummarySpecies[]; exact: boolean; lead: SummarySpecies }>();
-      for (const c of inViewClusters) {
-        const pt = map.latLngToContainerPoint([c.lat, c.lon]);
-        const gx = Math.floor(pt.x / cellPx);
-        const gy = Math.floor(pt.y / cellPx);
-        const gKey = `${gx},${gy}`;
-        const existing = grid.get(gKey);
-        if (!existing) {
-          grid.set(gKey, {
-            latSum: c.lat * c.items.length,
-            lonSum: c.lon * c.items.length,
-            weight: c.items.length,
-            items: [...c.items],
-            exact: c.exact,
-            lead: c.lead,
-          });
-        } else {
-          existing.latSum += c.lat * c.items.length;
-          existing.lonSum += c.lon * c.items.length;
-          existing.weight += c.items.length;
-          existing.items.push(...c.items);
-          existing.exact = existing.exact || c.exact;
-        }
-      }
-      renderClusters = [];
-      for (const [id, b] of grid) {
-        const withSticker = dict ? b.items.find(s => Boolean(stickerUrlsForCode(dict, s.code))) : undefined;
-        renderClusters.push({
-          id: `grid:${id}`,
-          lat: b.latSum / b.weight,
-          lon: b.lonSum / b.weight,
-          items: b.items,
-          lead: withSticker ?? b.lead,
-          exact: b.exact,
-        });
-      }
-    }
-
-    const maxRosette = denseView ? (mobileApp ? 4 : 6) : Number.POSITIVE_INFINITY;
-
     const birdSizePx = (sp: SummarySpecies) => {
       const cm = speciesSizeCm(sizes, sp.code, refSizeCm);
       const factor = relativeSizeFactor(cm, refSizeCm, sizeWeight);
       return Math.max(14, Math.min(420, Math.round(stickerSize * factor)));
     };
+
+    const restScaleRatio = restScale / 100;
+
+    const layoutRosette = (cluster: Cluster) => {
+      const ordered = dict
+        ? [
+            ...cluster.items.filter(s => Boolean(stickerUrlsForCode(dict, s.code))),
+            ...cluster.items.filter(s => !stickerUrlsForCode(dict, s.code)),
+          ]
+        : cluster.items;
+
+      const n = ordered.length;
+      const sized = ordered
+        .map(sp => {
+          const sizeCm = speciesSizeCm(sizes, sp.code, refSizeCm);
+          return { sp, sizeCm, sizePx: birdSizePx(sp) };
+        })
+        .sort((a, b) => b.sizePx - a.sizePx || b.sizeCm - a.sizeCm);
+
+      const maxSizePx = sized.reduce((m, x) => Math.max(m, x.sizePx), stickerSize);
+      const avgSizePx = sized.reduce((acc, x) => acc + x.sizePx, 0) / n;
+
+      const restVisualBase = Math.max(12, Math.round(avgSizePx * restScaleRatio));
+      const maxRestR = restVisualBase * 0.92 * restGap;
+      const goldenAngle = Math.PI * (3 - Math.sqrt(5));
+
+      const itemsPos: { sp: SummarySpecies; sizePx: number; rx: number; ry: number; hx: number; hy: number }[] = [];
+      if (n === 2) {
+        const restOff = restVisualBase * 0.34 * restGap;
+        const hoverOff = avgSizePx * Math.max(0.32, hoverGap * 0.72);
+        itemsPos.push({ ...sized[0], rx: -restOff, ry: 0, hx: -hoverOff, hy: 0 });
+        itemsPos.push({ ...sized[1], rx: restOff, ry: 0, hx: hoverOff, hy: 0 });
+      } else if (n === 3) {
+        const restR = restVisualBase * 0.38 * restGap;
+        const hoverR = avgSizePx * Math.max(0.36, hoverGap * 0.8);
+        sized.forEach((item, i) => {
+          const a = -Math.PI / 2 + (i * Math.PI * 2) / 3;
+          itemsPos.push({
+            ...item,
+            rx: Math.cos(a) * restR,
+            ry: Math.sin(a) * restR,
+            hx: Math.cos(a) * hoverR,
+            hy: Math.sin(a) * hoverR,
+          });
+        });
+      } else {
+        const denom = Math.sqrt(n - 1);
+        const minRingR = restVisualBase * 0.24 * Math.min(1, restGap);
+        sized.forEach((item, i) => {
+          const a = i * goldenAngle;
+          const rRest = i === 0 ? 0 : Math.max(minRingR, maxRestR * (Math.sqrt(i) / denom));
+          const rHover = i === 0 ? 0 : avgSizePx * hoverGap * Math.sqrt(i);
+          itemsPos.push({
+            ...item,
+            rx: Math.cos(a) * rRest,
+            ry: Math.sin(a) * rRest,
+            hx: Math.cos(a) * rHover,
+            hy: Math.sin(a) * rHover,
+          });
+        });
+      }
+
+      const restRadius = itemsPos.reduce((m, p) => Math.max(m, Math.hypot(p.rx, p.ry)), 0);
+      const boxSize = Math.max(32, Math.ceil(restRadius * 2 + maxSizePx * restScaleRatio));
+      return { itemsPos, boxSize };
+    };
+
+    // For dense views (> 150 visible species, e.g., 400-1,300 species at world zoom),
+    // render EVERY sticker onto a single Retina canvas so there are no count badges,
+    // no cluster merging, full crispness, and low memory (~40MB max on iOS Safari).
+    if (visibleSpeciesTotal > CANVAS_MODE_THRESHOLD && cv) {
+      let alive = true;
+      canvasModeRef.current = true;
+
+      const size = map.getSize();
+      if (size.x <= 0 || size.y <= 0) return;
+
+      const pad = mobileApp ? 80 : 120;
+      const cssW = size.x + pad * 2;
+      const cssH = size.y + pad * 2;
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      const targetW = Math.round(cssW * dpr);
+      const targetH = Math.round(cssH * dpr);
+
+      cv.style.display = "block";
+      cv.style.width = `${cssW}px`;
+      cv.style.height = `${cssH}px`;
+      if (cv.width !== targetW || cv.height !== targetH) {
+        cv.width = targetW;
+        cv.height = targetH;
+      }
+
+      const topLeft = map.containerPointToLayerPoint([-pad, -pad]);
+      L.DomUtil.setPosition(cv, topLeft);
+      canvasOriginRef.current = {
+        latLng: map.containerPointToLatLng([-pad, -pad]),
+        zoom: map.getZoom(),
+      };
+
+      const ctx = cv.getContext("2d");
+      if (!ctx) return;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, cssW, cssH);
+
+      const sortedClusters = [...inViewClusters].sort((a, b) => a.items.length - b.items.length);
+      const hitTargets: { cluster: Cluster; lat: number; lon: number; hitR: number }[] = [];
+      type DrawTask = {
+        sp: SummarySpecies;
+        urls: { cdnUrl: string; rawUrl: string } | null;
+        cx: number;
+        cy: number;
+        drawSize: number;
+      };
+      const drawList: DrawTask[] = [];
+
+      for (const cluster of sortedClusters) {
+        const pt = map.latLngToContainerPoint([cluster.lat, cluster.lon]);
+        const cx = pt.x + pad;
+        const cy = pt.y + pad;
+        if (cluster.items.length === 1) {
+          const sz = birdSizePx(cluster.lead);
+          hitTargets.push({ cluster, lat: cluster.lat, lon: cluster.lon, hitR: Math.max(20, sz / 2) });
+          drawList.push({
+            sp: cluster.lead,
+            urls: dict ? stickerUrlsForCode(dict, cluster.lead.code) : null,
+            cx,
+            cy,
+            drawSize: sz,
+          });
+        } else {
+          const { itemsPos, boxSize } = layoutRosette(cluster);
+          hitTargets.push({ cluster, lat: cluster.lat, lon: cluster.lon, hitR: Math.max(20, boxSize / 2) });
+          for (const p of itemsPos) {
+            drawList.push({
+              sp: p.sp,
+              urls: dict ? stickerUrlsForCode(dict, p.sp.code) : null,
+              cx: cx + p.rx,
+              cy: cy + p.ry,
+              drawSize: p.sizePx * restScaleRatio,
+            });
+          }
+        }
+      }
+      hitTargetsRef.current = hitTargets;
+
+      const drawFallback = (cx: number, cy: number, drawSize: number, label: string) => {
+        const r = Math.max(8, (drawSize * 0.74) / 2);
+        ctx.save();
+        ctx.shadowColor = "rgba(15, 34, 48, 0.28)";
+        ctx.shadowBlur = 4;
+        ctx.shadowOffsetY = 2;
+        ctx.beginPath();
+        ctx.arc(cx, cy, r, 0, Math.PI * 2);
+        ctx.fillStyle = "#087e72";
+        ctx.fill();
+        ctx.shadowColor = "transparent";
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = "#ffffff";
+        ctx.stroke();
+        ctx.fillStyle = "#ffffff";
+        ctx.font = `700 ${Math.max(8, Math.round(r * 0.62))}px system-ui, -apple-system, sans-serif`;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(label, cx, cy + 0.5);
+        ctx.restore();
+      };
+
+      const drawImageBox = (
+        src: CanvasImageSource,
+        srcW: number,
+        srcH: number,
+        cx: number,
+        cy: number,
+        drawSize: number,
+      ) => {
+        const fit = containRect(srcW, srcH, drawSize);
+        ctx.save();
+        ctx.shadowColor = "rgba(15, 34, 48, 0.34)";
+        ctx.shadowBlur = 3;
+        ctx.shadowOffsetX = 0;
+        ctx.shadowOffsetY = 2;
+        ctx.drawImage(src, cx - drawSize / 2 + fit.x, cy - drawSize / 2 + fit.y, fit.w, fit.h);
+        ctx.restore();
+      };
+
+      const cache = spriteCacheRef.current;
+      const maxCacheEntries = mobileApp ? 320 : 800;
+      const cacheSprite = (key: string, img: HTMLImageElement) => {
+        if (cache.has(key)) return;
+        const side = Math.min(SPRITE_CACHE_PX, Math.max(img.naturalWidth, img.naturalHeight));
+        if (side <= 0) return;
+        const off = document.createElement("canvas");
+        off.width = side;
+        off.height = side;
+        const octx = off.getContext("2d");
+        if (!octx) return;
+        const fit = containRect(img.naturalWidth, img.naturalHeight, side);
+        octx.drawImage(img, fit.x, fit.y, fit.w, fit.h);
+        while (cache.size >= maxCacheEntries) {
+          const oldestKey = cache.keys().next().value;
+          if (oldestKey === undefined) break;
+          const evicted = cache.get(oldestKey);
+          if (evicted) {
+            evicted.width = 0;
+            evicted.height = 0;
+          }
+          cache.delete(oldestKey);
+        }
+        cache.set(key, off);
+      };
+
+      const asyncQueue: DrawTask[] = [];
+      for (const task of drawList) {
+        if (!task.urls) {
+          if (dict) drawFallback(task.cx, task.cy, task.drawSize, task.sp.displayName.slice(0, 2));
+          continue;
+        }
+        const sprite = cache.get(task.sp.key);
+        if (sprite) {
+          cache.delete(task.sp.key);
+          cache.set(task.sp.key, sprite);
+          drawImageBox(sprite, sprite.width, sprite.height, task.cx, task.cy, task.drawSize);
+          if (task.drawSize * dpr > sprite.width * 1.15) {
+            asyncQueue.push(task);
+          }
+        } else {
+          asyncQueue.push(task);
+        }
+      }
+
+      for (const task of asyncQueue) {
+        if (!task.urls) continue;
+        const { cdnUrl, rawUrl } = task.urls;
+        void loadCorsStickerImage(cdnUrl, rawUrl).then(img => {
+          if (!alive) {
+            if (img) img.src = "";
+            return;
+          }
+          if (img) {
+            drawImageBox(img, img.naturalWidth, img.naturalHeight, task.cx, task.cy, task.drawSize);
+            cacheSprite(task.sp.key, img);
+            img.src = "";
+          } else {
+            drawFallback(task.cx, task.cy, task.drawSize, task.sp.displayName.slice(0, 2));
+          }
+        });
+      }
+
+      return () => {
+        alive = false;
+      };
+    }
+
+    // Standard DOM mode for <= 150 visible species (full CSS hover & long-press rosette animations).
+    canvasModeRef.current = false;
+    hitTargetsRef.current = [];
+    map.getContainer().style.cursor = "";
+    if (cv) {
+      cv.width = 0;
+      cv.height = 0;
+      cv.style.display = "none";
+    }
 
     const makeStickerImg = (sp: SummarySpecies, sizePx: number) => {
       const urls = dict ? stickerUrlsForCode(dict, sp.code) : null;
@@ -435,9 +715,7 @@ export default function LifeListMap({
       return fallback;
     };
 
-    const restScaleRatio = restScale / 100;
-
-    for (const cluster of renderClusters) {
+    for (const cluster of inViewClusters) {
       const total = cluster.items.length;
       const node = document.createElement("button");
       node.type = "button";
@@ -457,69 +735,8 @@ export default function LifeListMap({
         node.style.height = `${sz}px`;
         node.appendChild(makeStickerImg(cluster.lead, sz));
       } else {
-        const ordered = dict
-          ? [
-              ...cluster.items.filter(s => Boolean(stickerUrlsForCode(dict, s.code))),
-              ...cluster.items.filter(s => !stickerUrlsForCode(dict, s.code)),
-            ]
-          : cluster.items;
-
-        const shown = ordered.length > maxRosette ? ordered.slice(0, maxRosette) : ordered;
-        const hiddenCount = total - shown.length;
-        const n = shown.length;
-
-        const sized = shown
-          .map(sp => {
-            const sizeCm = speciesSizeCm(sizes, sp.code, refSizeCm);
-            return { sp, sizeCm, sizePx: birdSizePx(sp) };
-          })
-          .sort((a, b) => b.sizePx - a.sizePx || b.sizeCm - a.sizeCm);
-
-        const maxSizePx = sized.reduce((m, x) => Math.max(m, x.sizePx), stickerSize);
-        const avgSizePx = sized.reduce((acc, x) => acc + x.sizePx, 0) / n;
-
-        const restVisualBase = Math.max(12, Math.round(avgSizePx * restScaleRatio));
-        const maxRestR = restVisualBase * 0.92 * restGap;
-        const goldenAngle = Math.PI * (3 - Math.sqrt(5));
-
-        const itemsPos: { sp: SummarySpecies; sizePx: number; rx: number; ry: number; hx: number; hy: number }[] = [];
-        if (n === 2) {
-          const restOff = restVisualBase * 0.34 * restGap;
-          const hoverOff = avgSizePx * Math.max(0.32, hoverGap * 0.72);
-          itemsPos.push({ ...sized[0], rx: -restOff, ry: 0, hx: -hoverOff, hy: 0 });
-          itemsPos.push({ ...sized[1], rx: restOff, ry: 0, hx: hoverOff, hy: 0 });
-        } else if (n === 3) {
-          const restR = restVisualBase * 0.38 * restGap;
-          const hoverR = avgSizePx * Math.max(0.36, hoverGap * 0.8);
-          sized.forEach((item, i) => {
-            const a = -Math.PI / 2 + (i * Math.PI * 2) / 3;
-            itemsPos.push({
-              ...item,
-              rx: Math.cos(a) * restR,
-              ry: Math.sin(a) * restR,
-              hx: Math.cos(a) * hoverR,
-              hy: Math.sin(a) * hoverR,
-            });
-          });
-        } else {
-          const denom = Math.sqrt(n - 1);
-          const minRingR = restVisualBase * 0.24 * Math.min(1, restGap);
-          sized.forEach((item, i) => {
-            const a = i * goldenAngle;
-            const rRest = i === 0 ? 0 : Math.max(minRingR, maxRestR * (Math.sqrt(i) / denom));
-            const rHover = i === 0 ? 0 : avgSizePx * hoverGap * Math.sqrt(i);
-            itemsPos.push({
-              ...item,
-              rx: Math.cos(a) * rRest,
-              ry: Math.sin(a) * rRest,
-              hx: Math.cos(a) * rHover,
-              hy: Math.sin(a) * rHover,
-            });
-          });
-        }
-
-        const restRadius = itemsPos.reduce((m, p) => Math.max(m, Math.hypot(p.rx, p.ry)), 0);
-        boxSize = Math.max(32, Math.ceil(restRadius * 2 + maxSizePx * restScaleRatio));
+        const { itemsPos, boxSize: rosetteBox } = layoutRosette(cluster);
+        boxSize = rosetteBox;
         node.style.width = `${boxSize}px`;
         node.style.height = `${boxSize}px`;
         node.style.setProperty("--rest-scale", restScaleRatio.toFixed(3));
@@ -537,13 +754,6 @@ export default function LifeListMap({
           slot.appendChild(makeStickerImg(p.sp, p.sizePx));
           node.appendChild(slot);
         });
-
-        if (hiddenCount > 0) {
-          const badge = document.createElement("span");
-          badge.className = "lifelist-map-more-badge";
-          badge.textContent = `${total}종`;
-          node.appendChild(badge);
-        }
 
         let holdTimer: number | undefined;
         let startPt: { x: number; y: number } | null = null;
