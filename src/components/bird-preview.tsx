@@ -5,7 +5,7 @@ type PreviewSpecies = {
   name: string;
   english?: string;
   scientific?: string;
-  chance?: number;
+  sizeCm?: number;
   spotsLabel: string;
   url?: string;
 };
@@ -27,6 +27,7 @@ function BirdHint({ hint }: { hint: BirdHintState }) {
       <strong>{species.name}</strong>
       {species.english && species.english !== species.name && <div lang="en">{species.english}</div>}
       {species.scientific && <div style={{ fontStyle: "italic" }}>{species.scientific}</div>}
+      {species.sizeCm != null && <div className="visit-size">크기 약 {species.sizeCm}cm</div>}
       {species.spotsLabel && <div>{species.spotsLabel}</div>}
     </div>,
     document.body,

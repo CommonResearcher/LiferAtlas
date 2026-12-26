@@ -353,7 +353,7 @@ export function LifeListSummary({
         <div className="actions">
           <button type="button" className="primary" disabled={uploading} onClick={() => csvPicker.current?.click()}>
             <Upload size={15} />
-            <span>{uploading ? "읽는 중…" : "CSV 올리기"}</span>
+            <span>{uploading ? "읽는 중…" : "파일 올리기"}</span>
           </button>
           <button
             type="button"
@@ -372,7 +372,7 @@ export function LifeListSummary({
         hidden
         ref={csvPicker}
         type="file"
-        accept=".csv,text/csv"
+        accept=".csv,.zip,text/csv,application/zip,application/x-zip-compressed"
         onChange={e => {
           const file = e.target.files?.[0];
           e.target.value = "";
@@ -481,7 +481,7 @@ export function LifeListSummary({
                 <BirdStickerPoster
                   items={stickerItems}
                   title="LiferAtlas"
-                  period={periodSummary}
+                  period={effectiveYear ? "" : periodSummary}
                   filterLabel={filterLabel}
                   mobileApp={mobileApp}
                   centerSubtitle="L I F E  L I S T"

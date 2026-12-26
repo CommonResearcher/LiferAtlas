@@ -13,6 +13,7 @@ export default defineConfig({
           "species-index": ["./src/data/species-index.json"],
           "species-taxonomy": ["./src/data/species-taxonomy.json"],
           "species-stickers": ["./src/data/species-stickers.json"],
+          "species-sizes": ["./src/data/species-sizes.json"],
         },
       },
     },

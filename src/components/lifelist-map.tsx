@@ -1,9 +1,18 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
-import { Bird, ExternalLink, LocateFixed, Maximize2, Minimize2, X } from "lucide-react";
+import { Bird, ExternalLink, Layers, LocateFixed, Maximize2, Minimize2, RotateCcw, SlidersHorizontal, X } from "lucide-react";
 import { loadStickerDict, stickerUrlsForCode, type StickerDict } from "./bird-stickers";
 import { coordsForRegion } from "../lib/region-coords";
+import {
+  getCachedSizeDict,
+  loadSizeDict,
+  medianSizeCm,
+  relativeSizeFactor,
+  sizeWeightLabel,
+  speciesSizeCm,
+  type SizeDict,
+} from "../lib/species-sizes";
 import type { SummarySpecies } from "./lifelist-summary";
 
 type GeoPoint = { lat: number; lon: number; exact: boolean };
@@ -47,6 +56,10 @@ const MAP_STYLES: Record<MapStyleId, { label: string; url: string; attribution: 
     maxZoom: 19,
   },
 };
+
+const DEFAULT_REST_GAP = 1.5;
+const DEFAULT_REST_SCALE = 100;
+const DEFAULT_HOVER_GAP = 0.75;
 
 function loadMapStyle(): MapStyleId {
   if (typeof window === "undefined") return "blank";
@@ -93,9 +106,14 @@ export default function LifeListMap({
   const tileRef = useRef<L.TileLayer | null>(null);
   const layerRef = useRef<L.LayerGroup | null>(null);
   const [dict, setDict] = useState<StickerDict | null>(null);
-  const [stickerSize, setStickerSize] = useState(() =>
-    typeof window !== "undefined" && window.innerWidth <= 640 ? 52 : 80,
-  );
+  const [sizes, setSizes] = useState<SizeDict | null>(() => getCachedSizeDict());
+  const [stickerSize, setStickerSize] = useState(60);
+  const [sizeWeight, setSizeWeight] = useState(50);
+  const [restGap, setRestGap] = useState(DEFAULT_REST_GAP);
+  const [restScale, setRestScale] = useState(DEFAULT_REST_SCALE);
+  const [hoverGap, setHoverGap] = useState(DEFAULT_HOVER_GAP);
+  const [groupMenuOpen, setGroupMenuOpen] = useState(false);
+  const [mobileSettingsOpen, setMobileSettingsOpen] = useState(false);
   const [mapStyle, setMapStyle] = useState<MapStyleId>(loadMapStyle);
   const [fullscreen, setFullscreen] = useState(false);
   const [selectedCluster, setSelectedCluster] = useState<Cluster | null>(null);
@@ -104,6 +122,9 @@ export default function LifeListMap({
   useEffect(() => {
     loadStickerDict().then(loaded => {
       if (loaded) setDict(loaded);
+    });
+    loadSizeDict().then(loaded => {
+      if (loaded) setSizes(loaded);
     });
   }, []);
 
@@ -115,7 +136,17 @@ export default function LifeListMap({
       }
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && fullscreen && !document.fullscreenElement) setFullscreen(false);
+      if (e.key === "Escape") {
+        if (mobileSettingsOpen) {
+          setMobileSettingsOpen(false);
+          return;
+        }
+        if (groupMenuOpen) {
+          setGroupMenuOpen(false);
+          return;
+        }
+        if (fullscreen && !document.fullscreenElement) setFullscreen(false);
+      }
     };
     document.addEventListener("fullscreenchange", syncNative);
     window.addEventListener("keydown", onKey);
@@ -123,9 +154,11 @@ export default function LifeListMap({
       document.removeEventListener("fullscreenchange", syncNative);
       window.removeEventListener("keydown", onKey);
     };
-  }, [fullscreen]);
+  }, [fullscreen, mobileSettingsOpen, groupMenuOpen]);
 
   useEffect(() => {
+    setMobileSettingsOpen(false);
+    setGroupMenuOpen(false);
     const timer = window.setTimeout(() => mapRef.current?.invalidateSize(), 60);
     return () => window.clearTimeout(timer);
   }, [fullscreen]);
@@ -178,6 +211,11 @@ export default function LifeListMap({
     return out;
   }, [items, year]);
 
+  const refSizeCm = useMemo(() => {
+    if (!located.length) return 24;
+    return medianSizeCm(located.map(e => speciesSizeCm(sizes, e.item.code)));
+  }, [located, sizes]);
+
   useLayoutEffect(() => {
     if (!host.current) return;
     const m = L.map(host.current, {
@@ -190,7 +228,10 @@ export default function LifeListMap({
     mapRef.current = m;
     m.attributionControl.setPrefix(false);
     layerRef.current = L.layerGroup().addTo(m);
-    m.on("click", () => setSelectedCluster(null));
+    m.on("click", () => {
+      setSelectedCluster(null);
+      setGroupMenuOpen(false);
+    });
     m.setView([25, 120], 3, { animate: false });
     const ro = new ResizeObserver(() => m.invalidateSize());
     ro.observe(host.current);
@@ -275,8 +316,15 @@ export default function LifeListMap({
 
   useEffect(() => {
     const layer = layerRef.current;
+    const map = mapRef.current;
     if (!layer) return;
     layer.clearLayers();
+
+    const birdSizePx = (sp: SummarySpecies) => {
+      const cm = speciesSizeCm(sizes, sp.code, refSizeCm);
+      const factor = relativeSizeFactor(cm, refSizeCm, sizeWeight);
+      return Math.max(14, Math.min(420, Math.round(stickerSize * factor)));
+    };
 
     const makeStickerImg = (sp: SummarySpecies, sizePx: number) => {
       const urls = dict ? stickerUrlsForCode(dict, sp.code) : null;
@@ -305,6 +353,8 @@ export default function LifeListMap({
       return fallback;
     };
 
+    const restScaleRatio = restScale / 100;
+
     for (const cluster of clusters) {
       const total = cluster.items.length;
       const node = document.createElement("button");
@@ -316,11 +366,14 @@ export default function LifeListMap({
       );
 
       let boxSize = stickerSize;
+      let suppressNextClick = false;
 
       if (total === 1) {
-        node.style.width = `${stickerSize}px`;
-        node.style.height = `${stickerSize}px`;
-        node.appendChild(makeStickerImg(cluster.lead, stickerSize));
+        const sz = birdSizePx(cluster.lead);
+        boxSize = sz;
+        node.style.width = `${sz}px`;
+        node.style.height = `${sz}px`;
+        node.appendChild(makeStickerImg(cluster.lead, sz));
       } else {
         const ordered = dict
           ? [
@@ -332,23 +385,35 @@ export default function LifeListMap({
         const shown = ordered;
         const n = shown.length;
 
-        const restVisualSize = Math.max(16, Math.round(stickerSize * 0.7));
-        const maxRestR = Math.max(0, (stickerSize * 2 - restVisualSize) / 2);
+        const sized = shown
+          .map(sp => {
+            const sizeCm = speciesSizeCm(sizes, sp.code, refSizeCm);
+            return { sp, sizeCm, sizePx: birdSizePx(sp) };
+          })
+          // Largest birds at the bottom layer, smallest birds on top so big birds never hide small ones.
+          .sort((a, b) => b.sizePx - a.sizePx || b.sizeCm - a.sizeCm);
+        const maxSizePx = sized.reduce((m, x) => Math.max(m, x.sizePx), stickerSize);
+        const avgSizePx = sized.reduce((acc, x) => acc + x.sizePx, 0) / n;
+
+        const restVisualBase = Math.max(12, Math.round(avgSizePx * restScaleRatio));
+        // Keep a true center-outward circular bouquet at all restScale & restGap settings
+        // (at default restScale=70% and restGap=1.0, outer diameter matches ~200% of stickerSize).
+        const maxRestR = restVisualBase * 0.92 * restGap;
         const goldenAngle = Math.PI * (3 - Math.sqrt(5));
 
-        const itemsPos: { sp: SummarySpecies; rx: number; ry: number; hx: number; hy: number }[] = [];
+        const itemsPos: { sp: SummarySpecies; sizePx: number; rx: number; ry: number; hx: number; hy: number }[] = [];
         if (n === 2) {
-          const restOff = Math.min(maxRestR, restVisualSize * 0.34);
-          const hoverOff = stickerSize * 0.36;
-          itemsPos.push({ sp: shown[0], rx: -restOff, ry: 0, hx: -hoverOff, hy: 0 });
-          itemsPos.push({ sp: shown[1], rx: restOff, ry: 0, hx: hoverOff, hy: 0 });
+          const restOff = restVisualBase * 0.34 * restGap;
+          const hoverOff = avgSizePx * Math.max(0.32, hoverGap * 0.72);
+          itemsPos.push({ ...sized[0], rx: -restOff, ry: 0, hx: -hoverOff, hy: 0 });
+          itemsPos.push({ ...sized[1], rx: restOff, ry: 0, hx: hoverOff, hy: 0 });
         } else if (n === 3) {
-          const restR = Math.min(maxRestR, restVisualSize * 0.38);
-          const hoverR = stickerSize * 0.4;
-          shown.forEach((sp, i) => {
+          const restR = restVisualBase * 0.38 * restGap;
+          const hoverR = avgSizePx * Math.max(0.36, hoverGap * 0.8);
+          sized.forEach((item, i) => {
             const a = -Math.PI / 2 + (i * Math.PI * 2) / 3;
             itemsPos.push({
-              sp,
+              ...item,
               rx: Math.cos(a) * restR,
               ry: Math.sin(a) * restR,
               hx: Math.cos(a) * hoverR,
@@ -357,12 +422,13 @@ export default function LifeListMap({
           });
         } else {
           const denom = Math.sqrt(n - 1);
-          shown.forEach((sp, i) => {
+          const minRingR = restVisualBase * 0.24 * Math.min(1, restGap);
+          sized.forEach((item, i) => {
             const a = i * goldenAngle;
-            const rRest = i === 0 ? 0 : maxRestR * (Math.sqrt(i) / denom);
-            const rHover = i === 0 ? 0 : stickerSize * 0.5 * Math.sqrt(i);
+            const rRest = i === 0 ? 0 : Math.max(minRingR, maxRestR * (Math.sqrt(i) / denom));
+            const rHover = i === 0 ? 0 : avgSizePx * hoverGap * Math.sqrt(i);
             itemsPos.push({
-              sp,
+              ...item,
               rx: Math.cos(a) * rRest,
               ry: Math.sin(a) * rRest,
               hx: Math.cos(a) * rHover,
@@ -372,22 +438,63 @@ export default function LifeListMap({
         }
 
         const restRadius = itemsPos.reduce((m, p) => Math.max(m, Math.hypot(p.rx, p.ry)), 0);
-        boxSize = Math.ceil(restRadius * 2 + restVisualSize);
+        boxSize = Math.max(32, Math.ceil(restRadius * 2 + maxSizePx * restScaleRatio));
         node.style.width = `${boxSize}px`;
         node.style.height = `${boxSize}px`;
+        node.style.setProperty("--rest-scale", restScaleRatio.toFixed(3));
 
-        for (const p of itemsPos) {
+        itemsPos.forEach((p, idx) => {
           const slot = document.createElement("span");
           slot.className = "lifelist-map-rosette-item";
-          slot.style.width = `${stickerSize}px`;
-          slot.style.height = `${stickerSize}px`;
+          slot.style.width = `${p.sizePx}px`;
+          slot.style.height = `${p.sizePx}px`;
+          slot.style.zIndex = String(idx + 1);
           slot.style.setProperty("--rx", `${p.rx.toFixed(1)}px`);
           slot.style.setProperty("--ry", `${p.ry.toFixed(1)}px`);
           slot.style.setProperty("--hx", `${p.hx.toFixed(1)}px`);
           slot.style.setProperty("--hy", `${p.hy.toFixed(1)}px`);
-          slot.appendChild(makeStickerImg(p.sp, stickerSize));
+          slot.appendChild(makeStickerImg(p.sp, p.sizePx));
           node.appendChild(slot);
-        }
+        });
+
+        // Touch long-press expands cluster while held down, without triggering context menu or click sheet.
+        let holdTimer: number | undefined;
+        let startPt: { x: number; y: number } | null = null;
+        let isHolding = false;
+
+        const clearHold = () => {
+          if (holdTimer !== undefined) {
+            window.clearTimeout(holdTimer);
+            holdTimer = undefined;
+          }
+          startPt = null;
+          if (isHolding) {
+            isHolding = false;
+            delete node.dataset.expanded;
+            map?.dragging.enable();
+          }
+        };
+
+        node.addEventListener("contextmenu", e => e.preventDefault());
+        node.addEventListener("pointerdown", e => {
+          if (e.pointerType === "mouse") return;
+          startPt = { x: e.clientX, y: e.clientY };
+          suppressNextClick = false;
+          holdTimer = window.setTimeout(() => {
+            isHolding = true;
+            suppressNextClick = true;
+            node.dataset.expanded = "true";
+            map?.dragging.disable();
+          }, 260);
+        });
+        node.addEventListener("pointermove", e => {
+          if (!startPt || isHolding) return;
+          if (Math.hypot(e.clientX - startPt.x, e.clientY - startPt.y) > 10) {
+            clearHold();
+          }
+        });
+        node.addEventListener("pointerup", () => clearHold());
+        node.addEventListener("pointercancel", () => clearHold());
       }
 
       const marker = L.marker([cluster.lat, cluster.lon], {
@@ -401,18 +508,117 @@ export default function LifeListMap({
       });
       marker.on("click", e => {
         L.DomEvent.stopPropagation(e);
+        if (suppressNextClick) {
+          suppressNextClick = false;
+          return;
+        }
         setSelectedCluster(cluster);
       });
       marker.addTo(layer);
     }
-  }, [clusters, dict, stickerSize]);
+  }, [clusters, dict, sizes, refSizeCm, stickerSize, sizeWeight, restGap, restScale, hoverGap]);
+
+  function resetGroupSettings() {
+    setRestGap(DEFAULT_REST_GAP);
+    setRestScale(DEFAULT_REST_SCALE);
+    setHoverGap(DEFAULT_HOVER_GAP);
+  }
+
+  const groupControlsContent = (
+    <div className="map-group-settings">
+      <div className="settings-group-block">
+        <h4>접힌 상태 (마우스 안 올렸을 때)</h4>
+        <label className="settings-slider-row settings-slider-compact">
+          <span>크기 ({restScale}%)</span>
+          <input
+            type="range"
+            aria-label="접힘 크기"
+            min={30}
+            max={120}
+            step={5}
+            value={restScale}
+            onChange={e => setRestScale(Number(e.target.value))}
+          />
+        </label>
+        <label className="settings-slider-row settings-slider-compact">
+          <span>간격</span>
+          <input
+            type="range"
+            aria-label="접힘 간격"
+            min={0.55}
+            max={1.8}
+            step={0.05}
+            value={restGap}
+            onChange={e => setRestGap(Number(e.target.value))}
+          />
+        </label>
+      </div>
+
+      <div className="settings-group-block">
+        <h4>펼친 상태 (올렸을 때 · 길게 누를 때)</h4>
+        <label className="settings-slider-row settings-slider-compact">
+          <span>간격</span>
+          <input
+            type="range"
+            aria-label="펼침 간격"
+            min={0.5}
+            max={0.75}
+            step={0.01}
+            value={hoverGap}
+            onChange={e => setHoverGap(Number(e.target.value))}
+          />
+        </label>
+      </div>
+
+      <div className="settings-group-foot">
+        <button type="button" className="reset-mini-btn" onClick={resetGroupSettings}>
+          <RotateCcw size={13} />기본값
+        </button>
+      </div>
+    </div>
+  );
 
   return (
     <div ref={panelRef} className="lifelist-map-panel" data-fullscreen={fullscreen || undefined}>
-      <div className="lifelist-map-controls">
+      {/* Mobile minimal top bar (both normal & fullscreen): ONLY species count, settings, fullscreen toggle */}
+      <div className="map-mobile-bar">
         <b className="lifelist-bar-count">
           <Bird size={16} /> {located.length}종
         </b>
+        <div className="map-fs-mobile-actions">
+          <button
+            type="button"
+            aria-expanded={mobileSettingsOpen}
+            aria-pressed={mobileSettingsOpen}
+            onClick={() => setMobileSettingsOpen(v => !v)}
+          >
+            <SlidersHorizontal size={14} />설정
+          </button>
+          <button
+            type="button"
+            className={fullscreen ? "primary" : undefined}
+            aria-pressed={fullscreen}
+            onClick={() => void toggleFullscreen()}
+          >
+            {fullscreen ? (
+              <>
+                <Minimize2 size={14} />전체 화면 닫기
+              </>
+            ) : (
+              <>
+                <Maximize2 size={14} />전체 화면
+              </>
+            )}
+          </button>
+        </div>
+      </div>
+
+      {/* Desktop full toolbar (always shown on > 640px) */}
+      <div className="lifelist-map-controls map-controls-desktop">
+        <b className="lifelist-bar-count">
+          <Bird size={16} /> {located.length}종
+        </b>
+
         <select aria-label="국가" value={country} onChange={e => onCountryChange(e.target.value)}>
           <option value="">전세계 · {worldTotal}종</option>
           {countryOptions.map(o => (
@@ -459,6 +665,29 @@ export default function LifeListMap({
           <small>{stickerSize}px</small>
         </label>
 
+        <label className="lifelist-size-control lifelist-ratio-control">
+          <span>실제 크기</span>
+          <input
+            type="range"
+            aria-label="지도 실제 크기 반영"
+            min={0}
+            max={100}
+            step={5}
+            value={sizeWeight}
+            onChange={e => setSizeWeight(Number(e.target.value))}
+          />
+          <small>{sizeWeightLabel(sizeWeight)}</small>
+        </label>
+
+        <button
+          type="button"
+          aria-expanded={groupMenuOpen}
+          aria-pressed={groupMenuOpen}
+          onClick={() => setGroupMenuOpen(v => !v)}
+        >
+          <Layers size={14} />그룹 설정
+        </button>
+
         <button type="button" onClick={fitView} disabled={!located.length}>
           <LocateFixed size={14} />화면 맞춤
         </button>
@@ -480,6 +709,119 @@ export default function LifeListMap({
 
       <div className="lifelist-map-stage" data-map-style={mapStyle}>
         <div ref={host} className="lifelist-map-canvas" />
+
+        {/* Group settings floating card (Desktop & Mobile non-fullscreen) */}
+        {groupMenuOpen && (
+          <div className="map-settings-popover" role="dialog" aria-label="그룹 설정">
+            <header>
+              <strong>그룹 설정</strong>
+              <button type="button" className="plain" aria-label="닫기" onClick={() => setGroupMenuOpen(false)}>
+                <X size={16} />
+              </button>
+            </header>
+            {groupControlsContent}
+          </div>
+        )}
+
+        {/* Mobile unified Settings sheet (normal & fullscreen) */}
+        {mobileSettingsOpen && (
+          <div className="map-settings-popover map-fs-settings-sheet" role="dialog" aria-label="지도 설정">
+            <header>
+              <strong>지도 설정</strong>
+              <button type="button" className="plain" aria-label="닫기" onClick={() => setMobileSettingsOpen(false)}>
+                <X size={16} />
+              </button>
+            </header>
+            <div className="mobile-settings-body">
+              <div className="settings-select-grid">
+                <label className="settings-field">
+                  <span>국가</span>
+                  <select aria-label="지도 설정 국가" value={country} onChange={e => onCountryChange(e.target.value)}>
+                    <option value="">전세계 · {worldTotal}종</option>
+                    {countryOptions.map(o => (
+                      <option key={o.code} value={o.code}>
+                        {o.label} · {o.count}종
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                {yearOptions.length > 0 && (
+                  <label className="settings-field">
+                    <span>연도</span>
+                    <select aria-label="지도 설정 연도" value={year} onChange={e => onYearChange(e.target.value)}>
+                      <option value="">모든 연도</option>
+                      {yearOptions.map(([y, cnt]) => (
+                        <option key={y} value={y}>
+                          {y}년 · {cnt}종
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+
+                <label className="settings-field settings-field-full">
+                  <span>지도 스타일</span>
+                  <select
+                    aria-label="지도 설정 스타일"
+                    value={mapStyle}
+                    onChange={e => setMapStyle(e.target.value as MapStyleId)}
+                  >
+                    {(Object.entries(MAP_STYLES) as [MapStyleId, { label: string }][]).map(([id, cfg]) => (
+                      <option key={id} value={id}>
+                        {cfg.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+
+              <div className="settings-group-block">
+                <h4>스티커</h4>
+                <label className="settings-slider-row">
+                  <span>크기</span>
+                  <input
+                    type="range"
+                    aria-label="지도 설정 스티커 크기"
+                    min={24}
+                    max={120}
+                    step={4}
+                    value={stickerSize}
+                    onChange={e => setStickerSize(Number(e.target.value))}
+                  />
+                  <small>{stickerSize}px</small>
+                </label>
+                <label className="settings-slider-row">
+                  <span>실제 크기</span>
+                  <input
+                    type="range"
+                    aria-label="지도 설정 실제 크기 반영"
+                    min={0}
+                    max={100}
+                    step={5}
+                    value={sizeWeight}
+                    onChange={e => setSizeWeight(Number(e.target.value))}
+                  />
+                  <small>{sizeWeightLabel(sizeWeight)}</small>
+                </label>
+              </div>
+
+              {groupControlsContent}
+
+              <button
+                type="button"
+                className="settings-fit-btn"
+                disabled={!located.length}
+                onClick={() => {
+                  fitView();
+                  setMobileSettingsOpen(false);
+                }}
+              >
+                <LocateFixed size={15} />화면 맞춤
+              </button>
+            </div>
+          </div>
+        )}
 
         {selectedCluster && (
           <aside className="lifelist-map-sheet" aria-label="선택 위치 관찰 종">

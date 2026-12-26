@@ -53,15 +53,15 @@ export function UploadLanding({
         <div className="dropzone-icon" aria-hidden="true">
           <Upload size={28} />
         </div>
-        <h2>CSV 파일을 여기에 끌어다 놓으세요</h2>
+        <h2>CSV 또는 ZIP 파일을 여기에 끌어다 놓으세요</h2>
         <p className="dropzone-desc">
-          <code>MyEBirdData.csv</code> 파일을 지원합니다.
+          <code>MyEBirdData.csv</code> 또는 eBird <code>.zip</code> 파일을 지원합니다.
         </p>
 
         <div className="dropzone-actions">
           <button type="button" className="primary" disabled={uploading} onClick={() => inputRef.current?.click()}>
             <Upload size={16} />
-            {uploading ? "분석 중…" : "CSV 선택"}
+            {uploading ? "분석 중…" : "파일 선택"}
           </button>
           <button type="button" className="sample-btn" disabled={uploading} onClick={onLoadSample}>
             <Sparkles size={16} />
@@ -73,7 +73,7 @@ export function UploadLanding({
           hidden
           ref={inputRef}
           type="file"
-          accept=".csv,text/csv"
+          accept=".csv,.zip,text/csv,application/zip,application/x-zip-compressed"
           onChange={e => {
             handleFiles(e.target.files);
             e.target.value = "";
@@ -101,9 +101,8 @@ export function UploadLanding({
             </a>
             에서 로그인 후 <b>Submit</b> 클릭
           </li>
-          <li>이메일로 받은 ZIP 파일 압축 해제</li>
           <li>
-            안의 <code>MyEBirdData.csv</code> 파일을 위 영역에 드래그&amp;드롭
+            이메일로 받은 <code>.zip</code> 파일(또는 압축 해제한 <code>MyEBirdData.csv</code>)을 위 영역에 드래그&amp;드롭
           </li>
         </ol>
       </div>

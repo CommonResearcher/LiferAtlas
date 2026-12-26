@@ -1,7 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Bird, ExternalLink, X } from "lucide-react";
+import { Bird, ExternalLink, SlidersHorizontal, X } from "lucide-react";
 import { loadStickerDict, stickerUrlsForCode, type StickerDict } from "./bird-stickers";
+import {
+  getCachedSizeDict,
+  loadSizeDict,
+  medianSizeCm,
+  relativeSizeFactor,
+  sizeWeightLabel,
+  speciesSizeCm,
+  type SizeDict,
+} from "../lib/species-sizes";
 import type { SummarySpecies } from "./lifelist-summary";
 
 function daysInMonth(year: number, month: number) {
@@ -62,17 +71,23 @@ export function LifeListTimeline({
   mobileApp: boolean;
 }) {
   const [dict, setDict] = useState<StickerDict | null>(null);
+  const [sizes, setSizes] = useState<SizeDict | null>(() => getCachedSizeDict());
   const [onlyActiveMonths, setOnlyActiveMonths] = useState(false);
   const [reverseOrder, setReverseOrder] = useState(true);
   const [stickerSize, setStickerSize] = useState(() =>
     typeof window !== "undefined" && window.innerWidth <= 640 ? 40 : 60,
   );
+  const [sizeWeight, setSizeWeight] = useState(50);
+  const [mobileSettingsOpen, setMobileSettingsOpen] = useState(false);
   const [pickedDay, setPickedDay] = useState<{ iso: string; list: SummarySpecies[] } | null>(null);
   const dialogRef = useRef<HTMLDialogElement>(null);
 
   useEffect(() => {
     loadStickerDict().then(loaded => {
       if (loaded) setDict(loaded);
+    });
+    loadSizeDict().then(loaded => {
+      if (loaded) setSizes(loaded);
     });
   }, []);
 
@@ -82,6 +97,11 @@ export function LifeListTimeline({
     if (pickedDay && !el.open) el.showModal();
     else if (!pickedDay && el.open) el.close();
   }, [pickedDay]);
+
+  const refSizeCm = useMemo(() => {
+    if (!items.length) return 24;
+    return medianSizeCm(items.map(sp => speciesSizeCm(sizes, sp.code)));
+  }, [items, sizes]);
 
   const { byDate, years, undatedCount } = useMemo(() => {
     const dateMap = new Map<string, SummarySpecies[]>();
@@ -162,9 +182,16 @@ export function LifeListTimeline({
 
   const weekdays = Array.from(weekStart ? "월화수목금토일" : "일월화수목금토");
 
+  const stickerPxFor = (sp: SummarySpecies) => {
+    const cm = speciesSizeCm(sizes, sp.code, refSizeCm);
+    const factor = relativeSizeFactor(cm, refSizeCm, sizeWeight);
+    return Math.max(14, Math.min(240, Math.round(stickerSize * factor)));
+  };
+
   return (
     <div className="tl-wrap" style={{ "--tl-sticker": `${stickerSize}px` } as React.CSSProperties}>
-      <div className="tl-toolbar">
+      {/* Desktop full toolbar (shown on > 640px, no settings button needed) */}
+      <div className="tl-toolbar tl-toolbar-desktop">
         <b className="lifelist-bar-count">
           <Bird size={16} /> {items.length}종
         </b>
@@ -208,6 +235,20 @@ export function LifeListTimeline({
           <small>{stickerSize}px</small>
         </label>
 
+        <label className="lifelist-size-control lifelist-ratio-control">
+          <span>실제 크기</span>
+          <input
+            type="range"
+            aria-label="타임라인 실제 크기 반영"
+            min={0}
+            max={100}
+            step={5}
+            value={sizeWeight}
+            onChange={e => setSizeWeight(Number(e.target.value))}
+          />
+          <small>{sizeWeightLabel(sizeWeight)}</small>
+        </label>
+
         <label className="chance-filter">
           <input type="checkbox" checked={reverseOrder} onChange={e => setReverseOrder(e.target.checked)} />
           <span>최신순 (역순)</span>
@@ -219,6 +260,100 @@ export function LifeListTimeline({
         </label>
 
         {undatedCount > 0 && <small className="tl-undated">날짜 미상 {undatedCount}종 제외</small>}
+      </div>
+
+      {/* Mobile compact header + Settings drawer */}
+      <div className="tl-mobile-bar">
+        <div className="tl-mobile-top">
+          <b className="lifelist-bar-count">
+            <Bird size={16} /> {items.length}종
+          </b>
+          <div className="tl-year-jumps tl-year-jumps-inline" role="navigation" aria-label="모바일 연도 바로가기">
+            {years.map(y => (
+              <button
+                key={y.year}
+                type="button"
+                onClick={() =>
+                  document.getElementById(`tl-year-${y.year}`)?.scrollIntoView({ behavior: "smooth", block: "start" })
+                }
+              >
+                <b>{y.year}</b>
+                <small>{y.total}</small>
+              </button>
+            ))}
+          </div>
+          <button
+            type="button"
+            className="tl-mobile-settings-btn"
+            aria-expanded={mobileSettingsOpen}
+            aria-pressed={mobileSettingsOpen}
+            onClick={() => setMobileSettingsOpen(v => !v)}
+          >
+            <SlidersHorizontal size={14} />설정
+          </button>
+        </div>
+
+        {mobileSettingsOpen && (
+          <div className="tl-mobile-settings" role="region" aria-label="타임라인 설정">
+            {countryOptions.length > 0 && (
+              <label className="settings-field">
+                <span>국가</span>
+                <select aria-label="타임라인 설정 국가" value={country} onChange={e => onCountryChange(e.target.value)}>
+                  <option value="">전세계 · {worldTotal}종</option>
+                  {countryOptions.map(o => (
+                    <option key={o.code} value={o.code}>
+                      {o.label} · {o.count}종
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+
+            <label className="settings-slider-row">
+              <span>크기</span>
+              <input
+                type="range"
+                aria-label="타임라인 설정 스티커 크기"
+                min={24}
+                max={96}
+                step={4}
+                value={stickerSize}
+                onChange={e => setStickerSize(Number(e.target.value))}
+              />
+              <small>{stickerSize}px</small>
+            </label>
+
+            <label className="settings-slider-row">
+              <span>실제 크기</span>
+              <input
+                type="range"
+                aria-label="타임라인 설정 실제 크기 반영"
+                min={0}
+                max={100}
+                step={5}
+                value={sizeWeight}
+                onChange={e => setSizeWeight(Number(e.target.value))}
+              />
+              <small>{sizeWeightLabel(sizeWeight)}</small>
+            </label>
+
+            <div className="tl-mobile-checks">
+              <label className="chance-filter">
+                <input type="checkbox" checked={reverseOrder} onChange={e => setReverseOrder(e.target.checked)} />
+                <span>최신순 (역순)</span>
+              </label>
+              <label className="chance-filter">
+                <input
+                  type="checkbox"
+                  checked={onlyActiveMonths}
+                  onChange={e => setOnlyActiveMonths(e.target.checked)}
+                />
+                <span>관찰 있는 달만</span>
+              </label>
+            </div>
+            {undatedCount > 0 && <small className="tl-undated">날짜 미상 {undatedCount}종 제외</small>}
+          </div>
+        )}
       </div>
 
       {!years.length ? (
@@ -311,11 +446,18 @@ export function LifeListTimeline({
                                   {list.length > 1 && <span className="tl-day-count">{list.length}종</span>}
                                 </span>
                                 <span className="tl-day-stickers" data-single={list.length === 1 || undefined}>
-                                  {list.map(sp => (
-                                    <span key={sp.key} className="tl-sticker-cell">
-                                      <StickerMini code={sp.code} name={sp.displayName} dict={dict} />
-                                    </span>
-                                  ))}
+                                  {list.map(sp => {
+                                    const px = stickerPxFor(sp);
+                                    return (
+                                      <span
+                                        key={sp.key}
+                                        className="tl-sticker-cell"
+                                        style={{ "--tl-item-size": `${px}px` } as React.CSSProperties}
+                                      >
+                                        <StickerMini code={sp.code} name={sp.displayName} dict={dict} />
+                                      </span>
+                                    );
+                                  })}
                                 </span>
                               </button>
                             );

@@ -3,6 +3,7 @@ import { Upload } from "lucide-react";
 import { AppFooter } from "./components/app-footer";
 import { LifeListSummary } from "./components/lifelist-summary";
 import { UploadLanding } from "./components/upload-landing";
+import { readEbirdCsvFile } from "./lib/extract-csv";
 import { parseEbirdLifeListCsv, type StoredLifeList } from "./lib/life-list";
 import { createSampleLifeList } from "./lib/sample-data";
 import { clearStoredLifeList, loadStoredLifeList, saveStoredLifeList } from "./lib/storage";
@@ -26,10 +27,10 @@ export default function App() {
     setUploading(true);
     setError("");
     try {
-      const text = await file.text();
+      const { text, sourceName } = await readEbirdCsvFile(file);
       const parsed = parseEbirdLifeListCsv(text);
       const next: StoredLifeList = {
-        sourceName: file.name,
+        sourceName,
         isFullExport: parsed.isFullExport,
         isSample: false,
         updatedAt: new Date().toISOString(),
@@ -42,7 +43,7 @@ export default function App() {
       setLifeList(next);
       await saveStoredLifeList(next);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "CSV 파일을 읽지 못했습니다.");
+      setError(e instanceof Error ? e.message : "CSV 또는 ZIP 파일을 읽지 못했습니다.");
     } finally {
       setUploading(false);
     }
@@ -108,7 +109,7 @@ export default function App() {
         <div className="global-drop-overlay" aria-hidden="true">
           <div className="global-drop-box">
             <Upload size={32} />
-            <strong>새 eBird CSV 파일을 놓아 업데이트</strong>
+            <strong>새 CSV 또는 ZIP 파일을 놓아 업데이트</strong>
           </div>
         </div>
       )}
