@@ -1,8 +1,8 @@
-// Low-memory concurrent sticker loader & downscaler for iOS Safari / large life lists.
-// Reuses a single offscreen scratch canvas so hundreds of stickers never exhaust
-// WebKit's IOSurface / GPU texture budget.
+// Fast, bounded concurrent sticker loader for large life lists (up to 1,300+ species).
+// Uses HTTP/2-friendly concurrency (16) with zero lossy canvas re-encoding, so images
+// stay 100% original resolution while preventing WebKit decoder bursts.
 
-const MAX_CONCURRENCY = 6;
+const MAX_CONCURRENCY = 16;
 let activeLoads = 0;
 const loadQueue: (() => void)[] = [];
 
@@ -57,96 +57,4 @@ export function loadCorsStickerImage(cdnUrl: string, rawUrl: string): Promise<HT
     if (first) return first;
     return tryLoad(rawUrl);
   });
-}
-
-let thumbCanvas: HTMLCanvasElement | null = null;
-let thumbEncodeChain: Promise<unknown> = Promise.resolve();
-const thumbUrlCache = new Map<string, string>();
-const thumbPending = new Map<string, Promise<string | null>>();
-const MAX_THUMB_CACHE = 900;
-
-function encodeDownscaled(img: HTMLImageElement, maxPx: number): Promise<Blob | null> {
-  const run = async (): Promise<Blob | null> => {
-    if (typeof document === "undefined") return null;
-    if (!thumbCanvas) thumbCanvas = document.createElement("canvas");
-    const ctx = thumbCanvas.getContext("2d");
-    if (!ctx) return null;
-    const fit = containRect(img.naturalWidth, img.naturalHeight, maxPx);
-    const outW = Math.max(1, Math.round(fit.w));
-    const outH = Math.max(1, Math.round(fit.h));
-    if (thumbCanvas.width !== outW) thumbCanvas.width = outW;
-    if (thumbCanvas.height !== outH) thumbCanvas.height = outH;
-    ctx.clearRect(0, 0, outW, outH);
-    ctx.drawImage(img, 0, 0, outW, outH);
-    // Release full-resolution source bitmap promptly after blitting.
-    img.src = "";
-
-    const blob = await new Promise<Blob | null>(resolve => {
-      try {
-        thumbCanvas!.toBlob(b => resolve(b), "image/webp", 0.88);
-      } catch {
-        resolve(null);
-      }
-    });
-    if (blob) return blob;
-    return new Promise<Blob | null>(resolve => {
-      try {
-        thumbCanvas!.toBlob(b => resolve(b), "image/png");
-      } catch {
-        resolve(null);
-      }
-    });
-  };
-  const next = thumbEncodeChain.then(run, run);
-  thumbEncodeChain = next.catch(() => {});
-  return next;
-}
-
-function evictOldestThumbIfNeeded() {
-  if (thumbUrlCache.size <= MAX_THUMB_CACHE) return;
-  const oldest = thumbUrlCache.entries().next();
-  if (oldest.done) return;
-  const [k, url] = oldest.value;
-  thumbUrlCache.delete(k);
-  if (url.startsWith("blob:")) {
-    try {
-      URL.revokeObjectURL(url);
-    } catch {}
-  }
-}
-
-// Loads a remote sticker and downscales it into a compact Blob URL (e.g. 128x128),
-// releasing the full-resolution decoded bitmap immediately.
-export function loadThumbStickerUrl(cdnUrl: string, rawUrl: string, maxPx = 128): Promise<string | null> {
-  const cacheKey = `${maxPx}|${cdnUrl}`;
-  const hit = thumbUrlCache.get(cacheKey);
-  if (hit) return Promise.resolve(hit);
-  const existing = thumbPending.get(cacheKey);
-  if (existing) return existing;
-
-  const promise = loadCorsStickerImage(cdnUrl, rawUrl)
-    .then(async img => {
-      if (!img) return null;
-      const natW = img.naturalWidth;
-      const natH = img.naturalHeight;
-      // Already small enough — no need to re-encode.
-      if (natW > 0 && natH > 0 && natW <= maxPx * 1.25 && natH <= maxPx * 1.25) {
-        const direct = img.currentSrc || img.src;
-        thumbUrlCache.set(cacheKey, direct);
-        evictOldestThumbIfNeeded();
-        return direct;
-      }
-      const blob = await encodeDownscaled(img, maxPx);
-      if (!blob) return cdnUrl;
-      const url = URL.createObjectURL(blob);
-      thumbUrlCache.set(cacheKey, url);
-      evictOldestThumbIfNeeded();
-      return url;
-    })
-    .finally(() => {
-      thumbPending.delete(cacheKey);
-    });
-
-  thumbPending.set(cacheKey, promise);
-  return promise;
 }
