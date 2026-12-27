@@ -32,11 +32,11 @@ import {
 import { loadNumberPref, loadPref, savePref } from "../lib/prefs";
 import { containRect, loadCorsStickerImage } from "../lib/sticker-loader";
 import {
-  align16,
   canExportVideo,
   computeVideoTimings,
   easeOutCubic,
   encodeCanvasVideo,
+  fitVideoDims,
   popScaleCurve,
   shareFileIfPossible,
   triggerBlobDownload,
@@ -1336,15 +1336,12 @@ export default function LifeListMap({
     const total = inFrame.length;
     setVideoState({ phase: "prep", loaded: 0, total });
 
-    // Multiples of 16 for 100% Android Qualcomm/Exynos/Apple H.264 hardware encoder compatibility;
-    // cap mobile max edge to 1088px so 780-1,300+ species encode smoothly without GPU stalls.
+    // Fit within 720p macroblock area (921,600 px, 16px aligned) on mobile so EVERY Android/iOS
+    // H.264 hardware & software encoder (including Level 3.1) runs smoothly with zero stalls.
     const isTouchMobile =
       mobileApp || (typeof navigator !== "undefined" && /iPhone|iPad|iPod|Android/i.test(navigator.userAgent));
-    const dpr = Math.min(2, window.devicePixelRatio || 1);
-    const maxEdge = isTouchMobile ? 1088 : 1280;
-    const rawScale = Math.min(dpr, maxEdge / Math.max(cssSize.x, cssSize.y));
-    const outW = align16(cssSize.x * rawScale);
-    const outH = align16(cssSize.y * rawScale);
+    const maxPixels = isTouchMobile ? 921_600 : 1_600_000;
+    const { outW, outH } = fitVideoDims(cssSize.x, cssSize.y, maxPixels);
     const sx = outW / cssSize.x;
     const sy = outH / cssSize.y;
 
@@ -1353,18 +1350,42 @@ export default function LifeListMap({
       px: number;
       py: number;
       sizePx: number;
-      sprite: HTMLCanvasElement | null;
-      owned: boolean;
+      atlasIdx: number;
+      atlasX: number;
+      atlasY: number;
+      hasSprite: boolean;
       startMs: number;
       settled: boolean;
       extraRotSign: number;
     };
 
-    const spritesToClean: HTMLCanvasElement[] = [];
+    // Pack ALL bird sprites into 1-2 compact texture atlas canvases instead of 780+ separate <canvas>
+    // elements (creating 500+ GPU canvases on Android Chrome exhausts GPU surfaces and freezes encoding!).
+    const cellPx = isTouchMobile ? (total > 350 ? 80 : 104) : total > 500 ? 96 : 128;
+    const atlasCols = Math.min(32, Math.max(1, Math.floor(2560 / cellPx)));
+    const cellsPerAtlas = atlasCols * atlasCols;
+    const atlasCount = Math.ceil(total / cellsPerAtlas);
+    const atlases: HTMLCanvasElement[] = [];
+    const atlasCtxs: CanvasRenderingContext2D[] = [];
+
     let baseMapCanvas: HTMLCanvasElement | null = null;
     let settledCanvas: HTMLCanvasElement | null = null;
 
     try {
+      for (let a = 0; a < atlasCount; a++) {
+        const remaining = total - a * cellsPerAtlas;
+        const used = Math.min(cellsPerAtlas, remaining);
+        const cols = Math.min(atlasCols, used);
+        const rows = Math.ceil(used / cols);
+        const ac = document.createElement("canvas");
+        ac.width = cols * cellPx;
+        ac.height = rows * cellPx;
+        const actx = ac.getContext("2d");
+        if (!actx) throw new Error("Sprite atlas context unavailable");
+        atlases.push(ac);
+        atlasCtxs.push(actx);
+      }
+
       // 1. Render exact current basemap tiles onto baseMapCanvas (handles fractional zoom & Pacific wrap!)
       baseMapCanvas = document.createElement("canvas");
       baseMapCanvas.width = outW;
@@ -1426,7 +1447,7 @@ export default function LifeListMap({
         }
       }
 
-      // 2. Simultaneously preload & shrink all chronological bird stickers into tiny sprites
+      // 2. Simultaneously pack all chronological bird stickers into the 1-2 atlas canvases
       const { totalMs: TOTAL_MS, introMs: INTRO_MS, revealMs: REVEAL_MS, popMs: POP_MS } =
         computeVideoTimings(durationSec);
 
@@ -1434,20 +1455,27 @@ export default function LifeListMap({
       let lastProgAt = 0;
       const birds: AnimBird[] = new Array(total);
       const mapSpriteCache = spriteCacheRef.current;
-      const maxSpritePx = isTouchMobile ? 144 : 200;
 
       const spriteJobs = inFrame.map((entry, idx) => {
-        const spPx = Math.max(24, Math.min(maxSpritePx, Math.ceil(entry.sizePx * sx * 1.08)));
-        const finishBird = (sprite: HTMLCanvasElement | null, owned: boolean) => {
-          if (owned && sprite) spritesToClean.push(sprite);
+        const atlasIdx = Math.floor(idx / cellsPerAtlas);
+        const localIdx = idx % cellsPerAtlas;
+        const usedInAtlas = Math.min(cellsPerAtlas, total - atlasIdx * cellsPerAtlas);
+        const colsInAtlas = Math.min(atlasCols, usedInAtlas);
+        const ax = (localIdx % colsInAtlas) * cellPx;
+        const ay = Math.floor(localIdx / colsInAtlas) * cellPx;
+        const actx = atlasCtxs[atlasIdx];
+
+        const finishBird = (hasSprite: boolean) => {
           const frac = total > 1 ? idx / (total - 1) : 0;
           birds[idx] = {
             item: entry.item,
             px: entry.px,
             py: entry.py,
             sizePx: entry.sizePx,
-            sprite,
-            owned,
+            atlasIdx,
+            atlasX: ax,
+            atlasY: ay,
+            hasSprite,
             startMs: INTRO_MS + frac * REVEAL_MS,
             settled: false,
             extraRotSign: idx % 2 === 0 ? -1 : 1,
@@ -1460,10 +1488,13 @@ export default function LifeListMap({
           }
         };
 
-        // Reuse already-cached map sprite when available & crisp enough (huge speedup for 700-1,000+ birds!)
+        // Copy directly from already-cached map sprite into our atlas (zero network!)
         const cached = mapSpriteCache.get(entry.item.key);
-        if (cached && cached.width >= spPx * 0.85) {
-          finishBird(cached, false);
+        if (cached && cached.width > 0 && cached.height > 0) {
+          actx.imageSmoothingEnabled = true;
+          actx.imageSmoothingQuality = "high";
+          actx.drawImage(cached, ax, ay, cellPx, cellPx);
+          finishBird(true);
           return Promise.resolve();
         }
 
@@ -1474,21 +1505,18 @@ export default function LifeListMap({
             if (img) img.src = "";
             return;
           }
-          let sprite: HTMLCanvasElement | null = null;
+          let ok = false;
           if (img && img.naturalWidth > 0 && img.naturalHeight > 0) {
-            sprite = document.createElement("canvas");
-            sprite.width = spPx;
-            sprite.height = spPx;
-            const sctx = sprite.getContext("2d");
-            if (sctx) {
-              const fit = containRect(img.naturalWidth, img.naturalHeight, spPx);
-              sctx.imageSmoothingEnabled = true;
-              sctx.imageSmoothingQuality = "high";
-              sctx.drawImage(img, fit.x, fit.y, fit.w, fit.h);
-            }
+            const fit = containRect(img.naturalWidth, img.naturalHeight, cellPx);
+            actx.imageSmoothingEnabled = true;
+            actx.imageSmoothingQuality = "high";
+            actx.drawImage(img, ax + fit.x, ay + fit.y, fit.w, fit.h);
+            img.src = "";
+            ok = true;
+          } else if (img) {
             img.src = "";
           }
-          finishBird(sprite, true);
+          finishBird(ok);
         });
       });
 
@@ -1510,7 +1538,7 @@ export default function LifeListMap({
       const outCtx = outCanvas.getContext("2d");
       if (!outCtx) throw new Error("Output canvas context unavailable");
 
-      // Draw cleanly WITHOUT per-frame ctx.shadowBlur (shadowBlur on 780+ animated birds stalls mobile GPUs!)
+      // Single-texture atlas blit (zero GPU surface churn, zero shadowBlur lag even at 1,000+ birds!)
       const drawBirdOn = (
         ctx: CanvasRenderingContext2D,
         b: AnimBird,
@@ -1523,10 +1551,20 @@ export default function LifeListMap({
         ctx.translate(b.px, b.py);
         if (rotDeg) ctx.rotate((rotDeg * Math.PI) / 180);
         if (scaleFactor !== 1) ctx.scale(scaleFactor, scaleFactor);
-        if (b.sprite) {
+        if (b.hasSprite) {
           ctx.imageSmoothingEnabled = true;
           ctx.imageSmoothingQuality = "high";
-          ctx.drawImage(b.sprite, -b.sizePx / 2, -b.sizePx / 2, b.sizePx, b.sizePx);
+          ctx.drawImage(
+            atlases[b.atlasIdx],
+            b.atlasX,
+            b.atlasY,
+            cellPx,
+            cellPx,
+            -b.sizePx / 2,
+            -b.sizePx / 2,
+            b.sizePx,
+            b.sizePx,
+          );
         } else {
           ctx.fillStyle = "#087e72";
           ctx.beginPath();
@@ -1680,9 +1718,9 @@ export default function LifeListMap({
         alert("지도 영상 저장 중 오류가 발생했습니다.");
       }
     } finally {
-      for (const sp of spritesToClean) {
-        sp.width = 0;
-        sp.height = 0;
+      for (const ac of atlases) {
+        ac.width = 0;
+        ac.height = 0;
       }
       if (baseMapCanvas) {
         baseMapCanvas.width = 0;

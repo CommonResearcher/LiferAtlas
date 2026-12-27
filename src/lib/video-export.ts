@@ -12,6 +12,20 @@ export function align16(n: number): number {
   return Math.max(16, Math.round(n / 16) * 16);
 }
 
+export function fitVideoDims(cssW: number, cssH: number, maxPixels: number, maxDpr = 2): { outW: number; outH: number } {
+  const dpr = Math.min(maxDpr, typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1);
+  const area = Math.max(1, cssW * cssH);
+  const scaleByPixels = Math.sqrt(maxPixels / area);
+  const scale = Math.min(dpr, scaleByPixels);
+  let outW = align16(cssW * scale);
+  let outH = align16(cssH * scale);
+  while (outW * outH > maxPixels * 1.04 && outW > 32 && outH > 32) {
+    outW = align16(outW * 0.94);
+    outH = align16(outH * 0.94);
+  }
+  return { outW, outH };
+}
+
 export function pickVideoFormat(): VideoFormat | null {
   if (typeof MediaRecorder === "undefined") return null;
   const candidates: VideoFormat[] = [
@@ -92,13 +106,13 @@ export function triggerBlobDownload(blobUrl: string, filename: string, revokeDel
 
 // H.264 profiles/levels ordered for universal iPhone / Android / Instagram / KakaoTalk compatibility.
 const H264_CODEC_CANDIDATES = [
-  "avc1.42e02a", // Constrained Baseline L4.2 (zero B-frames)
+  "avc1.42e01f", // Constrained Baseline L3.1 (universal Android/iOS <= 720p, zero B-frames)
+  "avc1.42e028", // Constrained Baseline L4.0
+  "avc1.42e02a", // Constrained Baseline L4.2
   "avc1.4d002a", // Main Profile L4.2
   "avc1.64002a", // High Profile L4.2
-  "avc1.42e028", // Constrained Baseline L4.0
   "avc1.4d0028", // Main Profile L4.0
   "avc1.640028", // High Profile L4.0
-  "avc1.640032", // High Profile L5.0
   "avc1.42001f", // Baseline L3.1
 ];
 
@@ -110,14 +124,18 @@ async function pickSupportedH264Config(
   hardwareAcceleration: HardwareAcceleration,
 ): Promise<VideoEncoderConfig | null> {
   if (typeof VideoEncoder === "undefined" || typeof VideoFrame === "undefined") return null;
+  const macroblocks = Math.ceil(width / 16) * Math.ceil(height / 16);
   const latencyModes: LatencyMode[] = ["realtime", "quality"];
   for (const latencyMode of latencyModes) {
     for (const codec of H264_CODEC_CANDIDATES) {
+      // Skip Level 3.1 (0x1f) if resolution exceeds its 3,600 macroblock limit
+      if (codec.endsWith("1f") && macroblocks > 3600) continue;
       const cfg: VideoEncoderConfig = {
         codec,
         width,
         height,
         bitrate,
+        bitrateMode: "variable",
         framerate: fps,
         latencyMode,
         hardwareAcceleration,
@@ -210,12 +228,12 @@ async function encodeViaWebCodecsMp4(opts: {
   const frameDurationUs = Math.round(1_000_000 / fps);
   const frameStepMs = 1000 / fps;
   let lastPct = -1;
-  let lastYieldAt = performance.now();
-  const STALL_MS = 2800;
+  let lastPaintAt = performance.now();
+  const STALL_MS = 2000;
 
   try {
     for (let i = 0; i <= totalFrames; i++) {
-      if (abort.cancelled || encoderError) break;
+      if (abort.cancelled || encoderError || encoder.state === "closed") break;
 
       const elapsedMs = Math.min(totalMs + 400, i * frameStepMs);
       drawFrame(elapsedMs);
@@ -236,28 +254,28 @@ async function encodeViaWebCodecsMp4(opts: {
         onProgress(pct);
       }
 
-      // Backpressure with Android MediaCodec stall detection:
-      // if hardware encoder stops draining for > STALL_MS, abort this pass so caller retries software H.264!
+      // Keep Android MediaCodec's small (~4-slot) input buffer pool from ever overflowing:
+      // allow at most 1 queued frame at a time and detect stalls within 2s so we cleanly fail over to software H.264.
       const waitStarted = performance.now();
-      while (!abort.cancelled && !encoderError && encoder.encodeQueueSize > 6) {
+      while (!abort.cancelled && !encoderError && (encoder.state as string) !== "closed" && encoder.encodeQueueSize > 1) {
         if (performance.now() - Math.max(waitStarted, lastOutputAt) > STALL_MS) {
-          throw new Error("VideoEncoder hardware queue stalled");
+          throw new Error("VideoEncoder queue stalled");
         }
-        await new Promise(r => window.setTimeout(r, 10));
+        await new Promise(r => window.setTimeout(r, 8));
       }
 
-      // Yield periodically so mobile UI and cancel button stay responsive
+      // Yield briefly every frame on slow drains or every 2 frames so encoder IPC & cancel button always respond
       const now = performance.now();
-      if (now - lastYieldAt >= 32) {
-        lastYieldAt = now;
-        await new Promise<void>(r => window.requestAnimationFrame(() => r()));
+      if (encoder.encodeQueueSize > 0 || i % 2 === 1 || now - lastPaintAt >= 32) {
+        lastPaintAt = now;
+        await new Promise(r => window.setTimeout(r, 0));
       }
     }
 
     if (abort.cancelled) return null;
     if (encoderError) throw encoderError;
 
-    await withTimeout(encoder.flush(), 6000, "VideoEncoder flush timed out");
+    await withTimeout(encoder.flush(), 4500, "VideoEncoder flush timed out");
     if (abort.cancelled) return null;
     encoder.close();
 
@@ -369,9 +387,9 @@ async function encodeViaMediaRecorder(opts: {
 /**
  * Encodes a canvas animation to a universal, iPhone/Android/Instagram-compatible standard MP4
  * (non-fragmented H.264 + fastStart moov).
- * 1) Tries WebCodecs hardware H.264 first (fastest, ~1s).
+ * 1) Tries WebCodecs hardware H.264 first (fastest).
  * 2) If hardware stalls or fails (e.g. Qualcomm/Exynos Android MediaCodec quirks), automatically
- *    retries WebCodecs software H.264 (OpenH264) so output is STILL a standard fastStart MP4.
+ *    retries WebCodecs software H.264 so output is STILL a standard fastStart MP4.
  * 3) Falls back to MediaRecorder only if WebCodecs is unavailable.
  */
 export async function encodeCanvasVideo(opts: {
@@ -387,7 +405,7 @@ export async function encodeCanvasVideo(opts: {
   onResetForRetry?: () => void;
 }): Promise<{ blob: Blob; ext: "mp4" | "webm" } | null> {
   const fps = opts.fps ?? 30;
-  const bitrate = opts.bitrate ?? 5_000_000;
+  const bitrate = opts.bitrate ?? 4_500_000;
 
   // Attempt 1: Hardware-accelerated WebCodecs H.264
   try {

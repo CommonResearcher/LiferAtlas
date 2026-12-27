@@ -12,11 +12,11 @@ import {
 import { loadBoolPref, loadNumberPref, loadPref, savePref } from "../lib/prefs";
 import { containRect, loadCorsStickerImage } from "../lib/sticker-loader";
 import {
-  align16,
   canExportVideo,
   computeVideoTimings,
   easeOutCubic,
   encodeCanvasVideo,
+  fitVideoDims,
   popScaleCurve,
   shareFileIfPossible,
   triggerBlobDownload,
@@ -1432,12 +1432,11 @@ export function BirdStickerPoster({
     const total = displayStickers.length;
     setVideoState({ phase: "prep", loaded: 0, total });
 
-    // Multiples of 16 for 100% Android Qualcomm/Exynos/Apple H.264 hardware encoder compatibility
+    // Fit within 720p macroblock area (921,600 px, 16px aligned) on mobile for 100% Android/iOS compatibility
     const isTouchMobile =
       mobileApp || (typeof navigator !== "undefined" && /iPhone|iPad|iPod|Android/i.test(navigator.userAgent));
-    const videoScale = isTouchMobile ? (total > 350 ? 1.35 : 1.5) : STAGE_SCALE;
-    const outW = align16(packed.width * videoScale);
-    const outH = align16(packed.height * videoScale);
+    const maxPixels = isTouchMobile ? 921_600 : 2_100_000;
+    const { outW, outH } = fitVideoDims(packed.width, packed.height, maxPixels, STAGE_SCALE);
     const sx = outW / packed.width;
     const sy = outH / packed.height;
 
@@ -1504,7 +1503,7 @@ export function BirdStickerPoster({
             }
             let sprite: HTMLCanvasElement | null = null;
             if (img && img.naturalWidth > 0 && img.naturalHeight > 0) {
-              const spPx = Math.max(24, Math.min(280, Math.ceil(st.size * videoScale * 1.12)));
+              const spPx = Math.max(24, Math.min(240, Math.ceil(st.size * sx * 1.1)));
               sprite = document.createElement("canvas");
               sprite.width = spPx;
               sprite.height = spPx;
