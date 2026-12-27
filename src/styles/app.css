@@ -1871,11 +1871,24 @@ dialog.bird-preview {
   font-weight: 700;
   line-height: 1.25;
   word-break: keep-all;
+  overflow-wrap: anywhere;
   max-width: 100%;
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
+}
+
+.family-filter-sci {
+  font-size: 0.625rem;
+  font-style: italic;
+  font-weight: 500;
+  color: #5d7384;
+  line-height: 1.15;
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .family-filter-count {

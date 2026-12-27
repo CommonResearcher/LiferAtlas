@@ -435,7 +435,7 @@ export function LifeListSummary({
   );
 
   const familyGroups = useMemo(() => {
-    type Group = { key: string; korean: string; english?: string; scientific?: string; rows: SummarySpecies[] };
+    type Group = { key: string; korean?: string; english?: string; scientific?: string; rows: SummarySpecies[] };
     const groups: Group[] = [];
     for (const row of visibleListRows) {
       const fam = row.family;
@@ -445,9 +445,9 @@ export function LifeListSummary({
       else {
         groups.push({
           key,
-          korean: fam ? fam.korean : "기타 · 미분류",
-          english: fam?.english,
-          scientific: fam?.scientific,
+          korean: fam ? (fam.korean || undefined) : "기타 · 미분류",
+          english: fam?.english || undefined,
+          scientific: fam?.scientific || undefined,
           rows: [row],
         });
       }
@@ -695,11 +695,20 @@ export function LifeListSummary({
                     {dictionary && (
                       <div className="family-header">
                         <span className="family-title">
-                          <strong>{group.korean}</strong>
-                          {group.english && (
-                            <span className="family-sub">
-                              {group.english} · <i>{group.scientific}</i>
-                            </span>
+                          <strong>{group.korean || group.english || group.scientific || "기타 · 미분류"}</strong>
+                          {group.korean ? (
+                            group.english && (
+                              <span className="family-sub">
+                                {group.english} · <i>{group.scientific}</i>
+                              </span>
+                            )
+                          ) : (
+                            group.scientific &&
+                            group.english && (
+                              <span className="family-sub">
+                                <i>{group.scientific}</i>
+                              </span>
+                            )
                           )}
                         </span>
                         <span className="family-count">{group.rows.length}종</span>

@@ -36,8 +36,9 @@ type MapStyleId = "blank" | "opentopo" | "worldTopo" | "natgeo" | "terrain" | "s
 type FamilyOption = {
   key: string;
   index: number;
-  korean: string;
+  korean?: string;
   english?: string;
+  scientific?: string;
   count: number;
   iconUrls: { cdnUrl: string; rawUrl: string } | null;
 };
@@ -369,14 +370,20 @@ export default function LifeListMap({
         mapByKey.set(key, {
           key,
           index: fam ? fam.index : Number.POSITIVE_INFINITY,
-          korean: fam ? fam.korean : "기타 · 미분류",
-          english: fam?.english,
+          korean: fam ? (fam.korean || undefined) : "기타 · 미분류",
+          english: fam?.english || undefined,
+          scientific: fam?.scientific || undefined,
           count: 1,
           iconUrls: urls,
         });
       }
     }
-    return [...mapByKey.values()].sort((a, b) => a.index - b.index || a.korean.localeCompare(b.korean, "ko"));
+    return [...mapByKey.values()].sort((a, b) => {
+      if (a.index !== b.index) return a.index - b.index;
+      const al = a.korean || a.english || a.scientific || "";
+      const bl = b.korean || b.english || b.scientific || "";
+      return al.localeCompare(bl, "ko");
+    });
   }, [baseLocated, dict]);
 
   const selectedFamilySet = useMemo(
@@ -399,7 +406,10 @@ export default function LifeListMap({
     const q = familyQuery.trim().toLowerCase();
     if (!q) return familyOptions;
     return familyOptions.filter(
-      f => f.korean.toLowerCase().includes(q) || (f.english && f.english.toLowerCase().includes(q)),
+      f =>
+        (f.korean && f.korean.toLowerCase().includes(q)) ||
+        (f.english && f.english.toLowerCase().includes(q)) ||
+        (f.scientific && f.scientific.toLowerCase().includes(q)),
     );
   }, [familyOptions, familyQuery]);
 
@@ -444,12 +454,16 @@ export default function LifeListMap({
 
   useLayoutEffect(() => {
     if (!host.current) return;
+    const isMac = typeof navigator !== "undefined" && /Mac/i.test(navigator.platform);
     const m = L.map(host.current, {
       attributionControl: true,
       zoomControl: false,
       worldCopyJump: false,
       minZoom: 0.5,
       zoomSnap: 0.25,
+      zoomDelta: 1,
+      wheelPxPerZoomLevel: isMac ? 20 : 32,
+      wheelDebounceTime: 25,
     });
     mapRef.current = m;
     m.attributionControl.setPrefix(false);
@@ -645,40 +659,127 @@ export default function LifeListMap({
       const maxRestR = restVisualBase * 0.92 * restGap;
       const goldenAngle = Math.PI * (3 - Math.sqrt(5));
 
+      const hoverT = Math.max(0, Math.min(1, (hoverGap - 0.5) / 0.25));
+      // Effective per-bird collision radius relative to sticker box size:
+      // even at minimum hoverGap (0.5), birds pack snugly around each other's actual sizes with minimal overlap.
+      const hoverRadiusScale = 0.42 + hoverT * 0.13;
+
       const itemsPos: { sp: SummarySpecies; sizePx: number; rx: number; ry: number; hx: number; hy: number }[] = [];
       if (n === 2) {
         const restOff = restVisualBase * 0.34 * restGap;
-        const hoverOff = avgSizePx * Math.max(0.32, hoverGap * 0.72);
-        itemsPos.push({ ...sized[0], rx: -restOff, ry: 0, hx: -hoverOff, hy: 0 });
-        itemsPos.push({ ...sized[1], rx: restOff, ry: 0, hx: hoverOff, hy: 0 });
-      } else if (n === 3) {
-        const restR = restVisualBase * 0.38 * restGap;
-        const hoverR = avgSizePx * Math.max(0.36, hoverGap * 0.8);
-        sized.forEach((item, i) => {
-          const a = -Math.PI / 2 + (i * Math.PI * 2) / 3;
-          itemsPos.push({
-            ...item,
-            rx: Math.cos(a) * restR,
-            ry: Math.sin(a) * restR,
-            hx: Math.cos(a) * hoverR,
-            hy: Math.sin(a) * hoverR,
-          });
-        });
+        const hoverDist = (sized[0].sizePx + sized[1].sizePx) * hoverRadiusScale;
+        itemsPos.push({ ...sized[0], rx: -restOff, ry: 0, hx: -hoverDist / 2, hy: 0 });
+        itemsPos.push({ ...sized[1], rx: restOff, ry: 0, hx: hoverDist / 2, hy: 0 });
       } else {
-        const denom = Math.sqrt(n - 1);
-        const minRingR = restVisualBase * 0.24 * Math.min(1, restGap);
-        sized.forEach((item, i) => {
-          const a = i * goldenAngle;
-          const rRest = i === 0 ? 0 : Math.max(minRingR, maxRestR * (Math.sqrt(i) / denom));
-          const rHover = i === 0 ? 0 : avgSizePx * hoverGap * Math.sqrt(i);
-          itemsPos.push({
-            ...item,
-            rx: Math.cos(a) * rRest,
-            ry: Math.sin(a) * rRest,
-            hx: Math.cos(a) * rHover,
-            hy: Math.sin(a) * rHover,
+        const radii = sized.map(item => item.sizePx * hoverRadiusScale);
+        const avgR = radii.reduce((acc, r) => acc + r, 0) / n;
+        const hx = new Float64Array(n);
+        const hy = new Float64Array(n);
+
+        if (n === 3) {
+          const restR = restVisualBase * 0.38 * restGap;
+          sized.forEach((item, i) => {
+            const a = -Math.PI / 2 + (i * Math.PI * 2) / 3;
+            const rInit = (radii[i] + avgR) * 0.65;
+            hx[i] = Math.cos(a) * rInit;
+            hy[i] = Math.sin(a) * rInit;
+            itemsPos.push({
+              ...item,
+              rx: Math.cos(a) * restR,
+              ry: Math.sin(a) * restR,
+              hx: hx[i],
+              hy: hy[i],
+            });
           });
-        });
+        } else {
+          const denom = Math.sqrt(n - 1);
+          const minRingR = restVisualBase * 0.24 * Math.min(1, restGap);
+          sized.forEach((item, i) => {
+            const a = i * goldenAngle;
+            const rRest = i === 0 ? 0 : Math.max(minRingR, maxRestR * (Math.sqrt(i) / denom));
+            const rInit = i === 0 ? 0 : radii[0] + radii[i] + Math.sqrt(i - 1) * avgR * 0.72;
+            hx[i] = Math.cos(a) * rInit;
+            hy[i] = Math.sin(a) * rInit;
+            itemsPos.push({
+              ...item,
+              rx: Math.cos(a) * rRest,
+              ry: Math.sin(a) * rRest,
+              hx: hx[i],
+              hy: hy[i],
+            });
+          });
+        }
+
+        // Size-aware circle-packing relaxation:
+        // pulls birds tightly inward while separating every colliding pair according to individual sizes.
+        const anchorCenter = n >= 4;
+        const compactPasses = n > 60 ? 18 : 36;
+        const settlePasses = n > 60 ? 10 : 18;
+        const totalPasses = compactPasses + settlePasses;
+
+        for (let pass = 0; pass < totalPasses; pass++) {
+          if (pass < compactPasses) {
+            const pull = 0.09 * (1 - pass / compactPasses) + 0.015;
+            const startIdx = anchorCenter ? 1 : 0;
+            for (let i = startIdx; i < n; i++) {
+              hx[i] *= 1 - pull;
+              hy[i] *= 1 - pull;
+            }
+          }
+
+          for (let a = 0; a < n; a++) {
+            const ra = radii[a];
+            for (let b = a + 1; b < n; b++) {
+              const rb = radii[b];
+              const minD = ra + rb;
+              let dx = hx[b] - hx[a];
+              let dy = hy[b] - hy[a];
+              let d2 = dx * dx + dy * dy;
+              if (d2 >= minD * minD) continue;
+              let dist = Math.sqrt(d2);
+              if (dist < 1e-4) {
+                const ang = (a + b + 1) * goldenAngle;
+                dx = Math.cos(ang);
+                dy = Math.sin(ang);
+                dist = 1;
+              }
+              const overlap = minD - dist;
+              const nx = dx / dist;
+              const ny = dy / dist;
+              if (anchorCenter && a === 0) {
+                hx[b] += nx * overlap;
+                hy[b] += ny * overlap;
+              } else {
+                const wA = rb / minD;
+                const wB = ra / minD;
+                hx[a] -= nx * overlap * wA;
+                hy[a] -= ny * overlap * wA;
+                hx[b] += nx * overlap * wB;
+                hy[b] += ny * overlap * wB;
+              }
+            }
+          }
+
+          if (!anchorCenter) {
+            let cx = 0;
+            let cy = 0;
+            for (let i = 0; i < n; i++) {
+              cx += hx[i];
+              cy += hy[i];
+            }
+            cx /= n;
+            cy /= n;
+            for (let i = 0; i < n; i++) {
+              hx[i] -= cx;
+              hy[i] -= cy;
+            }
+          }
+        }
+
+        for (let i = 0; i < n; i++) {
+          itemsPos[i].hx = hx[i];
+          itemsPos[i].hy = hy[i];
+        }
       }
 
       const restRadius = itemsPos.reduce((m, p) => Math.max(m, Math.hypot(p.rx, p.ry)), 0);
@@ -1469,12 +1570,19 @@ export default function LifeListMap({
                 ) : (
                   visibleFamilyOptions.map(fam => {
                     const checked = selectedFamilySet === null || selectedFamilySet.has(fam.key);
+                    const primaryLabel = fam.korean || fam.english || fam.scientific || "기타 · 미분류";
+                    const titleParts = [
+                      fam.korean,
+                      fam.english,
+                      fam.scientific ? `(${fam.scientific})` : "",
+                    ].filter(Boolean);
                     return (
                       <button
                         key={fam.key}
                         type="button"
                         role="checkbox"
                         aria-checked={checked}
+                        title={titleParts.join(" · ")}
                         className={checked ? "family-filter-card is-checked" : "family-filter-card"}
                         onClick={() => toggleFamily(fam.key)}
                       >
@@ -1482,9 +1590,16 @@ export default function LifeListMap({
                           {checked && <Check size={11} strokeWidth={3} />}
                         </span>
                         <span className="family-filter-icon">
-                          <FamilyStickerIcon urls={fam.iconUrls} label={fam.korean} />
+                          <FamilyStickerIcon urls={fam.iconUrls} label={primaryLabel} />
                         </span>
-                        <span className="family-filter-name">{fam.korean}</span>
+                        <span className="family-filter-name" lang={fam.korean ? undefined : "en"}>
+                          {primaryLabel}
+                        </span>
+                        {!fam.korean && fam.scientific && fam.english && (
+                          <span className="family-filter-sci" lang="la">
+                            {fam.scientific}
+                          </span>
+                        )}
                         <span className="family-filter-count">{fam.count}종</span>
                       </button>
                     );
