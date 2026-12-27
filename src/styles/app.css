@@ -286,7 +286,19 @@ select::picker-icon {
 .landing-hero {
   display: flex;
   align-items: center;
-  justify-content: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.settings-segmented-group.landing-lang-switch {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  flex: none;
+  min-width: 132px;
+}
+
+.settings-segmented-group.landing-lang-switch button {
+  padding: 0 10px;
 }
 
 .landing-brand {
@@ -777,6 +789,34 @@ select::picker-icon {
 
 .app-settings-head h2 {
   font-size: 1.0625rem;
+}
+
+.app-settings-lang {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 12px;
+  margin-bottom: 12px;
+  border-radius: 10px;
+  background: #f5f9fa;
+  border: 1px solid #dce6eb;
+}
+
+.app-settings-lang > span {
+  font-size: 0.875rem;
+  font-weight: 700;
+  color: #1c3547;
+  white-space: nowrap;
+}
+
+.app-settings-lang .settings-segmented-group {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  min-width: 156px;
+}
+
+.app-settings-lang .settings-segmented-group button {
+  padding: 0 12px;
 }
 
 .app-settings-actions {

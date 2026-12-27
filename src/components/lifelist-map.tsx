@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import L from "leaflet";
+import Leaflet from "leaflet";
 import "leaflet/dist/leaflet.css";
 import {
   Bird,
@@ -43,6 +43,7 @@ import {
   type VideoAbortHandle,
 } from "../lib/video-export";
 import { VideoDurationDialog } from "./video-duration-dialog";
+import { useLang } from "../lib/i18n";
 import type { SummarySpecies } from "./lifelist-summary";
 
 const CANVAS_MODE_THRESHOLD = 150;
@@ -113,8 +114,10 @@ function previewTileUrl(cfg: { url: string; subdomains?: string }) {
 const MAP_STYLES: Record<
   MapStyleId,
   {
-    label: string;
-    desc: string;
+    labelKo: string;
+    labelEn: string;
+    descKo: string;
+    descEn: string;
     url: string;
     attribution: string;
     maxZoom: number;
@@ -123,15 +126,19 @@ const MAP_STYLES: Record<
   }
 > = {
   blank: {
-    label: "미니멀 백지도",
-    desc: "새 스티커가 돋보이는 깔끔한 배경",
+    labelKo: "미니멀 백지도",
+    labelEn: "Minimal Light",
+    descKo: "새 스티커가 돋보이는 깔끔한 배경",
+    descEn: "Clean canvas that highlights bird stickers",
     url: "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}",
     attribution: ESRI_ATTR,
     maxZoom: 16,
   },
   opentopo: {
-    label: "아웃도어 지형도",
-    desc: "등고선과 산악 지형 강조",
+    labelKo: "아웃도어 지형도",
+    labelEn: "Outdoor Topo",
+    descKo: "등고선과 산악 지형 강조",
+    descEn: "Contour lines and mountain topography",
     url: "https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png",
     attribution: OPENTOPO_ATTR,
     maxZoom: 18,
@@ -139,44 +146,56 @@ const MAP_STYLES: Record<
     subdomains: "abc",
   },
   worldTopo: {
-    label: "컬러 지형도",
-    desc: "지형·도로·지명이 균형 잡힌 지도",
+    labelKo: "컬러 지형도",
+    labelEn: "Color Topo",
+    descKo: "지형·도로·지명이 균형 잡힌 지도",
+    descEn: "Balanced terrain, roads, and place names",
     url: "https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}",
     attribution: ESRI_ATTR,
     maxZoom: 18,
   },
   natgeo: {
-    label: "내셔널 지오그래픽",
-    desc: "클래식 세계 지도·해양 색감",
+    labelKo: "내셔널 지오그래픽",
+    labelEn: "National Geographic",
+    descKo: "클래식 세계 지도·해양 색감",
+    descEn: "Classic world atlas & ocean palette",
     url: "https://server.arcgisonline.com/ArcGIS/rest/services/NatGeo_World_Map/MapServer/tile/{z}/{y}/{x}",
     attribution: "Tiles &copy; Esri — National Geographic, Esri, DeLorme, NAVTEQ",
     maxZoom: 16,
     maxNativeZoom: 12,
   },
   terrain: {
-    label: "자연 지형도",
-    desc: "지명 없이 부드러운 음영 지형",
+    labelKo: "자연 지형도",
+    labelEn: "Natural Terrain",
+    descKo: "지명 없이 부드러운 음영 지형",
+    descEn: "Shaded physical terrain without labels",
     url: "https://server.arcgisonline.com/ArcGIS/rest/services/World_Terrain_Base/MapServer/tile/{z}/{y}/{x}",
     attribution: ESRI_ATTR,
     maxZoom: 13,
   },
   satellite: {
-    label: "위성 지도",
-    desc: "실제 위성 항공 사진",
+    labelKo: "위성 지도",
+    labelEn: "Satellite",
+    descKo: "실제 위성 항공 사진",
+    descEn: "High-resolution satellite imagery",
     url: "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
     attribution: "Tiles &copy; Esri — Source: Esri, Maxar, Earthstar Geographics",
     maxZoom: 18,
   },
   soft: {
-    label: "부드러운 지도",
-    desc: "채도를 낮춘 편안한 도로 지도",
+    labelKo: "부드러운 지도",
+    labelEn: "Soft Map",
+    descKo: "채도를 낮춘 편안한 도로 지도",
+    descEn: "Muted road map with gentle contrast",
     url: OSM_URL,
     attribution: OSM_ATTR,
     maxZoom: 19,
   },
   osm: {
-    label: "OpenStreetMap",
-    desc: "표준 도로·지명 상세 지도",
+    labelKo: "OpenStreetMap",
+    labelEn: "OpenStreetMap",
+    descKo: "표준 도로·지명 상세 지도",
+    descEn: "Detailed standard street & place map",
     url: OSM_URL,
     attribution: OSM_ATTR,
     maxZoom: 19,
@@ -282,13 +301,14 @@ export default function LifeListMap({
   fullscreen: boolean;
   onFullscreenChange: (v: boolean) => void;
 }) {
+  const { lang, isKo, L } = useLang();
   const panelRef = useRef<HTMLDivElement>(null);
   const host = useRef<HTMLDivElement>(null);
-  const mapRef = useRef<L.Map | null>(null);
-  const tileRef = useRef<L.TileLayer | null>(null);
-  const layerRef = useRef<L.LayerGroup | null>(null);
+  const mapRef = useRef<Leaflet.Map | null>(null);
+  const tileRef = useRef<Leaflet.TileLayer | null>(null);
+  const layerRef = useRef<Leaflet.LayerGroup | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const canvasOriginRef = useRef<{ latLng: L.LatLng; zoom: number } | null>(null);
+  const canvasOriginRef = useRef<{ latLng: Leaflet.LatLng; zoom: number } | null>(null);
   const canvasModeRef = useRef(false);
   const hitTargetsRef = useRef<{ cluster: Cluster; lat: number; lon: number; hitR: number }[]>([]);
   const spriteCacheRef = useRef<Map<string, HTMLCanvasElement>>(new Map());
@@ -497,7 +517,7 @@ export default function LifeListMap({
     const sorted = [...baseLocated].sort((a, b) => {
       const ao = a.item.taxonOrder ?? Number.POSITIVE_INFINITY;
       const bo = b.item.taxonOrder ?? Number.POSITIVE_INFINITY;
-      return ao !== bo ? ao - bo : a.item.displayName.localeCompare(b.item.displayName, "ko");
+      return ao !== bo ? ao - bo : a.item.displayName.localeCompare(b.item.displayName, lang);
     });
     for (const { item } of sorted) {
       const fam = item.family;
@@ -511,7 +531,7 @@ export default function LifeListMap({
         mapByKey.set(key, {
           key,
           index: fam ? fam.index : Number.POSITIVE_INFINITY,
-          korean: fam ? (fam.korean || undefined) : "기타 · 미분류",
+          korean: fam ? (isKo && fam.korean ? fam.korean : undefined) : L("기타 · 미분류", "Other / Unclassified"),
           english: fam?.english || undefined,
           scientific: fam?.scientific || undefined,
           count: 1,
@@ -523,9 +543,9 @@ export default function LifeListMap({
       if (a.index !== b.index) return a.index - b.index;
       const al = a.korean || a.english || a.scientific || "";
       const bl = b.korean || b.english || b.scientific || "";
-      return al.localeCompare(bl, "ko");
+      return al.localeCompare(bl, lang);
     });
-  }, [baseLocated, dict]);
+  }, [baseLocated, dict, isKo, lang, L]);
 
   const selectedFamilySet = useMemo(
     () => (selectedFamilies === null ? null : new Set(selectedFamilies)),
@@ -596,7 +616,7 @@ export default function LifeListMap({
   useLayoutEffect(() => {
     if (!host.current) return;
     const isMac = typeof navigator !== "undefined" && /Mac/i.test(navigator.platform);
-    const m = L.map(host.current, {
+    const m = Leaflet.map(host.current, {
       attributionControl: true,
       zoomControl: false,
       worldCopyJump: false,
@@ -608,7 +628,7 @@ export default function LifeListMap({
     });
     mapRef.current = m;
     m.attributionControl.setPrefix(false);
-    layerRef.current = L.layerGroup().addTo(m);
+    layerRef.current = Leaflet.layerGroup().addTo(m);
 
     const cv = document.createElement("canvas");
     cv.className = "lifelist-map-sticker-canvas leaflet-zoom-animated";
@@ -616,7 +636,7 @@ export default function LifeListMap({
     m.getPanes().markerPane.appendChild(cv);
     canvasRef.current = cv;
 
-    const findHitCluster = (pt: L.Point): Cluster | null => {
+    const findHitCluster = (pt: Leaflet.Point): Cluster | null => {
       const targets = hitTargetsRef.current;
       for (let i = targets.length - 1; i >= 0; i--) {
         const t = targets[i];
@@ -628,7 +648,7 @@ export default function LifeListMap({
       return null;
     };
 
-    m.on("click", (e: L.LeafletMouseEvent) => {
+    m.on("click", (e: Leaflet.LeafletMouseEvent) => {
       if (canvasModeRef.current) {
         const hit = findHitCluster(e.containerPoint);
         if (hit) {
@@ -640,20 +660,20 @@ export default function LifeListMap({
       setGroupMenuOpen(false);
     });
 
-    m.on("mousemove", (e: L.LeafletMouseEvent) => {
+    m.on("mousemove", (e: Leaflet.LeafletMouseEvent) => {
       if (!canvasModeRef.current) return;
       const hit = findHitCluster(e.containerPoint);
       m.getContainer().style.cursor = hit ? "pointer" : "";
     });
 
-    m.on("zoomanim", (e: L.ZoomAnimEvent) => {
+    m.on("zoomanim", (e: Leaflet.ZoomAnimEvent) => {
       const origin = canvasOriginRef.current;
       if (!canvasModeRef.current || !origin || cv.width === 0) return;
       const scale = m.getZoomScale(e.zoom, origin.zoom);
       const newOrigin = m.project(e.center, e.zoom).subtract(m.getSize().divideBy(2));
       const newContainerPos = m.project(origin.latLng, e.zoom).subtract(newOrigin);
       const offset = newContainerPos.add(m.containerPointToLayerPoint([0, 0]));
-      L.DomUtil.setTransform(cv, offset, scale);
+      Leaflet.DomUtil.setTransform(cv, offset, scale);
     });
 
     const bumpView = () => setMapViewTick(t => t + 1);
@@ -689,7 +709,7 @@ export default function LifeListMap({
     setFailed(false);
     tileRef.current?.remove();
     const cfg = MAP_STYLES[mapStyle];
-    const layer = L.tileLayer(cfg.url, {
+    const layer = Leaflet.tileLayer(cfg.url, {
       maxZoom: cfg.maxZoom,
       ...(cfg.maxNativeZoom ? { maxNativeZoom: cfg.maxNativeZoom } : {}),
       ...(cfg.subdomains ? { subdomains: cfg.subdomains } : {}),
@@ -709,7 +729,7 @@ export default function LifeListMap({
     const pts = located.length ? located : baseLocated;
     if (!m || !pts.length) return;
     const pad = window.innerWidth <= 640 ? 24 : 44;
-    const bounds = L.latLngBounds(pts.map(e => L.latLng(e.point.lat, e.point.lon)));
+    const bounds = Leaflet.latLngBounds(pts.map(e => Leaflet.latLng(e.point.lat, e.point.lon)));
     if (bounds.isValid()) {
       m.fitBounds(bounds, { padding: [pad, pad], maxZoom: country ? 11 : 5, animate: false });
     }
@@ -743,7 +763,7 @@ export default function LifeListMap({
     const result: Cluster[] = [];
     for (const [id, b] of buckets) {
       const sorted = [...b.items].sort(
-        (a, c) => (c.date || "").localeCompare(a.date || "") || a.displayName.localeCompare(c.displayName, "ko"),
+        (a, c) => (c.date || "").localeCompare(a.date || "") || a.displayName.localeCompare(c.displayName, lang),
       );
       const withSticker = dict ? sorted.find(s => Boolean(stickerUrlsForCode(dict, s.code))) : undefined;
       result.push({
@@ -756,7 +776,7 @@ export default function LifeListMap({
       });
     }
     return result;
-  }, [located, dict]);
+  }, [located, dict, lang]);
 
   useEffect(() => {
     const layer = layerRef.current;
@@ -954,7 +974,7 @@ export default function LifeListMap({
       }
 
       const topLeft = map.containerPointToLayerPoint([-pad, -pad]);
-      L.DomUtil.setPosition(cv, topLeft);
+      Leaflet.DomUtil.setPosition(cv, topLeft);
       canvasOriginRef.current = {
         latLng: map.containerPointToLatLng([-pad, -pad]),
         zoom: map.getZoom(),
@@ -1158,7 +1178,9 @@ export default function LifeListMap({
       node.className = total > 1 ? "lifelist-map-pin lifelist-map-ring" : "lifelist-map-pin";
       node.setAttribute(
         "aria-label",
-        total > 1 ? `${cluster.lead.loc || cluster.lead.displayName} · ${total}종` : cluster.lead.displayName,
+        total > 1
+          ? `${cluster.lead.loc || cluster.lead.displayName} · ${isKo ? `${total}종` : `${total} species`}`
+          : cluster.lead.displayName,
       );
 
       let boxSize = stickerSize;
@@ -1230,9 +1252,9 @@ export default function LifeListMap({
         node.addEventListener("pointercancel", () => clearHold());
       }
 
-      const marker = L.marker([cluster.lat, cluster.lon], {
+      const marker = Leaflet.marker([cluster.lat, cluster.lon], {
         zIndexOffset: total > 1 ? Math.min(300, total) : 0,
-        icon: L.divIcon({
+        icon: Leaflet.divIcon({
           className: "lifelist-map-icon",
           html: node,
           iconSize: [boxSize, boxSize],
@@ -1240,7 +1262,7 @@ export default function LifeListMap({
         }),
       });
       marker.on("click", e => {
-        L.DomEvent.stopPropagation(e);
+        Leaflet.DomEvent.stopPropagation(e);
         if (suppressNextClick) {
           suppressNextClick = false;
           return;
@@ -1271,7 +1293,12 @@ export default function LifeListMap({
     const map = mapRef.current;
     const outCanvas = videoCanvasRef.current;
     if (!map || !outCanvas || !canExportVideo(outCanvas)) {
-      alert("현재 브라우저에서는 영상 저장을 지원하지 않습니다. 최신 Chrome 또는 Safari에서 이용해 주세요.");
+      alert(
+        L(
+          "현재 브라우저에서는 영상 저장을 지원하지 않습니다. 최신 Chrome 또는 Safari에서 이용해 주세요.",
+          "Video export is not supported in this browser. Please try the latest Chrome or Safari.",
+        ),
+      );
       return;
     }
     if (!located.length) return;
@@ -1321,7 +1348,12 @@ export default function LifeListMap({
 
     if (!inFrame.length) {
       videoAbortRef.current = null;
-      alert("현재 지도 화면 안에 표시할 관찰 기록이 없습니다. 화면 맞춤 후 다시 시도해 주세요.");
+      alert(
+        L(
+          "현재 지도 화면 안에 표시할 관찰 기록이 없습니다. 화면 맞춤 후 다시 시도해 주세요.",
+          "No observations are currently visible on screen. Try Fit View and export again.",
+        ),
+      );
       return;
     }
 
@@ -1581,9 +1613,9 @@ export default function LifeListMap({
         outCtx.setTransform(sx, 0, 0, sy, 0, 0);
         const padX = 12;
         const padY = 12;
-        const dateText = formatHudDate(latest?.item.date) || (year ? `${year}년` : "LiferAtlas");
-        const countText = `${revealedCount}종`;
-        const subText = latest ? latest.item.displayName : "관찰 기록 타임랩스";
+        const dateText = formatHudDate(latest?.item.date) || (year ? (isKo ? `${year}년` : year) : "LiferAtlas");
+        const countText = isKo ? `${revealedCount}종` : `${revealedCount} sp.`;
+        const subText = latest ? latest.item.displayName : L("관찰 기록 타임랩스", "Life List Time-lapse");
 
         outCtx.save();
         outCtx.font = "800 15px Arial, 'Noto Sans CJK KR', sans-serif";
@@ -1690,9 +1722,9 @@ export default function LifeListMap({
       if (abort.cancelled || !encoded || !encoded.blob.size) return;
 
       const { blob, ext } = encoded;
-      const regionTag = [country || "전세계", year ? `${year}년` : ""].filter(Boolean).join("-");
+      const regionTag = [country || L("전세계", "World"), year ? (isKo ? `${year}년` : year) : ""].filter(Boolean).join("-");
       const safeTag = regionTag.replace(/[\\/:*?"<>|]/g, "-");
-      const filename = `LiferAtlas-지도_${safeTag}.${ext}`;
+      const filename = `LiferAtlas-${isKo ? "지도" : "map"}_${safeTag}.${ext}`;
       const blobUrl = URL.createObjectURL(blob);
 
       if (isTouchMobile) {
@@ -1715,7 +1747,7 @@ export default function LifeListMap({
       }
     } catch {
       if (!abort.cancelled) {
-        alert("지도 영상 저장 중 오류가 발생했습니다.");
+        alert(L("지도 영상 저장 중 오류가 발생했습니다.", "An error occurred while saving the map video."));
       }
     } finally {
       for (const ac of atlases) {
@@ -1741,15 +1773,17 @@ export default function LifeListMap({
     }
   }
 
+  const currentStyleLabel = isKo ? MAP_STYLES[mapStyle].labelKo : MAP_STYLES[mapStyle].labelEn;
+
   const groupControlsContent = (
     <div className="map-group-settings">
       <div className="settings-group-block">
-        <h4>접힌 상태 (마우스 안 올렸을 때)</h4>
+        <h4>{L("접힌 상태 (마우스 안 올렸을 때)", "Collapsed (Default)")}</h4>
         <label className="settings-slider-row settings-slider-compact">
-          <span>크기 ({restScale}%)</span>
+          <span>{isKo ? `크기 (${restScale}%)` : `Size (${restScale}%)`}</span>
           <input
             type="range"
-            aria-label="접힘 크기"
+            aria-label={L("접힘 크기", "Collapsed sticker size")}
             min={30}
             max={120}
             step={5}
@@ -1758,10 +1792,10 @@ export default function LifeListMap({
           />
         </label>
         <label className="settings-slider-row settings-slider-compact">
-          <span>간격</span>
+          <span>{L("간격", "Spacing")}</span>
           <input
             type="range"
-            aria-label="접힘 간격"
+            aria-label={L("접힘 간격", "Collapsed spacing")}
             min={0.55}
             max={1.8}
             step={0.05}
@@ -1772,12 +1806,12 @@ export default function LifeListMap({
       </div>
 
       <div className="settings-group-block">
-        <h4>펼친 상태 (올렸을 때 · 길게 누를 때)</h4>
+        <h4>{L("펼친 상태 (올렸을 때 · 길게 누를 때)", "Expanded (Hover / Long-press)")}</h4>
         <label className="settings-slider-row settings-slider-compact">
-          <span>간격</span>
+          <span>{L("간격", "Spacing")}</span>
           <input
             type="range"
-            aria-label="펼침 간격"
+            aria-label={L("펼침 간격", "Expanded spacing")}
             min={0.5}
             max={0.75}
             step={0.01}
@@ -1789,7 +1823,8 @@ export default function LifeListMap({
 
       <div className="settings-group-foot">
         <button type="button" className="reset-mini-btn" onClick={resetGroupSettings}>
-          <RotateCcw size={13} />기본값
+          <RotateCcw size={13} />
+          {L("기본값", "Reset")}
         </button>
       </div>
     </div>
@@ -1803,7 +1838,7 @@ export default function LifeListMap({
           <button
             type="button"
             className="map-style-btn"
-            aria-label="지도 스타일 선택"
+            aria-label={L("지도 스타일 선택", "Select map style")}
             aria-expanded={styleModalOpen}
             onClick={() => {
               setGroupMenuOpen(false);
@@ -1811,7 +1846,7 @@ export default function LifeListMap({
             }}
           >
             <MapIcon size={14} />
-            <span>{MAP_STYLES[mapStyle].label}</span>
+            <span>{currentStyleLabel}</span>
           </button>
 
           {familyOptions.length > 0 && (
@@ -1827,16 +1862,17 @@ export default function LifeListMap({
             >
               <Filter size={14} />
               <span>
-                과 필터{isFamilyFiltered ? ` (${checkedFamilyCount}/${familyOptions.length})` : ""}
+                {L("과 필터", "Families")}
+                {isFamilyFiltered ? ` (${checkedFamilyCount}/${familyOptions.length})` : ""}
               </span>
             </button>
           )}
 
           <label className="lifelist-size-control">
-            <span>크기</span>
+            <span>{L("크기", "Size")}</span>
             <input
               type="range"
-              aria-label="스티커 크기"
+              aria-label={L("스티커 크기", "Sticker size")}
               min={24}
               max={120}
               step={4}
@@ -1846,10 +1882,10 @@ export default function LifeListMap({
           </label>
 
           <label className="lifelist-size-control">
-            <span>실제 크기</span>
+            <span>{L("실제 크기", "Real Scale")}</span>
             <input
               type="range"
-              aria-label="지도 실제 크기 반영"
+              aria-label={L("지도 실제 크기 반영", "Real-world size ratio")}
               min={0}
               max={100}
               step={5}
@@ -1864,16 +1900,19 @@ export default function LifeListMap({
             aria-pressed={groupMenuOpen}
             onClick={() => setGroupMenuOpen(v => !v)}
           >
-            <Layers size={14} />그룹 설정
+            <Layers size={14} />
+            {L("그룹 설정", "Group")}
           </button>
 
           <button type="button" onClick={fitView} disabled={!located.length || Boolean(videoState)}>
-            <LocateFixed size={14} />화면 맞춤
+            <LocateFixed size={14} />
+            {L("화면 맞춤", "Fit View")}
           </button>
 
           {videoState ? (
             <button type="button" className="danger-ghost" onClick={cancelMapVideo}>
-              <Square size={13} />녹화 취소
+              <Square size={13} />
+              {L("녹화 취소", "Cancel")}
             </button>
           ) : (
             <button
@@ -1885,25 +1924,32 @@ export default function LifeListMap({
                 setVideoModalOpen(true);
               }}
             >
-              <Film size={14} />영상 저장
+              <Film size={14} />
+              {L("영상 저장", "Save Video")}
             </button>
           )}
 
           <button type="button" aria-pressed={fullscreen} disabled={Boolean(videoState)} onClick={() => onFullscreenChange(!fullscreen)}>
             {fullscreen ? (
               <>
-                <Minimize2 size={14} />전체 화면 닫기
+                <Minimize2 size={14} />
+                {L("전체 화면 닫기", "Exit Fullscreen")}
               </>
             ) : (
               <>
-                <Maximize2 size={14} />전체 화면
+                <Maximize2 size={14} />
+                {L("전체 화면", "Fullscreen")}
               </>
             )}
           </button>
         </div>
       )}
 
-      {failed && <p role="status" className="map-notice">지도 타일을 불러오지 못했습니다. 네트워크를 확인하세요.</p>}
+      {failed && (
+        <p role="status" className="map-notice">
+          {L("지도 타일을 불러오지 못했습니다. 네트워크를 확인하세요.", "Failed to load map tiles. Please check your connection.")}
+        </p>
+      )}
 
       <div className="lifelist-map-stage" data-map-style={mapStyle}>
         <div ref={host} className="lifelist-map-canvas" />
@@ -1919,16 +1965,19 @@ export default function LifeListMap({
           <div className="map-rec-overlay" role="status" aria-live="polite">
             <div className="poster-rec-pill map-rec-pill">
               {videoState.phase === "prep" ? (
-                <>준비 중 {videoState.loaded} / {videoState.total}</>
+                <>
+                  {L("준비 중", "Preparing")} {videoState.loaded} / {videoState.total}
+                </>
               ) : (
                 <>
                   <span className="poster-rec-dot" aria-hidden="true" />
-                  녹화 중 {videoState.progress}%
+                  {L("녹화 중", "Recording")} {videoState.progress}%
                 </>
               )}
             </div>
             <button type="button" className="map-rec-cancel-btn" onClick={cancelMapVideo}>
-              <Square size={11} />취소
+              <Square size={11} />
+              {L("취소", "Cancel")}
             </button>
           </div>
         )}
@@ -1939,8 +1988,8 @@ export default function LifeListMap({
             <button
               type="button"
               className="tab-icon-btn"
-              aria-label="지도 설정"
-              title="지도 설정"
+              aria-label={L("지도 설정", "Map settings")}
+              title={L("지도 설정", "Map settings")}
               aria-expanded={settingsOpen}
               aria-pressed={settingsOpen}
               onClick={onToggleSettings}
@@ -1950,8 +1999,8 @@ export default function LifeListMap({
             <button
               type="button"
               className="tab-icon-btn primary"
-              aria-label="전체 화면 닫기"
-              title="전체 화면 닫기"
+              aria-label={L("전체 화면 닫기", "Exit fullscreen")}
+              title={L("전체 화면 닫기", "Exit fullscreen")}
               onClick={() => onFullscreenChange(false)}
             >
               <Minimize2 size={16} />
@@ -1961,10 +2010,10 @@ export default function LifeListMap({
 
         {/* Desktop group settings floating popover */}
         {groupMenuOpen && (
-          <div className="map-settings-popover" role="dialog" aria-label="그룹 설정">
+          <div className="map-settings-popover" role="dialog" aria-label={L("그룹 설정", "Group Settings")}>
             <header>
-              <strong>그룹 설정</strong>
-              <button type="button" className="plain" aria-label="닫기" onClick={() => setGroupMenuOpen(false)}>
+              <strong>{L("그룹 설정", "Group Settings")}</strong>
+              <button type="button" className="plain" aria-label={L("닫기", "Close")} onClick={() => setGroupMenuOpen(false)}>
                 <X size={16} />
               </button>
             </header>
@@ -1973,20 +2022,20 @@ export default function LifeListMap({
         )}
 
         {selectedCluster && (
-          <aside className="lifelist-map-sheet" aria-label="선택 위치 관찰 종">
+          <aside className="lifelist-map-sheet" aria-label={L("선택 위치 관찰 종", "Species at this location")}>
             <header>
               <div className="min-w-0">
-                <strong>{selectedCluster.lead.loc || selectedCluster.lead.countryLabel || "관찰 위치"}</strong>
+                <strong>{selectedCluster.lead.loc || selectedCluster.lead.countryLabel || L("관찰 위치", "Location")}</strong>
                 <small>
-                  {selectedCluster.items.length}종
+                  {isKo ? `${selectedCluster.items.length}종` : `${selectedCluster.items.length} species`}
                   {selectedCluster.lead.countryLabel ? ` · ${selectedCluster.lead.countryLabel}` : ""}
-                  {!selectedCluster.exact ? " · 지역 기준" : ""}
+                  {!selectedCluster.exact ? ` · ${L("지역 기준", "Region centroid")}` : ""}
                 </small>
               </div>
               <button
                 type="button"
                 className="plain"
-                aria-label="닫기"
+                aria-label={L("닫기", "Close")}
                 onClick={() => setSelectedCluster(null)}
               >
                 <X size={16} />
@@ -2014,9 +2063,9 @@ export default function LifeListMap({
                           <span>{sp.displayName}</span>
                         )}
                       </div>
-                      {sp.subEnglish && (
-                        <div className="lifelist-sheet-sub" lang="en">
-                          {sp.subEnglish}
+                      {(sp.subEnglish || sp.scientific) && (
+                        <div className="lifelist-sheet-sub" lang={sp.subEnglish ? "en" : "la"}>
+                          {sp.subEnglish ? sp.subEnglish : <i>{sp.scientific}</i>}
                         </div>
                       )}
                       <div className="lifelist-sheet-meta">
@@ -2027,7 +2076,7 @@ export default function LifeListMap({
                             href={`https://ebird.org/checklist/${sp.subId}`}
                             target="_blank"
                             rel="noopener noreferrer"
-                            aria-label="eBird 체크리스트"
+                            aria-label={L("eBird 체크리스트", "eBird checklist")}
                           >
                             <ExternalLink size={12} />
                           </a>
@@ -2044,32 +2093,32 @@ export default function LifeListMap({
 
       {/* Mobile bottom-half live settings dock (shows map unobstructed in top half!) */}
       {settingsOpen && (
-        <div className="mobile-bottom-sheet" role="region" aria-label="지도 설정">
+        <div className="mobile-bottom-sheet" role="region" aria-label={L("지도 설정", "Map Settings")}>
           <header>
-            <strong>지도 설정</strong>
-            <button type="button" className="plain" aria-label="닫기" onClick={onCloseSettings}>
+            <strong>{L("지도 설정", "Map Settings")}</strong>
+            <button type="button" className="plain" aria-label={L("닫기", "Close")} onClick={onCloseSettings}>
               <X size={16} />
             </button>
           </header>
           <div className="mobile-bottom-sheet-body">
             <div className="settings-select-grid">
               <div className={familyOptions.length > 0 ? "settings-field" : "settings-field settings-field-full"}>
-                <span>지도 스타일</span>
+                <span>{L("지도 스타일", "Map Style")}</span>
                 <button
                   type="button"
                   className="settings-family-trigger"
-                  aria-label="지도 설정 스타일"
+                  aria-label={L("지도 설정 스타일", "Map style")}
                   aria-expanded={styleModalOpen}
                   onClick={() => setStyleModalOpen(true)}
                 >
                   <MapIcon size={13} />
-                  <span>{MAP_STYLES[mapStyle].label}</span>
+                  <span>{currentStyleLabel}</span>
                 </button>
               </div>
 
               {familyOptions.length > 0 && (
                 <div className="settings-field">
-                  <span>과 필터</span>
+                  <span>{L("과 필터", "Families")}</span>
                   <button
                     type="button"
                     className={isFamilyFiltered ? "settings-family-trigger is-filtered" : "settings-family-trigger"}
@@ -2080,8 +2129,12 @@ export default function LifeListMap({
                     <Filter size={13} />
                     <span>
                       {isFamilyFiltered
-                        ? `${checkedFamilyCount}/${familyOptions.length}과`
-                        : `전체 (${familyOptions.length}과)`}
+                        ? isKo
+                          ? `${checkedFamilyCount}/${familyOptions.length}과`
+                          : `${checkedFamilyCount}/${familyOptions.length}`
+                        : isKo
+                          ? `전체 (${familyOptions.length}과)`
+                          : `All (${familyOptions.length})`}
                     </span>
                   </button>
                 </div>
@@ -2089,12 +2142,12 @@ export default function LifeListMap({
             </div>
 
             <div className="settings-group-block">
-              <h4>스티커</h4>
+              <h4>{L("스티커", "Stickers")}</h4>
               <label className="settings-slider-row settings-slider-compact">
-                <span>크기</span>
+                <span>{L("크기", "Size")}</span>
                 <input
                   type="range"
-                  aria-label="지도 설정 스티커 크기"
+                  aria-label={L("지도 설정 스티커 크기", "Map sticker size")}
                   min={24}
                   max={120}
                   step={4}
@@ -2103,10 +2156,10 @@ export default function LifeListMap({
                 />
               </label>
               <label className="settings-slider-row settings-slider-compact">
-                <span>실제 크기</span>
+                <span>{L("실제 크기", "Real Scale")}</span>
                 <input
                   type="range"
-                  aria-label="지도 설정 실제 크기 반영"
+                  aria-label={L("지도 설정 실제 크기 반영", "Map real-world size ratio")}
                   min={0}
                   max={100}
                   step={5}
@@ -2125,7 +2178,8 @@ export default function LifeListMap({
                 disabled={!located.length || Boolean(videoState)}
                 onClick={fitView}
               >
-                <LocateFixed size={15} />화면 맞춤
+                <LocateFixed size={15} />
+                {L("화면 맞춤", "Fit View")}
               </button>
               <button
                 type="button"
@@ -2133,7 +2187,8 @@ export default function LifeListMap({
                 disabled={!located.length || Boolean(videoState)}
                 onClick={() => setVideoModalOpen(true)}
               >
-                <Film size={15} />영상 저장
+                <Film size={15} />
+                {L("영상 저장", "Save Video")}
               </button>
             </div>
           </div>
@@ -2143,7 +2198,7 @@ export default function LifeListMap({
       {/* Map Video Duration Picker Modal */}
       <VideoDurationDialog
         open={videoModalOpen}
-        title="지도 영상 저장"
+        title={L("지도 영상 저장", "Save Map Video")}
         speciesCount={located.length}
         durationSec={videoDurationSec}
         onDurationChange={setVideoDurationSec}
@@ -2157,7 +2212,7 @@ export default function LifeListMap({
       <dialog
         ref={videoSaveDialogRef}
         className="poster-save-dialog"
-        aria-label="지도 영상 저장"
+        aria-label={L("지도 영상 저장", "Save Map Video")}
         onClose={closeVideoSaveDialog}
         onClick={e => {
           if (e.target === e.currentTarget) closeVideoSaveDialog();
@@ -2166,8 +2221,8 @@ export default function LifeListMap({
         {savedVideo && (
           <>
             <header className="row poster-save-head">
-              <h2>지도 영상 저장</h2>
-              <button type="button" className="plain" aria-label="닫기" onClick={closeVideoSaveDialog}>
+              <h2>{L("지도 영상 저장", "Save Map Video")}</h2>
+              <button type="button" className="plain" aria-label={L("닫기", "Close")} onClick={closeVideoSaveDialog}>
                 <X size={18} />
               </button>
             </header>
@@ -2175,7 +2230,15 @@ export default function LifeListMap({
               <video src={savedVideo.url} controls autoPlay loop muted playsInline />
             </div>
             <p className="poster-save-tip">
-              아래 <b>공유 / 사진에 저장</b> 또는 <b>파일 다운로드</b>로 영상을 저장할 수 있습니다.
+              {isKo ? (
+                <>
+                  아래 <b>공유 / 사진에 저장</b> 또는 <b>파일 다운로드</b>로 영상을 저장할 수 있습니다.
+                </>
+              ) : (
+                <>
+                  Tap <b>Share / Save</b> or <b>Download File</b> below to save your video.
+                </>
+              )}
             </p>
             <div className="poster-save-actions">
               {typeof navigator !== "undefined" && typeof navigator.share === "function" && (
@@ -2187,11 +2250,13 @@ export default function LifeListMap({
                     if (ok) closeVideoSaveDialog();
                   }}
                 >
-                  <Share2 size={15} />공유 / 사진에 저장
+                  <Share2 size={15} />
+                  {L("공유 / 사진에 저장", "Share / Save")}
                 </button>
               )}
               <a className="poster-save-download-btn" href={savedVideo.url} download={savedVideo.filename}>
-                <Download size={15} />파일 다운로드
+                <Download size={15} />
+                {L("파일 다운로드", "Download File")}
               </a>
             </div>
           </>
@@ -2202,7 +2267,7 @@ export default function LifeListMap({
       <dialog
         ref={styleDialogRef}
         className="map-style-dialog"
-        aria-label="지도 스타일"
+        aria-label={L("지도 스타일", "Map Style")}
         onClose={() => setStyleModalOpen(false)}
         onClick={e => {
           if (e.target === e.currentTarget) setStyleModalOpen(false);
@@ -2212,13 +2277,13 @@ export default function LifeListMap({
           <>
             <header className="map-family-dialog-head">
               <div className="min-w-0">
-                <h2>지도 스타일</h2>
-                <small>현재: {MAP_STYLES[mapStyle].label}</small>
+                <h2>{L("지도 스타일", "Map Style")}</h2>
+                <small>{isKo ? `현재: ${currentStyleLabel}` : `Current: ${currentStyleLabel}`}</small>
               </div>
               <button
                 type="button"
                 className="plain"
-                aria-label="닫기"
+                aria-label={L("닫기", "Close")}
                 onClick={() => setStyleModalOpen(false)}
               >
                 <X size={18} />
@@ -2226,7 +2291,7 @@ export default function LifeListMap({
             </header>
 
             <div className="map-style-scroll">
-              <div className="map-style-grid" role="radiogroup" aria-label="지도 스타일 목록">
+              <div className="map-style-grid" role="radiogroup" aria-label={L("지도 스타일 목록", "Map styles")}>
                 {(Object.entries(MAP_STYLES) as [MapStyleId, (typeof MAP_STYLES)[MapStyleId]][]).map(
                   ([id, cfg]) => {
                     const selected = mapStyle === id;
@@ -2254,8 +2319,8 @@ export default function LifeListMap({
                           </span>
                         </span>
                         <span className="map-style-meta">
-                          <strong>{cfg.label}</strong>
-                          <small>{cfg.desc}</small>
+                          <strong>{isKo ? cfg.labelKo : cfg.labelEn}</strong>
+                          <small>{isKo ? cfg.descKo : cfg.descEn}</small>
                         </span>
                       </button>
                     );
@@ -2271,7 +2336,7 @@ export default function LifeListMap({
       <dialog
         ref={familyDialogRef}
         className="map-family-dialog"
-        aria-label="과 필터"
+        aria-label={L("과 필터", "Filter Families")}
         onClose={() => {
           setFamilyModalOpen(false);
           setFamilyQuery("");
@@ -2284,15 +2349,17 @@ export default function LifeListMap({
           <>
             <header className="map-family-dialog-head">
               <div className="min-w-0">
-                <h2>과 필터</h2>
+                <h2>{L("과 필터", "Filter Families")}</h2>
                 <small>
-                  {checkedFamilyCount}/{familyOptions.length}과 선택 · {located.length}종 표시
+                  {isKo
+                    ? `${checkedFamilyCount}/${familyOptions.length}과 선택 · ${located.length}종 표시`
+                    : `${checkedFamilyCount}/${familyOptions.length} families · ${located.length} species`}
                 </small>
               </div>
               <button
                 type="button"
                 className="plain"
-                aria-label="닫기"
+                aria-label={L("닫기", "Close")}
                 onClick={() => setFamilyModalOpen(false)}
               >
                 <X size={18} />
@@ -2302,8 +2369,8 @@ export default function LifeListMap({
             <div className="map-family-dialog-tools">
               <input
                 type="search"
-                aria-label="과 이름 검색"
-                placeholder="과 이름 검색"
+                aria-label={L("과 이름 검색", "Search families")}
+                placeholder={L("과 이름 검색", "Search families")}
                 value={familyQuery}
                 onChange={e => setFamilyQuery(e.target.value)}
               />
@@ -2313,26 +2380,26 @@ export default function LifeListMap({
                   disabled={checkedFamilyCount === familyOptions.length}
                   onClick={selectAllFamilies}
                 >
-                  전체 선택
+                  {L("전체 선택", "Select All")}
                 </button>
                 <button
                   type="button"
                   disabled={checkedFamilyCount === 0}
                   onClick={clearAllFamilies}
                 >
-                  전체 해제
+                  {L("전체 해제", "Clear All")}
                 </button>
               </div>
             </div>
 
             <div className="map-family-scroll">
-              <div className="map-family-grid" role="group" aria-label="과 목록">
+              <div className="map-family-grid" role="group" aria-label={L("과 목록", "Families")}>
                 {visibleFamilyOptions.length === 0 ? (
-                  <p className="map-family-empty">일치하는 과가 없습니다.</p>
+                  <p className="map-family-empty">{L("일치하는 과가 없습니다.", "No matching families.")}</p>
                 ) : (
                   visibleFamilyOptions.map(fam => {
                     const checked = selectedFamilySet === null || selectedFamilySet.has(fam.key);
-                    const primaryLabel = fam.korean || fam.english || fam.scientific || "기타 · 미분류";
+                    const primaryLabel = fam.korean || fam.english || fam.scientific || L("기타 · 미분류", "Other / Unclassified");
                     const titleParts = [
                       fam.korean,
                       fam.english,
@@ -2354,7 +2421,7 @@ export default function LifeListMap({
                         <span className="family-filter-icon">
                           <FamilyStickerIcon urls={fam.iconUrls} label={primaryLabel} />
                         </span>
-                        <span className="family-filter-name" lang={fam.korean ? undefined : "en"}>
+                        <span className="family-filter-name" lang={fam.korean && isKo ? undefined : "en"}>
                           {primaryLabel}
                         </span>
                         {fam.scientific && primaryLabel !== fam.scientific && (
@@ -2362,7 +2429,7 @@ export default function LifeListMap({
                             {fam.scientific}
                           </span>
                         )}
-                        <span className="family-filter-count">{fam.count}종</span>
+                        <span className="family-filter-count">{isKo ? `${fam.count}종` : fam.count}</span>
                       </button>
                     );
                   })
@@ -2376,7 +2443,7 @@ export default function LifeListMap({
                 className="primary"
                 onClick={() => setFamilyModalOpen(false)}
               >
-                확인 ({located.length}종)
+                {isKo ? `확인 (${located.length}종)` : `Apply (${located.length})`}
               </button>
             </footer>
           </>

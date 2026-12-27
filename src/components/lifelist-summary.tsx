@@ -30,6 +30,7 @@ import {
 } from "../lib/prefs";
 import { countryCodeOfSp, countryName } from "../lib/region-coords";
 import type { FamilyInfo } from "../lib/species-lookup";
+import { useLang } from "../lib/i18n";
 
 const LifeListMap = lazy(() => import("./lifelist-map"));
 
@@ -66,10 +67,11 @@ function countryFlag(code: string): string {
 }
 
 function SpeciesMedia({ name, children }: { name: string; children: [React.ReactNode, React.ReactNode] }) {
+  const { isKo } = useLang();
   const [photo, setPhoto] = useState(false);
   const start = useRef<{ x: number; y: number; id: number } | null>(null);
   const suppress = useRef(false);
-  const label = name + (photo ? " 스티커 보기" : " 사진 보기");
+  const label = name + (photo ? (isKo ? " 스티커 보기" : " sticker") : isKo ? " 사진 보기" : " photo");
   return (
     <div
       className="species-images"
@@ -133,6 +135,7 @@ export function LifeListSummary({
   onUploadFile: (file: File) => void;
   onClear: () => void;
 }) {
+  const { lang, isKo, setLang, L } = useLang();
   const [initialNav] = useState<NavState>(() => loadInitialNavState());
   const [tab, setTab] = useState<NavTab>(initialNav.tab);
   const [tabSettingsOpen, setTabSettingsOpen] = useState(false);
@@ -200,18 +203,22 @@ export function LifeListSummary({
       const code = info?.code;
       const key = code ? `code:${code}` : `raw:${speciesKey(entry.sci || entry.name)}`;
       const cc = countryCodeOfSp(entry.sp);
-      const cLabel = cc ? countryName(cc) : undefined;
+      const cLabel = cc ? countryName(cc, lang) : undefined;
       const preferredInput = entry.name || entry.sci;
-      const displayName = hasHangul(preferredInput)
-        ? preferredInput
-        : (info?.korean ?? info?.english ?? preferredInput);
       const scientific = entry.sci || info?.scientific;
-      const subEnglish = hasHangul(displayName)
-        ? (info?.english ??
-          (!hasHangul(preferredInput) && speciesKey(preferredInput) !== speciesKey(scientific ?? "")
+      const displayName =
+        lang === "en"
+          ? (info?.english ?? (!hasHangul(preferredInput) ? preferredInput : undefined) ?? scientific ?? preferredInput)
+          : hasHangul(preferredInput)
             ? preferredInput
-            : undefined))
-        : undefined;
+            : (info?.korean ?? info?.english ?? preferredInput);
+      const subEnglish =
+        lang === "ko" && hasHangul(displayName)
+          ? (info?.english ??
+            (!hasHangul(preferredInput) && speciesKey(preferredInput) !== speciesKey(scientific ?? "")
+              ? preferredInput
+              : undefined))
+          : undefined;
       const url =
         code && /^[a-z0-9]+$/.test(code)
           ? (mobileApp ? "https://merlinbirds.org/species/" : "https://ebird.org/species/") + code
@@ -240,7 +247,7 @@ export function LifeListSummary({
         order: entry.order ?? idx + 1,
       };
     };
-  }, [dictionary, mobileApp]);
+  }, [dictionary, mobileApp, lang]);
 
   const { worldSpecies, countrySpeciesMap } = useMemo(() => {
     const rawEntries: LifeListEntry[] = lifeList.entries.length
@@ -286,10 +293,10 @@ export function LifeListSummary({
   const countryOptions = useMemo(() => {
     const list: { code: string; label: string; count: number }[] = [];
     for (const [code, arr] of countrySpeciesMap) {
-      list.push({ code, label: arr[0]?.countryLabel || countryName(code), count: arr.length });
+      list.push({ code, label: arr[0]?.countryLabel || countryName(code, lang), count: arr.length });
     }
-    return list.sort((a, b) => b.count - a.count || a.label.localeCompare(b.label, "ko"));
-  }, [countrySpeciesMap]);
+    return list.sort((a, b) => b.count - a.count || a.label.localeCompare(b.label, lang));
+  }, [countrySpeciesMap, lang]);
 
   const effectiveCountry = country && countrySpeciesMap.has(country) ? country : "";
 
@@ -484,7 +491,7 @@ export function LifeListSummary({
       else {
         groups.push({
           key,
-          korean: fam ? (fam.korean || undefined) : "기타 · 미분류",
+          korean: fam ? (isKo && fam.korean ? fam.korean : undefined) : L("기타 · 미분류", "Other / Unclassified"),
           english: fam?.english || undefined,
           scientific: fam?.scientific || undefined,
           rows: [row],
@@ -492,7 +499,7 @@ export function LifeListSummary({
       }
     }
     return groups;
-  }, [visibleListRows]);
+  }, [visibleListRows, isKo, L]);
 
   const stickerItems = useMemo<StickerSpecies[]>(() => {
     return taxonomicYearResults.map(row => ({
@@ -510,12 +517,14 @@ export function LifeListSummary({
     yearOptions.length > 1
       ? `${yearOptions.at(-1)![0]} – ${yearOptions[0][0]}`
       : yearOptions.length === 1
-        ? `${yearOptions[0][0]}년`
-        : new Date(lifeList.updatedAt).toLocaleDateString("ko-KR");
+        ? isKo
+          ? `${yearOptions[0][0]}년`
+          : yearOptions[0][0]
+        : new Date(lifeList.updatedAt).toLocaleDateString(isKo ? "ko-KR" : "en-US");
 
   const activeCountryLabel = effectiveCountry
-    ? (countryOptions.find(c => c.code === effectiveCountry)?.label ?? countryName(effectiveCountry))
-    : "전세계";
+    ? (countryOptions.find(c => c.code === effectiveCountry)?.label ?? countryName(effectiveCountry, lang))
+    : L("전세계", "World");
 
   const visibleCountryOptions = useMemo(() => {
     const q = regionQuery.trim().toLowerCase();
@@ -525,7 +534,9 @@ export function LifeListSummary({
     );
   }, [countryOptions, regionQuery]);
 
-  const filterLabel = [activeCountryLabel, effectiveYear ? `${effectiveYear}년` : ""].filter(Boolean).join(" · ");
+  const filterLabel = [activeCountryLabel, effectiveYear ? (isKo ? `${effectiveYear}년` : effectiveYear) : ""]
+    .filter(Boolean)
+    .join(" · ");
 
   return (
     <>
@@ -553,22 +564,30 @@ export function LifeListSummary({
       {!lifeList.isFullExport && (
         <div className="summary-tip-bar" role="note">
           <span>
-            <strong>MyEBirdData.csv</strong>를 올리면 정확한 GPS 좌표와 국가별 최초 관찰 기준이 모두 활성화됩니다.
+            {isKo ? (
+              <>
+                <strong>MyEBirdData.csv</strong>를 올리면 정확한 GPS 좌표와 국가별 최초 관찰 기준이 모두 활성화됩니다.
+              </>
+            ) : (
+              <>
+                Upload <strong>MyEBirdData.csv</strong> to enable exact GPS coordinates and per-country first-seen dates.
+              </>
+            )}
           </span>
         </div>
       )}
 
       <section className="lifelist-summary-section">
         <div className="toolbar">
-          <div className="toolbar-global-filters" role="region" aria-label="지역 및 연도 필터">
+          <div className="toolbar-global-filters" role="region" aria-label={L("지역 및 연도 필터", "Region and year filters")}>
             {countryOptions.length > 0 && (
               <button
                 type="button"
                 className="toolbar-filter-btn toolbar-filter-country"
-                aria-label="지역 선택"
+                aria-label={L("지역 선택", "Select region")}
                 aria-expanded={regionModalOpen}
                 data-filtered={effectiveCountry ? "true" : undefined}
-                title={`지역: ${activeCountryLabel}`}
+                title={`${L("지역", "Region")}: ${activeCountryLabel}`}
                 onClick={() => setRegionModalOpen(true)}
               >
                 <span>{activeCountryLabel}</span>
@@ -578,37 +597,40 @@ export function LifeListSummary({
               <button
                 type="button"
                 className="toolbar-filter-btn toolbar-filter-year"
-                aria-label="연도 선택"
+                aria-label={L("연도 선택", "Select year")}
                 aria-expanded={yearModalOpen}
                 data-filtered={effectiveYear ? "true" : undefined}
-                title={`연도: ${effectiveYear ? `${effectiveYear}년` : "모든 연도"}`}
+                title={`${L("연도", "Year")}: ${effectiveYear ? (isKo ? `${effectiveYear}년` : effectiveYear) : L("모든 연도", "All Years")}`}
                 onClick={() => setYearModalOpen(true)}
               >
-                <span className="year-label-full">{effectiveYear ? `${effectiveYear}년` : "모든 연도"}</span>
-                <span className="year-label-short">{effectiveYear || "전체"}</span>
+                <span className="year-label-full">
+                  {effectiveYear ? (isKo ? `${effectiveYear}년` : effectiveYear) : L("모든 연도", "All Years")}
+                </span>
+                <span className="year-label-short">{effectiveYear || L("전체", "All")}</span>
               </button>
             )}
             <span className="toolbar-species-count" aria-live="polite">
-              <strong>{yearFilteredSpecies.length}</strong>종
+              <strong>{yearFilteredSpecies.length}</strong>
+              {isKo ? "종" : ""}
             </span>
           </div>
 
-          <div className="zoom summary-tabs" role="tablist" aria-label="보기 방식">
+          <div className="zoom summary-tabs" role="tablist" aria-label={L("보기 방식", "View mode")}>
             <button type="button" role="tab" aria-selected={tab === "list"} aria-pressed={tab === "list"} onClick={() => handleTabChange("list")}>
               <List size={15} />
-              <span>목록</span>
+              <span>{L("목록", "List")}</span>
             </button>
             <button type="button" role="tab" aria-selected={tab === "stickers"} aria-pressed={tab === "stickers"} onClick={() => handleTabChange("stickers")}>
               <FileImage size={15} />
-              <span>포스터</span>
+              <span>{L("포스터", "Poster")}</span>
             </button>
             <button type="button" role="tab" aria-selected={tab === "map"} aria-pressed={tab === "map"} onClick={() => handleTabChange("map")}>
               <MapIcon size={15} />
-              <span>지도</span>
+              <span>{L("지도", "Map")}</span>
             </button>
             <button type="button" role="tab" aria-selected={tab === "timeline"} aria-pressed={tab === "timeline"} onClick={() => handleTabChange("timeline")}>
               <CalendarDays size={15} />
-              <span>타임라인</span>
+              <span>{L("타임라인", "Timeline")}</span>
             </button>
           </div>
 
@@ -617,14 +639,14 @@ export function LifeListSummary({
             <button
               type="button"
               className="tab-settings-btn"
-              aria-label="탭 설정"
-              title="탭 설정"
+              aria-label={L("탭 설정", "View settings")}
+              title={L("탭 설정", "View settings")}
               aria-expanded={tabSettingsOpen}
               aria-pressed={tabSettingsOpen}
               onClick={() => setTabSettingsOpen(v => !v)}
             >
               <SlidersHorizontal size={15} />
-              <span>설정</span>
+              <span>{L("설정", "Options")}</span>
             </button>
 
             {/* Mobile map fullscreen icon (only on map tab) */}
@@ -632,8 +654,8 @@ export function LifeListSummary({
               <button
                 type="button"
                 className="tab-icon-btn mobile-only-btn"
-                aria-label={mapFullscreen ? "전체 화면 닫기" : "전체 화면"}
-                title={mapFullscreen ? "전체 화면 닫기" : "전체 화면"}
+                aria-label={mapFullscreen ? L("전체 화면 닫기", "Exit fullscreen") : L("전체 화면", "Fullscreen")}
+                title={mapFullscreen ? L("전체 화면 닫기", "Exit fullscreen") : L("전체 화면", "Fullscreen")}
                 aria-pressed={mapFullscreen}
                 onClick={() => setMapFullscreen(v => !v)}
               >
@@ -641,12 +663,12 @@ export function LifeListSummary({
               </button>
             )}
 
-            {/* Global app settings (gear icon: upload file, clear data, credits) */}
+            {/* Global app settings (gear icon: language, upload file, clear data, credits) */}
             <button
               type="button"
               className="tab-icon-btn app-settings-btn"
-              aria-label="전역 설정"
-              title="전역 설정"
+              aria-label={L("전역 설정", "Settings")}
+              title={L("전역 설정", "Settings")}
               aria-expanded={appSettingsOpen}
               onClick={() => setAppSettingsOpen(true)}
             >
@@ -656,7 +678,7 @@ export function LifeListSummary({
         </div>
 
         {tab === "map" ? (
-          <Suspense fallback={<p className="sticker-loading">지도 준비 중…</p>}>
+          <Suspense fallback={<p className="sticker-loading">{L("지도 준비 중…", "Loading map…")}</p>}>
             <LifeListMap
               items={activeSpecies}
               country={effectiveCountry}
@@ -682,7 +704,7 @@ export function LifeListSummary({
           <div className="bird-panel">
             {!yearFilteredSpecies.length ? (
               <div className="bird-list">
-                <p>조건에 맞는 관찰 종이 없습니다.</p>
+                <p>{L("조건에 맞는 관찰 종이 없습니다.", "No matching species found.")}</p>
               </div>
             ) : (
               <BirdStickerPoster
@@ -703,28 +725,32 @@ export function LifeListSummary({
               <div className="bird-tools bird-tools-desktop">
                 <input
                   className="bird-tools-search"
-                  aria-label="종 검색"
+                  aria-label={L("종 검색", "Search species")}
                   type="search"
-                  placeholder="종명, 과명, 국가, 장소 검색"
+                  placeholder={L("종명, 과명, 국가, 장소 검색", "Search species, family, country, location")}
                   value={query}
                   onChange={e => setQuery(e.target.value)}
                 />
                 {term && (
-                  <span className="bird-tools-search-count">검색 결과 {taxonomicResults.length}종</span>
+                  <span className="bird-tools-search-count">
+                    {isKo ? `검색 결과 ${taxonomicResults.length}종` : `${taxonomicResults.length} results`}
+                  </span>
                 )}
               </div>
             )}
 
             <div className="bird-list">
               {!filtered.length ? (
-                <p>조건에 맞는 관찰 종이 없습니다.</p>
+                <p>{L("조건에 맞는 관찰 종이 없습니다.", "No matching species found.")}</p>
               ) : (
                 familyGroups.map(group => (
                   <div className="family-group" key={group.key}>
                     {dictionary && (
                       <div className="family-header">
                         <span className="family-title">
-                          <strong>{group.korean || group.english || group.scientific || "기타 · 미분류"}</strong>
+                          <strong>
+                            {group.korean || group.english || group.scientific || L("기타 · 미분류", "Other / Unclassified")}
+                          </strong>
                           {group.korean ? (
                             group.english && (
                               <span className="family-sub">
@@ -740,7 +766,9 @@ export function LifeListSummary({
                             )
                           )}
                         </span>
-                        <span className="family-count">{group.rows.length}종</span>
+                        <span className="family-count">
+                          {isKo ? `${group.rows.length}종` : `${group.rows.length}`}
+                        </span>
                       </div>
                     )}
                     {group.rows.map(row => (
@@ -767,7 +795,12 @@ export function LifeListSummary({
                                     href={row.url}
                                     target={mobileApp ? undefined : "_blank"}
                                     rel="noopener noreferrer"
-                                    title={row.displayName + (mobileApp ? " · Merlin 앱에서 열기" : " · eBird 새 창에서 열기")}
+                                    title={
+                                      row.displayName +
+                                      (mobileApp
+                                        ? L(" · Merlin 앱에서 열기", " · Open in Merlin")
+                                        : L(" · eBird 새 창에서 열기", " · Open on eBird"))
+                                    }
                                   >
                                     {row.displayName}
                                   </a>
@@ -796,8 +829,8 @@ export function LifeListSummary({
                                       href={`https://ebird.org/checklist/${row.subId}`}
                                       target="_blank"
                                       rel="noopener noreferrer"
-                                      aria-label={`${row.displayName} eBird 체크리스트`}
-                                      title="eBird 체크리스트 열기"
+                                      aria-label={`${row.displayName} ${L("eBird 체크리스트", "eBird checklist")}`}
+                                      title={L("eBird 체크리스트 열기", "Open eBird checklist")}
                                     >
                                       <ExternalLink size={12} />
                                     </a>
@@ -819,26 +852,28 @@ export function LifeListSummary({
 
             {/* Mobile bottom-half live settings dock for List tab */}
             {tabSettingsOpen && (
-              <div className="mobile-bottom-sheet" role="region" aria-label="목록 설정">
+              <div className="mobile-bottom-sheet" role="region" aria-label={L("목록 설정", "List options")}>
                 <header>
-                  <strong>목록 설정</strong>
-                  <button type="button" className="plain" aria-label="닫기" onClick={() => setTabSettingsOpen(false)}>
+                  <strong>{L("목록 설정", "List Options")}</strong>
+                  <button type="button" className="plain" aria-label={L("닫기", "Close")} onClick={() => setTabSettingsOpen(false)}>
                     <X size={16} />
                   </button>
                 </header>
                 <div className="mobile-bottom-sheet-body">
                   <label className="settings-field">
-                    <span>종 검색</span>
+                    <span>{L("종 검색", "Search")}</span>
                     <input
-                      aria-label="목록 설정 종 검색"
+                      aria-label={L("목록 설정 종 검색", "Search species")}
                       type="search"
-                      placeholder="종명, 과명, 국가, 장소 검색"
+                      placeholder={L("종명, 과명, 국가, 장소 검색", "Search species, family, country, location")}
                       value={query}
                       onChange={e => setQuery(e.target.value)}
                     />
                   </label>
                   {term && (
-                    <small className="bird-tools-search-count">검색 결과 {taxonomicResults.length}종</small>
+                    <small className="bird-tools-search-count">
+                      {isKo ? `검색 결과 ${taxonomicResults.length}종` : `${taxonomicResults.length} results`}
+                    </small>
                   )}
                 </div>
               </div>
@@ -851,7 +886,7 @@ export function LifeListSummary({
       <dialog
         ref={regionDialogRef}
         className="filter-picker-dialog"
-        aria-label="지역 선택"
+        aria-label={L("지역 선택", "Select Region")}
         onClose={() => {
           setRegionModalOpen(false);
           setRegionQuery("");
@@ -864,15 +899,17 @@ export function LifeListSummary({
           <>
             <header className="map-family-dialog-head">
               <div className="min-w-0">
-                <h2>지역 선택</h2>
+                <h2>{L("지역 선택", "Select Region")}</h2>
                 <small>
-                  현재: {activeCountryLabel} · {activeSpecies.length}종
+                  {isKo
+                    ? `현재: ${activeCountryLabel} · ${activeSpecies.length}종`
+                    : `Current: ${activeCountryLabel} · ${activeSpecies.length} species`}
                 </small>
               </div>
               <button
                 type="button"
                 className="plain"
-                aria-label="닫기"
+                aria-label={L("닫기", "Close")}
                 onClick={() => setRegionModalOpen(false)}
               >
                 <X size={18} />
@@ -883,8 +920,8 @@ export function LifeListSummary({
               <div className="filter-picker-search">
                 <input
                   type="search"
-                  aria-label="지역 검색"
-                  placeholder="국가 이름 또는 코드 검색"
+                  aria-label={L("지역 검색", "Search region")}
+                  placeholder={L("국가 이름 또는 코드 검색", "Search country name or code")}
                   value={regionQuery}
                   onChange={e => setRegionQuery(e.target.value)}
                 />
@@ -892,8 +929,10 @@ export function LifeListSummary({
             )}
 
             <div className="filter-picker-scroll">
-              <div className="filter-picker-grid" role="radiogroup" aria-label="지역 목록">
-                {(!regionQuery.trim() || "전세계".includes(regionQuery.trim())) && (
+              <div className="filter-picker-grid" role="radiogroup" aria-label={L("지역 목록", "Region list")}>
+                {(!regionQuery.trim() ||
+                  "전세계".includes(regionQuery.trim()) ||
+                  "world".includes(regionQuery.trim().toLowerCase())) && (
                   <button
                     type="button"
                     role="radio"
@@ -910,9 +949,11 @@ export function LifeListSummary({
                     <span className="filter-picker-badge" aria-hidden="true">
                       <Globe size={18} />
                     </span>
-                    <strong className="filter-picker-label">전세계</strong>
+                    <strong className="filter-picker-label">{L("전세계", "World")}</strong>
                     <small className="filter-picker-count">
-                      {worldSpecies.length}종 · {countryOptions.length}개국
+                      {isKo
+                        ? `${worldSpecies.length}종 · ${countryOptions.length}개국`
+                        : `${worldSpecies.length} sp. · ${countryOptions.length} countries`}
                     </small>
                   </button>
                 )}
@@ -939,14 +980,19 @@ export function LifeListSummary({
                         {flag || opt.code}
                       </span>
                       <strong className="filter-picker-label">{opt.label}</strong>
-                      <small className="filter-picker-count">{opt.count}종</small>
+                      <small className="filter-picker-count">
+                        {isKo ? `${opt.count}종` : `${opt.count} sp.`}
+                      </small>
                     </button>
                   );
                 })}
 
-                {regionQuery.trim() && visibleCountryOptions.length === 0 && !"전세계".includes(regionQuery.trim()) && (
-                  <p className="map-family-empty">일치하는 지역이 없습니다.</p>
-                )}
+                {regionQuery.trim() &&
+                  visibleCountryOptions.length === 0 &&
+                  !"전세계".includes(regionQuery.trim()) &&
+                  !"world".includes(regionQuery.trim().toLowerCase()) && (
+                    <p className="map-family-empty">{L("일치하는 지역이 없습니다.", "No matching regions.")}</p>
+                  )}
               </div>
             </div>
           </>
@@ -957,7 +1003,7 @@ export function LifeListSummary({
       <dialog
         ref={yearDialogRef}
         className="filter-picker-dialog filter-picker-dialog-year"
-        aria-label="연도 선택"
+        aria-label={L("연도 선택", "Select Year")}
         onClose={() => setYearModalOpen(false)}
         onClick={e => {
           if (e.target === e.currentTarget) setYearModalOpen(false);
@@ -967,15 +1013,17 @@ export function LifeListSummary({
           <>
             <header className="map-family-dialog-head">
               <div className="min-w-0">
-                <h2>연도 선택</h2>
+                <h2>{L("연도 선택", "Select Year")}</h2>
                 <small>
-                  현재: {effectiveYear ? `${effectiveYear}년` : "모든 연도"} · {yearFilteredSpecies.length}종
+                  {isKo
+                    ? `현재: ${effectiveYear ? `${effectiveYear}년` : "모든 연도"} · ${yearFilteredSpecies.length}종`
+                    : `Current: ${effectiveYear || "All Years"} · ${yearFilteredSpecies.length} species`}
                 </small>
               </div>
               <button
                 type="button"
                 className="plain"
-                aria-label="닫기"
+                aria-label={L("닫기", "Close")}
                 onClick={() => setYearModalOpen(false)}
               >
                 <X size={18} />
@@ -983,7 +1031,7 @@ export function LifeListSummary({
             </header>
 
             <div className="filter-picker-scroll">
-              <div className="filter-picker-grid filter-picker-grid-year" role="radiogroup" aria-label="연도 목록">
+              <div className="filter-picker-grid filter-picker-grid-year" role="radiogroup" aria-label={L("연도 목록", "Year list")}>
                 <button
                   type="button"
                   role="radio"
@@ -997,8 +1045,10 @@ export function LifeListSummary({
                   <span className="filter-picker-check" aria-hidden="true">
                     {!effectiveYear && <Check size={11} strokeWidth={3} />}
                   </span>
-                  <strong className="filter-picker-label">모든 연도</strong>
-                  <small className="filter-picker-count">{activeSpecies.length}종</small>
+                  <strong className="filter-picker-label">{L("모든 연도", "All Years")}</strong>
+                  <small className="filter-picker-count">
+                    {isKo ? `${activeSpecies.length}종` : `${activeSpecies.length} sp.`}
+                  </small>
                 </button>
 
                 {yearOptions.map(([y, cnt]) => {
@@ -1018,8 +1068,8 @@ export function LifeListSummary({
                       <span className="filter-picker-check" aria-hidden="true">
                         {selected && <Check size={11} strokeWidth={3} />}
                       </span>
-                      <strong className="filter-picker-label">{y}년</strong>
-                      <small className="filter-picker-count">{cnt}종</small>
+                      <strong className="filter-picker-label">{isKo ? `${y}년` : y}</strong>
+                      <small className="filter-picker-count">{isKo ? `${cnt}종` : `${cnt} sp.`}</small>
                     </button>
                   );
                 })}
@@ -1033,18 +1083,30 @@ export function LifeListSummary({
       <dialog
         ref={appSettingsRef}
         className="app-settings-dialog"
-        aria-label="설정"
+        aria-label={L("전역 설정", "Settings")}
         onClose={() => setAppSettingsOpen(false)}
         onClick={e => {
           if (e.target === e.currentTarget) setAppSettingsOpen(false);
         }}
       >
         <header className="row app-settings-head">
-          <h2>설정</h2>
-          <button type="button" className="plain" aria-label="닫기" onClick={() => setAppSettingsOpen(false)}>
+          <h2>{L("설정", "Settings")}</h2>
+          <button type="button" className="plain" aria-label={L("닫기", "Close")} onClick={() => setAppSettingsOpen(false)}>
             <X size={18} />
           </button>
         </header>
+
+        <div className="app-settings-lang" role="group" aria-label={L("언어 선택", "Language")}>
+          <span>{L("언어", "Language")}</span>
+          <div className="settings-segmented-group">
+            <button type="button" aria-pressed={lang === "ko"} onClick={() => setLang("ko")}>
+              한국어
+            </button>
+            <button type="button" aria-pressed={lang === "en"} onClick={() => setLang("en")}>
+              English
+            </button>
+          </div>
+        </div>
 
         <div className="app-settings-actions">
           <button
@@ -1054,7 +1116,7 @@ export function LifeListSummary({
             onClick={() => csvPicker.current?.click()}
           >
             <Upload size={16} />
-            {uploading ? "읽는 중…" : "파일 올리기"}
+            {uploading ? L("읽는 중…", "Reading…") : L("파일 올리기", "Upload File")}
           </button>
           <button
             type="button"
@@ -1065,13 +1127,13 @@ export function LifeListSummary({
             }}
           >
             <Trash2 size={16} />
-            데이터 지우기
+            {L("데이터 지우기", "Clear Data")}
           </button>
         </div>
 
         <div className="app-settings-credits">
           <p>
-            스티커:{" "}
+            {isKo ? "스티커: " : "Stickers: "}
             <a href="https://birdalbum.com/" target="_blank" rel="noopener noreferrer">
               Bird Album
             </a>{" "}
@@ -1083,15 +1145,16 @@ export function LifeListSummary({
             <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer">
               CC BY 4.0
             </a>
-            ) · 지도: Esri,{" "}
+            ){isKo ? " · 지도: Esri, " : " · Maps: Esri, "}
             <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">
               OpenStreetMap contributors
-            </a>{" "}
-            · 사진: Wikipedia / Wikimedia Commons
+            </a>
+            {isKo ? " · 사진: Wikipedia / Wikimedia Commons" : " · Photos: Wikipedia / Wikimedia Commons"}
           </p>
           <p>
-            eBird / Cornell Lab과 무관한 비공식 도구이며, 업로드한 CSV는 브라우저에서만 처리되고 서버로 전송되지
-            않습니다.
+            {isKo
+              ? "eBird / Cornell Lab과 무관한 비공식 도구이며, 업로드한 CSV는 브라우저에서만 처리되고 서버로 전송되지 않습니다."
+              : "Unofficial tool not affiliated with eBird or the Cornell Lab. Uploaded CSV files are processed locally in your browser and never sent to a server."}
           </p>
         </div>
       </dialog>
@@ -1104,7 +1167,10 @@ export function LifeListSummary({
         onClose={() => expand(undefined)}
       >
         {image && (
-          <button type="button" aria-label={image.sticker ? "스티커 닫기" : "사진 닫기"}>
+          <button
+            type="button"
+            aria-label={image.sticker ? L("스티커 닫기", "Close sticker") : L("사진 닫기", "Close photo")}
+          >
             <img src={image.src} alt={image.name} referrerPolicy="no-referrer" />
             {image.original && image.original !== image.src && (
               <img

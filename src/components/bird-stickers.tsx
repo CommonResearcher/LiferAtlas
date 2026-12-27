@@ -23,6 +23,7 @@ import {
   type VideoAbortHandle,
 } from "../lib/video-export";
 import { VideoDurationDialog } from "./video-duration-dialog";
+import { useLang } from "../lib/i18n";
 
 export type StickerSpecies = {
   key?: string;
@@ -60,14 +61,15 @@ type AlphaMask = {
 type PosterRatioId = "9:16" | "3:4" | "1:1" | "4:3" | "16:9";
 type PosterSizePlacement = "default" | "center" | "edge";
 
-const POSTER_SIZE_PLACEMENTS: { id: PosterSizePlacement; label: string }[] = [
-  { id: "default", label: "고르게" },
-  { id: "center", label: "가운데" },
-  { id: "edge", label: "가장자리" },
+const POSTER_SIZE_PLACEMENTS: { id: PosterSizePlacement; labelKo: string; labelEn: string }[] = [
+  { id: "default", labelKo: "고르게", labelEn: "Even" },
+  { id: "center", labelKo: "가운데", labelEn: "Center" },
+  { id: "edge", labelKo: "가장자리", labelEn: "Edge" },
 ];
 
 type PosterDims = {
-  label: string;
+  labelKo: string;
+  labelEn: string;
   width: number;
   height: number;
   maxPreviewWidth: number;
@@ -76,11 +78,11 @@ type PosterDims = {
 
 // All dimensions are multiples of CELL (3) and scale 2x to crisp standard PNG resolutions.
 const POSTER_RATIOS: Record<PosterRatioId, PosterDims> = {
-  "9:16": { label: "9:16 (스마트폰)", width: 540, height: 960, maxPreviewWidth: 420, fileTag: "9x16" },
-  "3:4": { label: "3:4 (세로)", width: 576, height: 768, maxPreviewWidth: 480, fileTag: "3x4" },
-  "1:1": { label: "1:1 (정사각형)", width: 720, height: 720, maxPreviewWidth: 560, fileTag: "1x1" },
-  "4:3": { label: "4:3 (가로)", width: 768, height: 576, maxPreviewWidth: 680, fileTag: "4x3" },
-  "16:9": { label: "16:9 (와이드)", width: 960, height: 540, maxPreviewWidth: 780, fileTag: "16x9" },
+  "9:16": { labelKo: "9:16 (스마트폰)", labelEn: "9:16 (Phone)", width: 540, height: 960, maxPreviewWidth: 420, fileTag: "9x16" },
+  "3:4": { labelKo: "3:4 (세로)", labelEn: "3:4 (Portrait)", width: 576, height: 768, maxPreviewWidth: 480, fileTag: "3x4" },
+  "1:1": { labelKo: "1:1 (정사각형)", labelEn: "1:1 (Square)", width: 720, height: 720, maxPreviewWidth: 560, fileTag: "1x1" },
+  "4:3": { labelKo: "4:3 (가로)", labelEn: "4:3 (Landscape)", width: 768, height: 576, maxPreviewWidth: 680, fileTag: "4x3" },
+  "16:9": { labelKo: "16:9 (와이드)", labelEn: "16:9 (Wide)", width: 960, height: 540, maxPreviewWidth: 780, fileTag: "16x9" },
 };
 
 const MASK_RES = 28;
@@ -797,6 +799,7 @@ export function BirdStickerThumb({
   name: string;
   expand: (src: string) => void;
 }) {
+  const { isKo } = useLang();
   const ref = useRef<HTMLSpanElement>(null);
   const [dict, setDict] = useState<StickerDict | null>(() => cachedStickerDict);
   const [inView, setInView] = useState(false);
@@ -844,7 +847,7 @@ export function BirdStickerThumb({
       {src ? (
         <button
           type="button"
-          aria-label={name + " 스티커 확대"}
+          aria-label={isKo ? `${name} 스티커 확대` : `Enlarge ${name} sticker`}
           aria-haspopup="dialog"
           onClick={() => expand(expandSrc)}
         >
@@ -907,6 +910,7 @@ export function BirdStickerPoster({
   settingsOpen?: boolean;
   onCloseSettings?: () => void;
 }) {
+  const { isKo, L } = useLang();
   const [dict, setDict] = useState<StickerDict | undefined>(() => cachedStickerDict ?? undefined);
   const [sizes, setSizes] = useState<SizeDict | undefined>(() => getCachedSizeDict() ?? undefined);
   const [seed, setSeed] = useState(() => Math.round(loadNumberPref("poster.seed", 1, 1, 999999)));
@@ -1347,10 +1351,10 @@ export function BirdStickerPoster({
       exportCanvas.height = 0;
       exportCanvas = null;
 
-      if (!blob) throw new Error("PNG 인코딩 실패");
+      if (!blob) throw new Error(L("PNG 인코딩 실패", "PNG encoding failed"));
 
       const safeName = `${title}-${filterLabel}`.replace(/[\\/:*?"<>|]/g, "-").slice(0, 44) || "lifer-atlas";
-      const filename = `${safeName}_${ratioCfg.fileTag}_포스터.png`;
+      const filename = `${safeName}_${ratioCfg.fileTag}_${isKo ? "포스터" : "poster"}.png`;
       const blobUrl = URL.createObjectURL(blob);
       const isTouchMobile =
         mobileApp || (typeof navigator !== "undefined" && /iPhone|iPad|iPod|Android/i.test(navigator.userAgent));
@@ -1385,7 +1389,7 @@ export function BirdStickerPoster({
         }, 15000);
       }
     } catch {
-      alert("PNG 포스터 저장 중 오류가 발생했습니다.");
+      alert(L("PNG 포스터 저장 중 오류가 발생했습니다.", "An error occurred while saving the PNG poster."));
     } finally {
       if (exportCanvas) {
         exportCanvas.width = 0;
@@ -1422,7 +1426,12 @@ export function BirdStickerPoster({
     if (saving || videoState || !displayStickers.length) return;
     const outCanvas = videoCanvasRef.current;
     if (!outCanvas || !canExportVideo(outCanvas)) {
-      alert("현재 브라우저에서는 영상 저장을 지원하지 않습니다. 최신 Chrome 또는 Safari에서 이용해 주세요.");
+      alert(
+        L(
+          "현재 브라우저에서는 영상 저장을 지원하지 않습니다. 최신 Chrome 또는 Safari에서 이용해 주세요.",
+          "Video export is not supported in this browser. Please try the latest Chrome or Safari.",
+        ),
+      );
       return;
     }
 
@@ -1629,7 +1638,7 @@ export function BirdStickerPoster({
 
       const { blob, ext } = encoded;
       const safeName = `${title}-${filterLabel}`.replace(/[\\/:*?"<>|]/g, "-").slice(0, 44) || "lifer-atlas";
-      const filename = `${safeName}_${ratioCfg.fileTag}_포스터.${ext}`;
+      const filename = `${safeName}_${ratioCfg.fileTag}_${isKo ? "포스터" : "poster"}.${ext}`;
       const blobUrl = URL.createObjectURL(blob);
 
       if (isTouchMobile) {
@@ -1653,7 +1662,7 @@ export function BirdStickerPoster({
       }
     } catch {
       if (!abort.cancelled) {
-        alert("영상 저장 중 오류가 발생했습니다.");
+        alert(L("영상 저장 중 오류가 발생했습니다.", "An error occurred while saving the video."));
       }
     } finally {
       for (const sp of spritesToClean) {
@@ -1675,18 +1684,18 @@ export function BirdStickerPoster({
     }
   }
 
-  if (!dict) return <p className="sticker-loading">스티커 목록 불러오는 중…</p>;
-  if (!matched.length) return <p className="sticker-loading">매칭되는 새 스티커가 없습니다.</p>;
+  if (!dict) return <p className="sticker-loading">{L("스티커 목록 불러오는 중…", "Loading bird stickers…")}</p>;
+  if (!matched.length) return <p className="sticker-loading">{L("매칭되는 새 스티커가 없습니다.", "No matching bird stickers found.")}</p>;
 
   return (
     <div className="poster-shell">
       {settingsOpen && (
         <div className="poster-desktop-controls">
           <label className="poster-size-slider">
-            <span>실제 크기</span>
+            <span>{L("실제 크기", "Real Scale")}</span>
             <input
               type="range"
-              aria-label="실제 크기 반영"
+              aria-label={L("실제 크기 반영", "Real-world size ratio")}
               min={0}
               max={100}
               step={5}
@@ -1695,8 +1704,8 @@ export function BirdStickerPoster({
             />
           </label>
 
-          <div className="poster-placement-control" role="group" aria-label="큰 새 배치">
-            <span>큰 새</span>
+          <div className="poster-placement-control" role="group" aria-label={L("큰 새 배치", "Large bird placement")}>
+            <span>{L("큰 새", "Large Birds")}</span>
             <div className="poster-placement-group">
               {POSTER_SIZE_PLACEMENTS.map(opt => (
                 <button
@@ -1705,7 +1714,7 @@ export function BirdStickerPoster({
                   aria-pressed={sizePlacement === opt.id}
                   onClick={() => setSizePlacement(opt.id)}
                 >
-                  {opt.label}
+                  {isKo ? opt.labelKo : opt.labelEn}
                 </button>
               ))}
             </div>
@@ -1713,13 +1722,13 @@ export function BirdStickerPoster({
 
           <select
             className="poster-ratio-select"
-            aria-label="이미지 비율"
+            aria-label={L("이미지 비율", "Aspect ratio")}
             value={ratio}
             onChange={e => setRatio(e.target.value as PosterRatioId)}
           >
             {(Object.entries(POSTER_RATIOS) as [PosterRatioId, PosterDims][]).map(([id, cfg]) => (
               <option key={id} value={id}>
-                {cfg.label}
+                {isKo ? cfg.labelKo : cfg.labelEn}
               </option>
             ))}
           </select>
@@ -1769,7 +1778,7 @@ export function BirdStickerPoster({
 
               {loadProgress && !videoState && (
                 <div className="poster-load-pill" role="status" aria-live="polite">
-                  불러오는 중 {loadProgress.loaded} / {loadProgress.total}
+                  {L("불러오는 중", "Loading")} {loadProgress.loaded} / {loadProgress.total}
                 </div>
               )}
 
@@ -1782,7 +1791,7 @@ export function BirdStickerPoster({
                   st.species.name,
                   subEnglish,
                   st.species.scientific,
-                  st.species.sizeCm != null ? `약 ${st.species.sizeCm}cm` : undefined,
+                  st.species.sizeCm != null ? (isKo ? `약 ${st.species.sizeCm}cm` : `~${st.species.sizeCm} cm`) : undefined,
                 ]
                   .filter(Boolean)
                   .join(" · ");
@@ -1860,11 +1869,13 @@ export function BirdStickerPoster({
             {videoState && (
               <div className="poster-rec-pill" role="status" aria-live="polite">
                 {videoState.phase === "prep" ? (
-                  <>준비 중 {videoState.loaded} / {videoState.total}</>
+                  <>
+                    {L("준비 중", "Preparing")} {videoState.loaded} / {videoState.total}
+                  </>
                 ) : (
                   <>
                     <span className="poster-rec-dot" aria-hidden="true" />
-                    녹화 중 {videoState.progress}%
+                    {L("녹화 중", "Recording")} {videoState.progress}%
                   </>
                 )}
               </div>
@@ -1881,15 +1892,17 @@ export function BirdStickerPoster({
                 setSeed(s => s + 1);
               }}
             >
-              <Shuffle size={14} />배치 섞기
+              <Shuffle size={14} />
+              {L("배치 섞기", "Shuffle")}
             </button>
             <button type="button" className="primary" disabled={saving || Boolean(videoState)} onClick={downloadPng}>
               <Download size={14} />
-              {saving ? "저장 중…" : "저장"}
+              {saving ? L("저장 중…", "Saving…") : L("저장", "Save")}
             </button>
             {videoState ? (
               <button type="button" className="danger-ghost" onClick={cancelVideoExport}>
-                <Square size={13} />취소
+                <Square size={13} />
+                {L("취소", "Cancel")}
               </button>
             ) : (
               <button
@@ -1898,13 +1911,20 @@ export function BirdStickerPoster({
                 disabled={saving}
                 onClick={() => setVideoModalOpen(true)}
               >
-                <Film size={14} />영상 저장
+                <Film size={14} />
+                {L("영상 저장", "Save Video")}
               </button>
             )}
             {matched.length > INITIAL_LIMIT && (
               <button type="button" disabled={Boolean(videoState)} onClick={() => setShowAll(v => !v)}>
                 <Sparkles size={14} />
-                {showAll ? `${INITIAL_LIMIT}종만` : `전체 ${matched.length}종`}
+                {showAll
+                  ? isKo
+                    ? `${INITIAL_LIMIT}종만`
+                    : `Top ${INITIAL_LIMIT}`
+                  : isKo
+                    ? `전체 ${matched.length}종`
+                    : `All ${matched.length}`}
               </button>
             )}
           </div>
@@ -1916,7 +1936,7 @@ export function BirdStickerPoster({
       {/* Video Duration Picker Modal */}
       <VideoDurationDialog
         open={videoModalOpen}
-        title="포스터 영상 저장"
+        title={L("포스터 영상 저장", "Save Poster Video")}
         speciesCount={displayStickers.length}
         durationSec={videoDurationSec}
         onDurationChange={setVideoDurationSec}
@@ -1930,7 +1950,7 @@ export function BirdStickerPoster({
       <dialog
         ref={saveDialogRef}
         className="poster-save-dialog"
-        aria-label={savedExport?.kind === "video" ? "포스터 영상 저장" : "포스터 이미지 저장"}
+        aria-label={savedExport?.kind === "video" ? L("포스터 영상 저장", "Save Poster Video") : L("포스터 이미지 저장", "Save Poster Image")}
         onClose={closeSaveDialog}
         onClick={e => {
           if (e.target === e.currentTarget) closeSaveDialog();
@@ -1939,8 +1959,8 @@ export function BirdStickerPoster({
         {savedExport && (
           <>
             <header className="row poster-save-head">
-              <h2>{savedExport.kind === "video" ? "영상 저장" : "포스터 저장"}</h2>
-              <button type="button" className="plain" aria-label="닫기" onClick={closeSaveDialog}>
+              <h2>{savedExport.kind === "video" ? L("영상 저장", "Save Video") : L("포스터 저장", "Save Poster")}</h2>
+              <button type="button" className="plain" aria-label={L("닫기", "Close")} onClick={closeSaveDialog}>
                 <X size={18} />
               </button>
             </header>
@@ -1948,17 +1968,27 @@ export function BirdStickerPoster({
               {savedExport.kind === "video" ? (
                 <video src={savedExport.url} controls autoPlay loop muted playsInline />
               ) : (
-                <img src={savedExport.url} alt="생성된 포스터 이미지" />
+                <img src={savedExport.url} alt={L("생성된 포스터 이미지", "Generated poster image")} />
               )}
             </div>
             <p className="poster-save-tip">
               {savedExport.kind === "video" ? (
+                isKo ? (
+                  <>
+                    아래 <b>공유 / 사진에 저장</b> 또는 <b>파일 다운로드</b>로 영상을 저장할 수 있습니다.
+                  </>
+                ) : (
+                  <>
+                    Tap <b>Share / Save</b> or <b>Download File</b> below to save your video.
+                  </>
+                )
+              ) : isKo ? (
                 <>
-                  아래 <b>공유 / 사진에 저장</b> 또는 <b>파일 다운로드</b>로 영상을 저장할 수 있습니다.
+                  아이폰에서는 아래 <b>공유 / 사진에 저장</b>을 누르거나, 위 이미지를 길게 눌러 <b>사진에 저장</b>하세요.
                 </>
               ) : (
                 <>
-                  아이폰에서는 아래 <b>공유 / 사진에 저장</b>을 누르거나, 위 이미지를 길게 눌러 <b>사진에 저장</b>하세요.
+                  On iPhone, tap <b>Share / Save</b> below or press and hold the image to save it to Photos.
                 </>
               )}
             </p>
@@ -1972,11 +2002,13 @@ export function BirdStickerPoster({
                     if (ok) closeSaveDialog();
                   }}
                 >
-                  <Share2 size={15} />공유 / 사진에 저장
+                  <Share2 size={15} />
+                  {L("공유 / 사진에 저장", "Share / Save")}
                 </button>
               )}
               <a className="poster-save-download-btn" href={savedExport.url} download={savedExport.filename}>
-                <Download size={15} />파일 다운로드
+                <Download size={15} />
+                {L("파일 다운로드", "Download File")}
               </a>
             </div>
           </>
@@ -1985,24 +2017,24 @@ export function BirdStickerPoster({
 
       {/* Mobile bottom-half live settings dock */}
       {settingsOpen && (
-        <div className="mobile-bottom-sheet" role="region" aria-label="포스터 설정">
+        <div className="mobile-bottom-sheet" role="region" aria-label={L("포스터 설정", "Poster Settings")}>
           <header>
-            <strong>포스터 설정</strong>
-            <button type="button" className="plain" aria-label="닫기" onClick={onCloseSettings}>
+            <strong>{L("포스터 설정", "Poster Settings")}</strong>
+            <button type="button" className="plain" aria-label={L("닫기", "Close")} onClick={onCloseSettings}>
               <X size={16} />
             </button>
           </header>
           <div className="mobile-bottom-sheet-body">
             <label className="settings-field">
-              <span>이미지 비율</span>
+              <span>{L("이미지 비율", "Aspect Ratio")}</span>
               <select
-                aria-label="포스터 설정 비율"
+                aria-label={L("포스터 설정 비율", "Poster aspect ratio")}
                 value={ratio}
                 onChange={e => setRatio(e.target.value as PosterRatioId)}
               >
                 {(Object.entries(POSTER_RATIOS) as [PosterRatioId, PosterDims][]).map(([id, cfg]) => (
                   <option key={id} value={id}>
-                    {cfg.label}
+                    {isKo ? cfg.labelKo : cfg.labelEn}
                   </option>
                 ))}
               </select>
@@ -2010,10 +2042,10 @@ export function BirdStickerPoster({
 
             <div className="settings-group-block">
               <label className="settings-slider-row settings-slider-compact">
-                <span>실제 크기</span>
+                <span>{L("실제 크기", "Real Scale")}</span>
                 <input
                   type="range"
-                  aria-label="포스터 설정 실제 크기"
+                  aria-label={L("포스터 설정 실제 크기", "Poster real-world size ratio")}
                   min={0}
                   max={100}
                   step={5}
@@ -2022,8 +2054,8 @@ export function BirdStickerPoster({
                 />
               </label>
 
-              <div className="settings-segmented-row" role="group" aria-label="포스터 설정 큰 새 배치">
-                <span>큰 새 배치</span>
+              <div className="settings-segmented-row" role="group" aria-label={L("포스터 설정 큰 새 배치", "Large bird placement")}>
+                <span>{L("큰 새 배치", "Large Birds")}</span>
                 <div className="settings-segmented-group">
                   {POSTER_SIZE_PLACEMENTS.map(opt => (
                     <button
@@ -2032,7 +2064,7 @@ export function BirdStickerPoster({
                       aria-pressed={sizePlacement === opt.id}
                       onClick={() => setSizePlacement(opt.id)}
                     >
-                      {opt.label}
+                      {isKo ? opt.labelKo : opt.labelEn}
                     </button>
                   ))}
                 </div>

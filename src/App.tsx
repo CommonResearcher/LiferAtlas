@@ -7,8 +7,10 @@ import { readEbirdCsvFile } from "./lib/extract-csv";
 import { parseEbirdLifeListCsv, type StoredLifeList } from "./lib/life-list";
 import { createSampleLifeList } from "./lib/sample-data";
 import { clearStoredLifeList, loadStoredLifeList, saveStoredLifeList } from "./lib/storage";
+import { useLang } from "./lib/i18n";
 
 export default function App() {
+  const { L } = useLang();
   const [lifeList, setLifeList] = useState<StoredLifeList | null>(null);
   const [booting, setBooting] = useState(true);
   const [uploading, setUploading] = useState(false);
@@ -43,7 +45,11 @@ export default function App() {
       setLifeList(next);
       await saveStoredLifeList(next);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "CSV 또는 ZIP 파일을 읽지 못했습니다.");
+      setError(
+        e instanceof Error
+          ? e.message
+          : L("CSV 또는 ZIP 파일을 읽지 못했습니다.", "Could not read the CSV or ZIP file."),
+      );
     } finally {
       setUploading(false);
     }
@@ -87,7 +93,7 @@ export default function App() {
     >
       {booting ? (
         <section className="boot-card">
-          <p>저장된 기록 확인 중…</p>
+          <p>{L("저장된 기록 확인 중…", "Loading saved life list…")}</p>
         </section>
       ) : lifeList ? (
         <LifeListSummary
@@ -113,7 +119,7 @@ export default function App() {
         <div className="global-drop-overlay" aria-hidden="true">
           <div className="global-drop-box">
             <Upload size={32} />
-            <strong>새 CSV 또는 ZIP 파일을 놓아 업데이트</strong>
+            <strong>{L("새 CSV 또는 ZIP 파일을 놓아 업데이트", "Drop a new CSV or ZIP file to update")}</strong>
           </div>
         </div>
       )}

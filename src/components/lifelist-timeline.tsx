@@ -11,7 +11,10 @@ import {
   type SizeDict,
 } from "../lib/species-sizes";
 import { loadBoolPref, loadNumberPref, savePref } from "../lib/prefs";
+import { useLang } from "../lib/i18n";
 import type { SummarySpecies } from "./lifelist-summary";
+
+const EN_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 function daysInMonth(year: number, month: number) {
   return new Date(Date.UTC(year, month, 0)).getUTCDate();
@@ -94,6 +97,7 @@ export function LifeListTimeline({
   settingsOpen?: boolean;
   onCloseSettings?: () => void;
 }) {
+  const { isKo, L } = useLang();
   const [dict, setDict] = useState<StickerDict | null>(null);
   const [sizes, setSizes] = useState<SizeDict | null>(() => getCachedSizeDict());
   const [onlyActiveMonths, setOnlyActiveMonths] = useState(() => loadBoolPref("timeline.onlyActiveMonths", false));
@@ -222,7 +226,11 @@ export function LifeListTimeline({
     return { byDate: dateMap, years: yearBlocks, undatedCount: undated };
   }, [items, selectedYear, onlyActiveMonths, reverseOrder]);
 
-  const weekdays = Array.from(weekStart ? "월화수목금토일" : "일월화수목금토");
+  const weekdays = isKo
+    ? Array.from(weekStart ? "월화수목금토일" : "일월화수목금토")
+    : weekStart
+      ? ["M", "T", "W", "T", "F", "S", "S"]
+      : ["S", "M", "T", "W", "T", "F", "S"];
 
   const stickerPxFor = (sp: SummarySpecies) => {
     const cm = speciesSizeCm(sizes, sp.code, refSizeCm);
@@ -236,7 +244,7 @@ export function LifeListTimeline({
       {settingsOpen && (
         <div className="tl-toolbar tl-toolbar-desktop">
           {years.length > 1 && (
-            <div className="tl-year-jumps" role="navigation" aria-label="연도 바로가기">
+            <div className="tl-year-jumps" role="navigation" aria-label={L("연도 바로가기", "Jump to year")}>
               {years.map(y => (
                 <button
                   key={y.year}
@@ -246,17 +254,17 @@ export function LifeListTimeline({
                   }
                 >
                   <b>{y.year}</b>
-                  <small>{y.total}종</small>
+                  <small>{isKo ? `${y.total}종` : y.total}</small>
                 </button>
               ))}
             </div>
           )}
 
           <label className="lifelist-size-control">
-            <span>크기</span>
+            <span>{L("크기", "Size")}</span>
             <input
               type="range"
-              aria-label="스티커 크기"
+              aria-label={L("스티커 크기", "Sticker size")}
               min={24}
               max={96}
               step={4}
@@ -266,10 +274,10 @@ export function LifeListTimeline({
           </label>
 
           <label className="lifelist-size-control">
-            <span>실제 크기</span>
+            <span>{L("실제 크기", "Real Scale")}</span>
             <input
               type="range"
-              aria-label="타임라인 실제 크기 반영"
+              aria-label={L("타임라인 실제 크기 반영", "Real-world size ratio")}
               min={0}
               max={100}
               step={5}
@@ -280,21 +288,25 @@ export function LifeListTimeline({
 
           <label className="chance-filter">
             <input type="checkbox" checked={reverseOrder} onChange={e => setReverseOrder(e.target.checked)} />
-            <span>최신순 (역순)</span>
+            <span>{L("최신순 (역순)", "Newest first")}</span>
           </label>
 
           <label className="chance-filter">
             <input type="checkbox" checked={onlyActiveMonths} onChange={e => setOnlyActiveMonths(e.target.checked)} />
-            <span>관찰 있는 달만</span>
+            <span>{L("관찰 있는 달만", "Active months only")}</span>
           </label>
 
-          {undatedCount > 0 && <small className="tl-undated">날짜 미상 {undatedCount}종 제외</small>}
+          {undatedCount > 0 && (
+            <small className="tl-undated">
+              {isKo ? `날짜 미상 ${undatedCount}종 제외` : `${undatedCount} undated excluded`}
+            </small>
+          )}
         </div>
       )}
 
       {!years.length ? (
         <div className="tl-empty">
-          <p>조건에 맞는 날짜별 관찰 기록이 없습니다.</p>
+          <p>{L("조건에 맞는 날짜별 관찰 기록이 없습니다.", "No dated observations match this filter.")}</p>
         </div>
       ) : (
         <div className="tl-years">
@@ -303,7 +315,9 @@ export function LifeListTimeline({
               <header className="tl-year-head">
                 <h2>{y.year}</h2>
                 <span>
-                  {y.total}종 · {y.activeDays}일
+                  {isKo
+                    ? `${y.total}종 · ${y.activeDays}일`
+                    : `${y.total} species · ${y.activeDays} ${y.activeDays === 1 ? "day" : "days"}`}
                 </span>
               </header>
               <div className="tl-months">
@@ -336,14 +350,12 @@ export function LifeListTimeline({
                   return (
                     <article key={ym} className="tl-month" data-empty={monthTotal === 0 || undefined}>
                       <div className="tl-month-head">
-                        <strong>
-                          {y.year}년 {month}월
-                        </strong>
-                        {monthTotal > 0 && <span>{monthTotal}종</span>}
+                        <strong>{isKo ? `${y.year}년 ${month}월` : `${EN_MONTHS[month - 1]} ${y.year}`}</strong>
+                        {monthTotal > 0 && <span>{isKo ? `${monthTotal}종` : `${monthTotal} sp.`}</span>}
                       </div>
                       <div className="tl-weekdays">
-                        {weekdays.map(w => (
-                          <span key={w} data-day={w}>
+                        {weekdays.map((w, idx) => (
+                          <span key={`${w}-${idx}`} data-day={idx === 0 && !weekStart ? "일" : idx === 6 && !weekStart ? "토" : w}>
                             {w}
                           </span>
                         ))}
@@ -370,16 +382,30 @@ export function LifeListTimeline({
                                 type="button"
                                 className="tl-day tl-day-hit"
                                 data-multi={list.length > 1 || undefined}
-                                aria-label={`${iso} · 새 관찰 ${list.length}종`}
+                                aria-label={
+                                  isKo
+                                    ? `${iso} · 새 관찰 ${list.length}종`
+                                    : `${iso} · ${list.length} new lifers`
+                                }
                                 title={`${iso} · ${list
                                   .map(s => s.displayName)
                                   .slice(0, 6)
-                                  .join(", ")}${list.length > 6 ? ` 외 ${list.length - 6}종` : ""}`}
+                                  .join(", ")}${
+                                  list.length > 6
+                                    ? isKo
+                                      ? ` 외 ${list.length - 6}종`
+                                      : ` +${list.length - 6} more`
+                                    : ""
+                                }`}
                                 onClick={() => setPickedDay({ iso, list })}
                               >
                                 <span className="tl-day-top">
                                   <span className="tl-day-num">{dayNum}</span>
-                                  {list.length > 1 && <span className="tl-day-count">{list.length}종</span>}
+                                  {list.length > 1 && (
+                                    <span className="tl-day-count">
+                                      {isKo ? `${list.length}종` : list.length}
+                                    </span>
+                                  )}
                                 </span>
                                 <span className="tl-day-stickers" data-single={list.length === 1 || undefined}>
                                   {list.map(sp => {
@@ -411,17 +437,17 @@ export function LifeListTimeline({
 
       {/* Mobile bottom-half live settings dock */}
       {settingsOpen && (
-        <div className="mobile-bottom-sheet" role="region" aria-label="타임라인 설정">
+        <div className="mobile-bottom-sheet" role="region" aria-label={L("타임라인 설정", "Timeline options")}>
           <header>
-            <strong>타임라인 설정</strong>
-            <button type="button" className="plain" aria-label="닫기" onClick={onCloseSettings}>
+            <strong>{L("타임라인 설정", "Timeline Options")}</strong>
+            <button type="button" className="plain" aria-label={L("닫기", "Close")} onClick={onCloseSettings}>
               <X size={16} />
             </button>
           </header>
           <div className="mobile-bottom-sheet-body">
             {years.length > 1 && (
               <div className="settings-group-block">
-                <h4>연도 바로가기</h4>
+                <h4>{L("연도 바로가기", "Jump to Year")}</h4>
                 <div className="tl-year-jumps">
                   {years.map(y => (
                     <button
@@ -434,7 +460,7 @@ export function LifeListTimeline({
                       }
                     >
                       <b>{y.year}</b>
-                      <small>{y.total}종</small>
+                      <small>{isKo ? `${y.total}종` : y.total}</small>
                     </button>
                   ))}
                 </div>
@@ -443,10 +469,10 @@ export function LifeListTimeline({
 
             <div className="settings-group-block">
               <label className="settings-slider-row settings-slider-compact">
-                <span>크기</span>
+                <span>{L("크기", "Size")}</span>
                 <input
                   type="range"
-                  aria-label="타임라인 설정 스티커 크기"
+                  aria-label={L("타임라인 설정 스티커 크기", "Sticker size")}
                   min={24}
                   max={96}
                   step={4}
@@ -456,10 +482,10 @@ export function LifeListTimeline({
               </label>
 
               <label className="settings-slider-row settings-slider-compact">
-                <span>실제 크기</span>
+                <span>{L("실제 크기", "Real Scale")}</span>
                 <input
                   type="range"
-                  aria-label="타임라인 설정 실제 크기 반영"
+                  aria-label={L("타임라인 설정 실제 크기 반영", "Real-world size ratio")}
                   min={0}
                   max={100}
                   step={5}
@@ -472,7 +498,7 @@ export function LifeListTimeline({
             <div className="tl-mobile-checks">
               <label className="chance-filter">
                 <input type="checkbox" checked={reverseOrder} onChange={e => setReverseOrder(e.target.checked)} />
-                <span>최신순 (역순)</span>
+                <span>{L("최신순 (역순)", "Newest first")}</span>
               </label>
               <label className="chance-filter">
                 <input
@@ -480,10 +506,14 @@ export function LifeListTimeline({
                   checked={onlyActiveMonths}
                   onChange={e => setOnlyActiveMonths(e.target.checked)}
                 />
-                <span>관찰 있는 달만</span>
+                <span>{L("관찰 있는 달만", "Active months only")}</span>
               </label>
             </div>
-            {undatedCount > 0 && <small className="tl-undated">날짜 미상 {undatedCount}종 제외</small>}
+            {undatedCount > 0 && (
+              <small className="tl-undated">
+                {isKo ? `날짜 미상 ${undatedCount}종 제외` : `${undatedCount} undated excluded`}
+              </small>
+            )}
           </div>
         </div>
       )}
@@ -493,7 +523,13 @@ export function LifeListTimeline({
           <dialog
             ref={dialogRef}
             className="tl-day-dialog"
-            aria-label={pickedDay ? `${pickedDay.iso} 신규 관찰 종` : "신규 관찰 종"}
+            aria-label={
+              pickedDay
+                ? isKo
+                  ? `${pickedDay.iso} 신규 관찰 종`
+                  : `New lifers on ${pickedDay.iso}`
+                : L("신규 관찰 종", "New lifers")
+            }
             onClose={() => setPickedDay(null)}
             onClick={e => {
               if (e.target === e.currentTarget) setPickedDay(null);
@@ -503,9 +539,9 @@ export function LifeListTimeline({
               <>
                 <header className="row">
                   <h2>
-                    {pickedDay.iso} · {pickedDay.list.length}종
+                    {pickedDay.iso} · {isKo ? `${pickedDay.list.length}종` : `${pickedDay.list.length} species`}
                   </h2>
-                  <button type="button" className="plain" aria-label="닫기" onClick={() => setPickedDay(null)}>
+                  <button type="button" className="plain" aria-label={L("닫기", "Close")} onClick={() => setPickedDay(null)}>
                     <X size={18} />
                   </button>
                 </header>
@@ -539,7 +575,7 @@ export function LifeListTimeline({
                               href={`https://ebird.org/checklist/${sp.subId}`}
                               target="_blank"
                               rel="noopener noreferrer"
-                              aria-label="eBird 체크리스트"
+                              aria-label={L("eBird 체크리스트", "eBird checklist")}
                             >
                               <ExternalLink size={12} />
                             </a>

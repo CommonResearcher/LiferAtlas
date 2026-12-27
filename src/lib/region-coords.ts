@@ -122,16 +122,24 @@ const COUNTRY_COORDS: Record<string, [number, number]> = {
   ZM: [-13.1339, 27.8493], ZW: [-19.0154, 29.1549],
 };
 
-const regionDisplay =
+import type { Lang } from "./i18n";
+
+const regionDisplayKo =
   typeof Intl !== "undefined" && typeof Intl.DisplayNames === "function"
     ? new Intl.DisplayNames(["ko"], { type: "region" })
     : null;
 
-export function countryName(code: string): string {
+const regionDisplayEn =
+  typeof Intl !== "undefined" && typeof Intl.DisplayNames === "function"
+    ? new Intl.DisplayNames(["en"], { type: "region" })
+    : null;
+
+export function countryName(code: string, lang: Lang = "ko"): string {
   const cc = code.trim().toUpperCase();
   if (!cc) return "";
   try {
-    return regionDisplay?.of(cc) ?? cc;
+    const display = lang === "en" ? regionDisplayEn : regionDisplayKo;
+    return display?.of(cc) ?? cc;
   } catch {
     return cc;
   }

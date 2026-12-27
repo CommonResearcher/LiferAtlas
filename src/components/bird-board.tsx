@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Bird } from "lucide-react";
+import { useLang } from "../lib/i18n";
 
 type ThumbSpecies = {
   name: string;
@@ -130,6 +131,7 @@ export function BirdThumb({
 }: ThumbSpecies & {
   expand: (image: { name: string; src: string; original?: string }) => void;
 }) {
+  const { isKo } = useLang();
   const ref = useRef<HTMLSpanElement>(null);
   const key = photoKeyOf({ name, scientific, english });
   const [photo, setPhoto] = useState<PhotoResult | undefined>(() => {
@@ -187,7 +189,7 @@ export function BirdThumb({
       {showImg ? (
         <button
           type="button"
-          aria-label={name + " 사진 확대"}
+          aria-label={isKo ? `${name} 사진 확대` : `Enlarge ${name} photo`}
           aria-haspopup="dialog"
           onClick={() => expand({ name, src: photo.src, original: photo.original })}
         >

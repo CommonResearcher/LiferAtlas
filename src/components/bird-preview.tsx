@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { useLang } from "../lib/i18n";
 
 type PreviewSpecies = {
   name: string;
@@ -13,6 +14,7 @@ type PreviewSpecies = {
 type BirdHintState = { species: PreviewSpecies; touch: boolean; x: number; y: number };
 
 function BirdHint({ hint }: { hint: BirdHintState }) {
+  const { isKo } = useLang();
   const ref = useRef<HTMLDivElement>(null);
   const { species, x, y } = hint;
   useLayoutEffect(() => {
@@ -27,7 +29,9 @@ function BirdHint({ hint }: { hint: BirdHintState }) {
       <strong>{species.name}</strong>
       {species.english && species.english !== species.name && <div lang="en">{species.english}</div>}
       {species.scientific && <div style={{ fontStyle: "italic" }}>{species.scientific}</div>}
-      {species.sizeCm != null && <div className="visit-size">크기 약 {species.sizeCm}cm</div>}
+      {species.sizeCm != null && (
+        <div className="visit-size">{isKo ? `크기 약 ${species.sizeCm}cm` : `Size ~${species.sizeCm} cm`}</div>
+      )}
       {species.spotsLabel && <div>{species.spotsLabel}</div>}
     </div>,
     document.body,
