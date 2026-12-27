@@ -12,6 +12,7 @@ import {
 import { loadBoolPref, loadNumberPref, loadPref, savePref } from "../lib/prefs";
 import { containRect, loadCorsStickerImage } from "../lib/sticker-loader";
 import {
+  align16,
   canExportVideo,
   computeVideoTimings,
   easeOutCubic,
@@ -1431,12 +1432,12 @@ export function BirdStickerPoster({
     const total = displayStickers.length;
     setVideoState({ phase: "prep", loaded: 0, total });
 
-    // Even pixel dimensions for H.264 compatibility; slightly lower scale for huge mobile lists
+    // Multiples of 16 for 100% Android Qualcomm/Exynos/Apple H.264 hardware encoder compatibility
     const isTouchMobile =
       mobileApp || (typeof navigator !== "undefined" && /iPhone|iPad|iPod|Android/i.test(navigator.userAgent));
-    const videoScale = isTouchMobile && total > 350 ? 1.5 : STAGE_SCALE;
-    const outW = Math.round((packed.width * videoScale) / 2) * 2;
-    const outH = Math.round((packed.height * videoScale) / 2) * 2;
+    const videoScale = isTouchMobile ? (total > 350 ? 1.35 : 1.5) : STAGE_SCALE;
+    const outW = align16(packed.width * videoScale);
+    const outH = align16(packed.height * videoScale);
     const sx = outW / packed.width;
     const sy = outH / packed.height;
 
@@ -1538,9 +1539,15 @@ export function BirdStickerPoster({
       const settledCtx = settledCanvas.getContext("2d");
       if (!settledCtx) throw new Error("Settled canvas unavailable");
 
-      settledCtx.setTransform(sx, 0, 0, sy, 0, 0);
-      settledCtx.fillStyle = "#f7f6f2";
-      settledCtx.fillRect(0, 0, packed.width, packed.height);
+      const resetPosterPlayback = () => {
+        settledCtx.setTransform(sx, 0, 0, sy, 0, 0);
+        settledCtx.fillStyle = "#f7f6f2";
+        settledCtx.fillRect(0, 0, packed.width, packed.height);
+        for (let i = 0; i < birds.length; i++) {
+          birds[i].settled = false;
+        }
+      };
+      resetPosterPlayback();
 
       const footerLabel = period ? `${filterLabel} · ${period}` : filterLabel;
 
@@ -1561,11 +1568,6 @@ export function BirdStickerPoster({
               settledCtx.imageSmoothingQuality = "high";
               settledCtx.drawImage(b.sprite, -b.st.size / 2, -b.st.size / 2, b.st.size, b.st.size);
               settledCtx.restore();
-              if (spritesToClean.includes(b.sprite)) {
-                b.sprite.width = 0;
-                b.sprite.height = 0;
-              }
-              b.sprite = null;
             }
             b.settled = true;
           }
@@ -1617,10 +1619,11 @@ export function BirdStickerPoster({
         height: outH,
         totalMs: TOTAL_MS,
         fps: 30,
-        bitrate: 6_000_000,
+        bitrate: isTouchMobile ? 4_500_000 : 6_000_000,
         drawFrame,
         onProgress: progress => setVideoState({ phase: "record", progress }),
         abort,
+        onResetForRetry: resetPosterPlayback,
       });
 
       if (abort.cancelled || !encoded || !encoded.blob.size) return;

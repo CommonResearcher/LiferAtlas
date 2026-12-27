@@ -8,6 +8,10 @@ export type VideoAbortHandle = {
   stop?: () => void;
 };
 
+export function align16(n: number): number {
+  return Math.max(16, Math.round(n / 16) * 16);
+}
+
 export function pickVideoFormat(): VideoFormat | null {
   if (typeof MediaRecorder === "undefined") return null;
   const candidates: VideoFormat[] = [
@@ -86,11 +90,9 @@ export function triggerBlobDownload(blobUrl: string, filename: string, revokeDel
   }, revokeDelayMs);
 }
 
-// H.264 profiles/levels ordered for universal iPhone / iOS Photos / Instagram / KakaoTalk compatibility:
-// Constrained Baseline & Main with latencyMode="realtime" avoid B-frames so mp4-muxer always gets
-// strictly monotonic timestamps across iOS VideoToolbox, Android MediaCodec, and Desktop GPUs.
+// H.264 profiles/levels ordered for universal iPhone / Android / Instagram / KakaoTalk compatibility.
 const H264_CODEC_CANDIDATES = [
-  "avc1.42e02a", // Constrained Baseline L4.2 (zero B-frames, universal iOS/Android/Instagram)
+  "avc1.42e02a", // Constrained Baseline L4.2 (zero B-frames)
   "avc1.4d002a", // Main Profile L4.2
   "avc1.64002a", // High Profile L4.2
   "avc1.42e028", // Constrained Baseline L4.0
@@ -105,31 +107,45 @@ async function pickSupportedH264Config(
   height: number,
   fps: number,
   bitrate: number,
+  hardwareAcceleration: HardwareAcceleration,
 ): Promise<VideoEncoderConfig | null> {
   if (typeof VideoEncoder === "undefined" || typeof VideoFrame === "undefined") return null;
-  const accelModes: HardwareAcceleration[] = ["prefer-hardware", "no-preference"];
   const latencyModes: LatencyMode[] = ["realtime", "quality"];
   for (const latencyMode of latencyModes) {
-    for (const hardwareAcceleration of accelModes) {
-      for (const codec of H264_CODEC_CANDIDATES) {
-        const cfg: VideoEncoderConfig = {
-          codec,
-          width,
-          height,
-          bitrate,
-          framerate: fps,
-          latencyMode,
-          hardwareAcceleration,
-          avc: { format: "avc" },
-        };
-        try {
-          const res = await VideoEncoder.isConfigSupported(cfg);
-          if (res.supported) return res.config ?? cfg;
-        } catch {}
-      }
+    for (const codec of H264_CODEC_CANDIDATES) {
+      const cfg: VideoEncoderConfig = {
+        codec,
+        width,
+        height,
+        bitrate,
+        framerate: fps,
+        latencyMode,
+        hardwareAcceleration,
+        avc: { format: "avc" },
+      };
+      try {
+        const res = await VideoEncoder.isConfigSupported(cfg);
+        if (res.supported) return res.config ?? cfg;
+      } catch {}
     }
   }
   return null;
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number, msg: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = window.setTimeout(() => reject(new Error(msg)), ms);
+    promise.then(
+      val => {
+        window.clearTimeout(timer);
+        resolve(val);
+      },
+      err => {
+        window.clearTimeout(timer);
+        reject(err);
+      },
+    );
+  });
 }
 
 async function encodeViaWebCodecsMp4(opts: {
@@ -139,12 +155,13 @@ async function encodeViaWebCodecsMp4(opts: {
   totalMs: number;
   fps: number;
   bitrate: number;
+  hardwareAcceleration: HardwareAcceleration;
   drawFrame: (elapsedMs: number) => void;
   onProgress: (pct: number) => void;
   abort: VideoAbortHandle;
 }): Promise<{ blob: Blob; ext: "mp4" } | null> {
-  const { canvas, width, height, totalMs, fps, bitrate, drawFrame, onProgress, abort } = opts;
-  const config = await pickSupportedH264Config(width, height, fps, bitrate);
+  const { canvas, width, height, totalMs, fps, bitrate, hardwareAcceleration, drawFrame, onProgress, abort } = opts;
+  const config = await pickSupportedH264Config(width, height, fps, bitrate, hardwareAcceleration);
   if (!config || abort.cancelled) return null;
 
   const { Muxer, ArrayBufferTarget } = await import("mp4-muxer");
@@ -164,9 +181,18 @@ async function encodeViaWebCodecsMp4(opts: {
   });
 
   let encoderError: unknown = null;
+  let chunkCount = 0;
+  let lastOutputAt = performance.now();
+
   const encoder = new VideoEncoder({
     output: (chunk, meta) => {
-      muxer.addVideoChunk(chunk, meta);
+      try {
+        muxer.addVideoChunk(chunk, meta);
+        chunkCount++;
+        lastOutputAt = performance.now();
+      } catch (err) {
+        encoderError = err;
+      }
     },
     error: err => {
       encoderError = err;
@@ -185,6 +211,7 @@ async function encodeViaWebCodecsMp4(opts: {
   const frameStepMs = 1000 / fps;
   let lastPct = -1;
   let lastYieldAt = performance.now();
+  const STALL_MS = 2800;
 
   try {
     for (let i = 0; i <= totalFrames; i++) {
@@ -209,12 +236,19 @@ async function encodeViaWebCodecsMp4(opts: {
         onProgress(pct);
       }
 
-      // Backpressure + keep UI responsive & live preview smoothly painted
-      while (!abort.cancelled && !encoderError && encoder.encodeQueueSize > 8) {
-        await new Promise(r => window.setTimeout(r, 8));
+      // Backpressure with Android MediaCodec stall detection:
+      // if hardware encoder stops draining for > STALL_MS, abort this pass so caller retries software H.264!
+      const waitStarted = performance.now();
+      while (!abort.cancelled && !encoderError && encoder.encodeQueueSize > 6) {
+        if (performance.now() - Math.max(waitStarted, lastOutputAt) > STALL_MS) {
+          throw new Error("VideoEncoder hardware queue stalled");
+        }
+        await new Promise(r => window.setTimeout(r, 10));
       }
+
+      // Yield periodically so mobile UI and cancel button stay responsive
       const now = performance.now();
-      if (now - lastYieldAt >= 28) {
+      if (now - lastYieldAt >= 32) {
         lastYieldAt = now;
         await new Promise<void>(r => window.requestAnimationFrame(() => r()));
       }
@@ -223,9 +257,13 @@ async function encodeViaWebCodecsMp4(opts: {
     if (abort.cancelled) return null;
     if (encoderError) throw encoderError;
 
-    await encoder.flush();
+    await withTimeout(encoder.flush(), 6000, "VideoEncoder flush timed out");
     if (abort.cancelled) return null;
     encoder.close();
+
+    if (chunkCount === 0) {
+      throw new Error("VideoEncoder emitted zero chunks");
+    }
 
     muxer.finalize();
     onProgress(100);
@@ -329,10 +367,12 @@ async function encodeViaMediaRecorder(opts: {
 }
 
 /**
- * Encodes a canvas animation to a universal, iPhone-compatible standard MP4 (H.264 + fastStart moov).
- * Uses WebCodecs VideoEncoder + mp4-muxer when available (non-fragmented MP4, faster than real-time,
- * exact constant 30fps, plays natively in iOS Photos / QuickTime / KakaoTalk / Instagram),
- * and gracefully falls back to MediaRecorder on older browsers.
+ * Encodes a canvas animation to a universal, iPhone/Android/Instagram-compatible standard MP4
+ * (non-fragmented H.264 + fastStart moov).
+ * 1) Tries WebCodecs hardware H.264 first (fastest, ~1s).
+ * 2) If hardware stalls or fails (e.g. Qualcomm/Exynos Android MediaCodec quirks), automatically
+ *    retries WebCodecs software H.264 (OpenH264) so output is STILL a standard fastStart MP4.
+ * 3) Falls back to MediaRecorder only if WebCodecs is unavailable.
  */
 export async function encodeCanvasVideo(opts: {
   canvas: HTMLCanvasElement;
@@ -344,18 +384,40 @@ export async function encodeCanvasVideo(opts: {
   drawFrame: (elapsedMs: number) => void;
   onProgress: (pct: number) => void;
   abort: VideoAbortHandle;
+  onResetForRetry?: () => void;
 }): Promise<{ blob: Blob; ext: "mp4" | "webm" } | null> {
   const fps = opts.fps ?? 30;
-  const bitrate = opts.bitrate ?? 6_000_000;
+  const bitrate = opts.bitrate ?? 5_000_000;
 
+  // Attempt 1: Hardware-accelerated WebCodecs H.264
   try {
-    const wcResult = await encodeViaWebCodecsMp4({ ...opts, fps, bitrate });
-    if (wcResult || opts.abort.cancelled) return wcResult;
+    const hwResult = await encodeViaWebCodecsMp4({
+      ...opts,
+      fps,
+      bitrate,
+      hardwareAcceleration: "prefer-hardware",
+    });
+    if (hwResult || opts.abort.cancelled) return hwResult;
   } catch {
     if (opts.abort.cancelled) return null;
-    // Fall back cleanly to MediaRecorder if WebCodecs fails on a specific GPU/driver
   }
 
+  // Attempt 2: Software WebCodecs H.264 (never stalls on Android MediaCodec, still produces standard MP4!)
+  try {
+    opts.onResetForRetry?.();
+    const swResult = await encodeViaWebCodecsMp4({
+      ...opts,
+      fps,
+      bitrate,
+      hardwareAcceleration: "prefer-software",
+    });
+    if (swResult || opts.abort.cancelled) return swResult;
+  } catch {
+    if (opts.abort.cancelled) return null;
+  }
+
+  // Attempt 3: Legacy MediaRecorder fallback
+  opts.onResetForRetry?.();
   return encodeViaMediaRecorder({
     canvas: opts.canvas,
     totalMs: opts.totalMs,

@@ -32,6 +32,7 @@ import {
 import { loadNumberPref, loadPref, savePref } from "../lib/prefs";
 import { containRect, loadCorsStickerImage } from "../lib/sticker-loader";
 import {
+  align16,
   canExportVideo,
   computeVideoTimings,
   easeOutCubic,
@@ -1335,12 +1336,15 @@ export default function LifeListMap({
     const total = inFrame.length;
     setVideoState({ phase: "prep", loaded: 0, total });
 
-    // Cap resolution cleanly (<= 1440px max edge, even numbers for H.264/VP9 encoders)
+    // Multiples of 16 for 100% Android Qualcomm/Exynos/Apple H.264 hardware encoder compatibility;
+    // cap mobile max edge to 1088px so 780-1,300+ species encode smoothly without GPU stalls.
+    const isTouchMobile =
+      mobileApp || (typeof navigator !== "undefined" && /iPhone|iPad|iPod|Android/i.test(navigator.userAgent));
     const dpr = Math.min(2, window.devicePixelRatio || 1);
-    const maxEdge = 1440;
+    const maxEdge = isTouchMobile ? 1088 : 1280;
     const rawScale = Math.min(dpr, maxEdge / Math.max(cssSize.x, cssSize.y));
-    const outW = Math.max(2, Math.round((cssSize.x * rawScale) / 2) * 2);
-    const outH = Math.max(2, Math.round((cssSize.y * rawScale) / 2) * 2);
+    const outW = align16(cssSize.x * rawScale);
+    const outH = align16(cssSize.y * rawScale);
     const sx = outW / cssSize.x;
     const sy = outH / cssSize.y;
 
@@ -1350,24 +1354,32 @@ export default function LifeListMap({
       py: number;
       sizePx: number;
       sprite: HTMLCanvasElement | null;
+      owned: boolean;
       startMs: number;
       settled: boolean;
       extraRotSign: number;
     };
 
     const spritesToClean: HTMLCanvasElement[] = [];
+    let baseMapCanvas: HTMLCanvasElement | null = null;
     let settledCanvas: HTMLCanvasElement | null = null;
 
     try {
-      // 1. Render exact current basemap tiles onto settledCanvas (handles fractional zoom & Pacific wrap!)
+      // 1. Render exact current basemap tiles onto baseMapCanvas (handles fractional zoom & Pacific wrap!)
+      baseMapCanvas = document.createElement("canvas");
+      baseMapCanvas.width = outW;
+      baseMapCanvas.height = outH;
+      const baseMapCtx = baseMapCanvas.getContext("2d");
+      if (!baseMapCtx) throw new Error("Base map canvas context unavailable");
+
       settledCanvas = document.createElement("canvas");
       settledCanvas.width = outW;
       settledCanvas.height = outH;
       const settledCtx = settledCanvas.getContext("2d");
       if (!settledCtx) throw new Error("Canvas context unavailable");
 
-      settledCtx.fillStyle = "#e6edf1";
-      settledCtx.fillRect(0, 0, outW, outH);
+      baseMapCtx.fillStyle = "#e6edf1";
+      baseMapCtx.fillRect(0, 0, outW, outH);
 
       const zoom = map.getZoom();
       const cfg = MAP_STYLES[mapStyle];
@@ -1400,14 +1412,14 @@ export default function LifeListMap({
               .then(img => img ?? (mapStyle !== "blank" ? loadCorsMapTile(fallbackUrl) : null))
               .then(img => {
                 if (!img || abort.cancelled) return;
-                settledCtx.save();
+                baseMapCtx.save();
                 if (mapStyle === "soft") {
-                  settledCtx.filter = "saturate(0.42) brightness(1.06) contrast(0.92)";
+                  baseMapCtx.filter = "saturate(0.42) brightness(1.06) contrast(0.92)";
                 }
-                settledCtx.imageSmoothingEnabled = true;
-                settledCtx.imageSmoothingQuality = "high";
-                settledCtx.drawImage(img, dx, dy, dw, dh);
-                settledCtx.restore();
+                baseMapCtx.imageSmoothingEnabled = true;
+                baseMapCtx.imageSmoothingQuality = "high";
+                baseMapCtx.drawImage(img, dx, dy, dw, dh);
+                baseMapCtx.restore();
                 img.src = "";
               }),
           );
@@ -1422,9 +1434,10 @@ export default function LifeListMap({
       let lastProgAt = 0;
       const birds: AnimBird[] = new Array(total);
       const mapSpriteCache = spriteCacheRef.current;
+      const maxSpritePx = isTouchMobile ? 144 : 200;
 
       const spriteJobs = inFrame.map((entry, idx) => {
-        const spPx = Math.max(24, Math.min(240, Math.ceil(entry.sizePx * sx * 1.12)));
+        const spPx = Math.max(24, Math.min(maxSpritePx, Math.ceil(entry.sizePx * sx * 1.08)));
         const finishBird = (sprite: HTMLCanvasElement | null, owned: boolean) => {
           if (owned && sprite) spritesToClean.push(sprite);
           const frac = total > 1 ? idx / (total - 1) : 0;
@@ -1434,6 +1447,7 @@ export default function LifeListMap({
             py: entry.py,
             sizePx: entry.sizePx,
             sprite,
+            owned,
             startMs: INTRO_MS + frac * REVEAL_MS,
             settled: false,
             extraRotSign: idx % 2 === 0 ? -1 : 1,
@@ -1481,12 +1495,22 @@ export default function LifeListMap({
       await Promise.all([...tileJobs, ...spriteJobs]);
       if (abort.cancelled) return;
 
+      const resetPlaybackState = () => {
+        settledCtx.setTransform(1, 0, 0, 1, 0, 0);
+        settledCtx.drawImage(baseMapCanvas!, 0, 0);
+        for (let i = 0; i < birds.length; i++) {
+          birds[i].settled = false;
+        }
+      };
+      resetPlaybackState();
+
       // 3. Setup live output canvas
       outCanvas.width = outW;
       outCanvas.height = outH;
       const outCtx = outCanvas.getContext("2d");
       if (!outCtx) throw new Error("Output canvas context unavailable");
 
+      // Draw cleanly WITHOUT per-frame ctx.shadowBlur (shadowBlur on 780+ animated birds stalls mobile GPUs!)
       const drawBirdOn = (
         ctx: CanvasRenderingContext2D,
         b: AnimBird,
@@ -1499,9 +1523,6 @@ export default function LifeListMap({
         ctx.translate(b.px, b.py);
         if (rotDeg) ctx.rotate((rotDeg * Math.PI) / 180);
         if (scaleFactor !== 1) ctx.scale(scaleFactor, scaleFactor);
-        ctx.shadowColor = "rgba(15, 34, 48, 0.34)";
-        ctx.shadowBlur = 4;
-        ctx.shadowOffsetY = 2;
         if (b.sprite) {
           ctx.imageSmoothingEnabled = true;
           ctx.imageSmoothingQuality = "high";
@@ -1590,11 +1611,6 @@ export default function LifeListMap({
           latest = b;
           if (!b.settled && elapsed >= b.startMs + POP_MS) {
             drawBirdOn(settledCtx, b, 1, 1, 0);
-            if (b.sprite && spritesToClean.includes(b.sprite)) {
-              b.sprite.width = 0;
-              b.sprite.height = 0;
-            }
-            b.sprite = null;
             b.settled = true;
           }
         }
@@ -1626,10 +1642,11 @@ export default function LifeListMap({
         height: outH,
         totalMs: TOTAL_MS,
         fps: 30,
-        bitrate: 6_000_000,
+        bitrate: isTouchMobile ? 4_500_000 : 6_000_000,
         drawFrame,
         onProgress: progress => setVideoState({ phase: "record", progress }),
         abort,
+        onResetForRetry: resetPlaybackState,
       });
 
       if (abort.cancelled || !encoded || !encoded.blob.size) return;
@@ -1639,8 +1656,6 @@ export default function LifeListMap({
       const safeTag = regionTag.replace(/[\\/:*?"<>|]/g, "-");
       const filename = `LiferAtlas-지도_${safeTag}.${ext}`;
       const blobUrl = URL.createObjectURL(blob);
-      const isTouchMobile =
-        mobileApp || (typeof navigator !== "undefined" && /iPhone|iPad|iPod|Android/i.test(navigator.userAgent));
 
       if (isTouchMobile) {
         const file = new File([blob], filename, { type: blob.type || `video/${ext}` });
@@ -1668,6 +1683,10 @@ export default function LifeListMap({
       for (const sp of spritesToClean) {
         sp.width = 0;
         sp.height = 0;
+      }
+      if (baseMapCanvas) {
+        baseMapCanvas.width = 0;
+        baseMapCanvas.height = 0;
       }
       if (settledCanvas) {
         settledCanvas.width = 0;
