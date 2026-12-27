@@ -1,10 +1,12 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
 import {
   Bird,
   Check,
+  Download,
   ExternalLink,
+  Film,
   Filter,
   Layers,
   LocateFixed,
@@ -12,7 +14,9 @@ import {
   Maximize2,
   Minimize2,
   RotateCcw,
+  Share2,
   SlidersHorizontal,
+  Square,
   X,
 } from "lucide-react";
 import { loadStickerDict, stickerUrlsForCode, type StickerDict } from "./bird-stickers";
@@ -27,6 +31,17 @@ import {
 } from "../lib/species-sizes";
 import { loadNumberPref, loadPref, savePref } from "../lib/prefs";
 import { containRect, loadCorsStickerImage } from "../lib/sticker-loader";
+import {
+  canExportVideo,
+  computeVideoTimings,
+  easeOutCubic,
+  encodeCanvasVideo,
+  popScaleCurve,
+  shareFileIfPossible,
+  triggerBlobDownload,
+  type VideoAbortHandle,
+} from "../lib/video-export";
+import { VideoDurationDialog } from "./video-duration-dialog";
 import type { SummarySpecies } from "./lifelist-summary";
 
 const CANVAS_MODE_THRESHOLD = 150;
@@ -190,6 +205,52 @@ function toPacificLon(lon: number): number {
   return wrapped;
 }
 
+type MapVideoState =
+  | { phase: "prep"; loaded: number; total: number }
+  | { phase: "record"; progress: number };
+
+type SavedMapVideo = {
+  url: string;
+  file: File;
+  filename: string;
+};
+
+function loadCorsMapTile(url: string): Promise<HTMLImageElement | null> {
+  return new Promise(resolve => {
+    const img = new Image();
+    img.crossOrigin = "anonymous";
+    img.onload = () => resolve(img);
+    img.onerror = () => resolve(null);
+    img.src = url;
+  });
+}
+
+function buildTileUrl(cfg: { url: string; subdomains?: string }, z: number, x: number, y: number): string {
+  const subs = cfg.subdomains;
+  const s = subs ? subs[Math.abs(x + y) % subs.length] : "a";
+  return cfg.url
+    .replace("{s}", s)
+    .replace("{z}", String(z))
+    .replace("{x}", String(x))
+    .replace("{y}", String(y));
+}
+
+function drawRoundedRectPath(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) {
+  const rr = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + rr, y);
+  ctx.arcTo(x + w, y, x + w, y + h, rr);
+  ctx.arcTo(x + w, y + h, x, y + h, rr);
+  ctx.arcTo(x, y + h, x, y, rr);
+  ctx.arcTo(x, y, x + w, y, rr);
+  ctx.closePath();
+}
+
+function formatHudDate(iso?: string): string {
+  if (!iso || !/^\d{4}-\d{2}-\d{2}$/.test(iso)) return "";
+  return iso.replaceAll("-", ".");
+}
+
 type Cluster = {
   id: string;
   lat: number;
@@ -270,6 +331,51 @@ export default function LifeListMap({
   const [selectedCluster, setSelectedCluster] = useState<Cluster | null>(null);
   const [failed, setFailed] = useState(false);
   const [mapViewTick, setMapViewTick] = useState(0);
+  const [videoState, setVideoState] = useState<MapVideoState | null>(null);
+  const [videoModalOpen, setVideoModalOpen] = useState(false);
+  const [videoDurationSec, setVideoDurationSec] = useState(() =>
+    Math.round(loadNumberPref("map.videoDurationSec", 10, 3, 60)),
+  );
+  const [savedVideo, setSavedVideo] = useState<SavedMapVideo | null>(null);
+  const videoCanvasRef = useRef<HTMLCanvasElement>(null);
+  const videoSaveDialogRef = useRef<HTMLDialogElement>(null);
+  const videoAbortRef = useRef<VideoAbortHandle | null>(null);
+
+  const closeVideoSaveDialog = useCallback(() => {
+    setSavedVideo(prev => {
+      if (prev) {
+        try {
+          URL.revokeObjectURL(prev.url);
+        } catch {}
+      }
+      return null;
+    });
+  }, []);
+
+  useEffect(() => {
+    const el = videoSaveDialogRef.current;
+    if (!el) return;
+    if (savedVideo && !el.open) el.showModal();
+    else if (!savedVideo && el.open) el.close();
+  }, [savedVideo]);
+
+  useEffect(() => {
+    return () => {
+      if (videoAbortRef.current) {
+        videoAbortRef.current.cancelled = true;
+        videoAbortRef.current.stop?.();
+        videoAbortRef.current = null;
+      }
+      setSavedVideo(prev => {
+        if (prev) {
+          try {
+            URL.revokeObjectURL(prev.url);
+          } catch {}
+        }
+        return null;
+      });
+    };
+  }, []);
 
   useEffect(() => {
     const el = familyDialogRef.current;
@@ -295,6 +401,10 @@ export default function LifeListMap({
   }, []);
 
   useEffect(() => {
+    savePref("map.videoDurationSec", videoDurationSec);
+  }, [videoDurationSec]);
+
+  useEffect(() => {
     const syncNative = () => {
       if (!document.fullscreenElement && panelRef.current?.dataset.nativeFs === "1") {
         delete panelRef.current.dataset.nativeFs;
@@ -303,7 +413,7 @@ export default function LifeListMap({
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        if (familyModalOpen || styleModalOpen) return;
+        if (familyModalOpen || styleModalOpen || videoModalOpen) return;
         if (groupMenuOpen) {
           setGroupMenuOpen(false);
           return;
@@ -321,7 +431,7 @@ export default function LifeListMap({
       document.removeEventListener("fullscreenchange", syncNative);
       window.removeEventListener("keydown", onKey);
     };
-  }, [fullscreen, familyModalOpen, styleModalOpen, settingsOpen, groupMenuOpen, onFullscreenChange, onCloseSettings]);
+  }, [fullscreen, familyModalOpen, styleModalOpen, videoModalOpen, settingsOpen, groupMenuOpen, onFullscreenChange, onCloseSettings]);
 
   // Sync browser Fullscreen API when fullscreen prop changes
   useEffect(() => {
@@ -1146,6 +1256,434 @@ export default function LifeListMap({
     setHoverGap(DEFAULT_HOVER_GAP);
   }
 
+  function cancelMapVideo() {
+    if (videoAbortRef.current) {
+      videoAbortRef.current.cancelled = true;
+      videoAbortRef.current.stop?.();
+      videoAbortRef.current = null;
+    }
+    setVideoState(null);
+  }
+
+  async function downloadMapVideo(durationSec = videoDurationSec) {
+    if (videoState) return;
+    const map = mapRef.current;
+    const outCanvas = videoCanvasRef.current;
+    if (!map || !outCanvas || !canExportVideo(outCanvas)) {
+      alert("현재 브라우저에서는 영상 저장을 지원하지 않습니다. 최신 Chrome 또는 Safari에서 이용해 주세요.");
+      return;
+    }
+    if (!located.length) return;
+
+    const abort: VideoAbortHandle = { cancelled: false };
+    videoAbortRef.current = abort;
+
+    setSelectedCluster(null);
+    setGroupMenuOpen(false);
+
+    // On mobile, close the bottom-half settings dock first so the map records full-screen!
+    const isNarrowMobile = typeof window !== "undefined" && window.innerWidth <= 640;
+    if (isNarrowMobile && settingsOpen) {
+      onCloseSettings?.();
+      await new Promise(r => window.setTimeout(r, 200));
+      if (abort.cancelled) return;
+      map.invalidateSize({ animate: false });
+      await new Promise(r => window.setTimeout(r, 80));
+      if (abort.cancelled) return;
+    }
+
+    const cssSize = map.getSize();
+    if (cssSize.x <= 0 || cssSize.y <= 0) {
+      videoAbortRef.current = null;
+      return;
+    }
+
+    const birdSizePx = (sp: SummarySpecies) => {
+      const cm = speciesSizeCm(sizes, sp.code, refSizeCm);
+      const factor = relativeSizeFactor(cm, refSizeCm, sizeWeight);
+      return Math.max(14, Math.min(360, Math.round(stickerSize * factor)));
+    };
+
+    const margin = Math.min(90, stickerSize);
+    const inFrame: { item: SummarySpecies; px: number; py: number; sizePx: number }[] = [];
+    for (const { item, point } of located) {
+      const pt = map.latLngToContainerPoint([point.lat, point.lon]);
+      if (
+        pt.x >= -margin &&
+        pt.x <= cssSize.x + margin &&
+        pt.y >= -margin &&
+        pt.y <= cssSize.y + margin
+      ) {
+        inFrame.push({ item, px: pt.x, py: pt.y, sizePx: birdSizePx(item) });
+      }
+    }
+
+    if (!inFrame.length) {
+      videoAbortRef.current = null;
+      alert("현재 지도 화면 안에 표시할 관찰 기록이 없습니다. 화면 맞춤 후 다시 시도해 주세요.");
+      return;
+    }
+
+    // Chronological order: earliest lifer first → latest lifer last; undated at end
+    inFrame.sort((a, b) => {
+      const ad = a.item.date || "9999-99-99";
+      const bd = b.item.date || "9999-99-99";
+      if (ad !== bd) return ad.localeCompare(bd);
+      return a.item.order - b.item.order;
+    });
+
+    const total = inFrame.length;
+    setVideoState({ phase: "prep", loaded: 0, total });
+
+    // Cap resolution cleanly (<= 1440px max edge, even numbers for H.264/VP9 encoders)
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const maxEdge = 1440;
+    const rawScale = Math.min(dpr, maxEdge / Math.max(cssSize.x, cssSize.y));
+    const outW = Math.max(2, Math.round((cssSize.x * rawScale) / 2) * 2);
+    const outH = Math.max(2, Math.round((cssSize.y * rawScale) / 2) * 2);
+    const sx = outW / cssSize.x;
+    const sy = outH / cssSize.y;
+
+    type AnimBird = {
+      item: SummarySpecies;
+      px: number;
+      py: number;
+      sizePx: number;
+      sprite: HTMLCanvasElement | null;
+      startMs: number;
+      settled: boolean;
+      extraRotSign: number;
+    };
+
+    const spritesToClean: HTMLCanvasElement[] = [];
+    let settledCanvas: HTMLCanvasElement | null = null;
+
+    try {
+      // 1. Render exact current basemap tiles onto settledCanvas (handles fractional zoom & Pacific wrap!)
+      settledCanvas = document.createElement("canvas");
+      settledCanvas.width = outW;
+      settledCanvas.height = outH;
+      const settledCtx = settledCanvas.getContext("2d");
+      if (!settledCtx) throw new Error("Canvas context unavailable");
+
+      settledCtx.fillStyle = "#e6edf1";
+      settledCtx.fillRect(0, 0, outW, outH);
+
+      const zoom = map.getZoom();
+      const cfg = MAP_STYLES[mapStyle];
+      const maxNative = cfg.maxNativeZoom ?? cfg.maxZoom;
+      const tileZ = Math.max(0, Math.min(maxNative, Math.round(zoom)));
+      const tileScale = Math.pow(2, zoom - tileZ);
+      const tileCssSize = 256 * tileScale;
+      const nTiles = 1 << tileZ;
+      const pxBounds = map.getPixelBounds();
+      const originX = pxBounds.min?.x ?? 0;
+      const originY = pxBounds.min?.y ?? 0;
+
+      const txMin = Math.floor(originX / tileCssSize);
+      const txMax = Math.floor((originX + cssSize.x - 1) / tileCssSize);
+      const tyMin = Math.max(0, Math.floor(originY / tileCssSize));
+      const tyMax = Math.min(nTiles - 1, Math.floor((originY + cssSize.y - 1) / tileCssSize));
+
+      const tileJobs: Promise<void>[] = [];
+      for (let ty = tyMin; ty <= tyMax; ty++) {
+        for (let tx = txMin; tx <= txMax; tx++) {
+          const wrappedX = ((tx % nTiles) + nTiles) % nTiles;
+          const url = buildTileUrl(cfg, tileZ, wrappedX, ty);
+          const fallbackUrl = buildTileUrl(MAP_STYLES.blank, Math.min(tileZ, MAP_STYLES.blank.maxZoom), wrappedX, ty);
+          const dx = (tx * tileCssSize - originX) * sx;
+          const dy = (ty * tileCssSize - originY) * sy;
+          const dw = tileCssSize * sx + 0.6;
+          const dh = tileCssSize * sy + 0.6;
+          tileJobs.push(
+            loadCorsMapTile(url)
+              .then(img => img ?? (mapStyle !== "blank" ? loadCorsMapTile(fallbackUrl) : null))
+              .then(img => {
+                if (!img || abort.cancelled) return;
+                settledCtx.save();
+                if (mapStyle === "soft") {
+                  settledCtx.filter = "saturate(0.42) brightness(1.06) contrast(0.92)";
+                }
+                settledCtx.imageSmoothingEnabled = true;
+                settledCtx.imageSmoothingQuality = "high";
+                settledCtx.drawImage(img, dx, dy, dw, dh);
+                settledCtx.restore();
+                img.src = "";
+              }),
+          );
+        }
+      }
+
+      // 2. Simultaneously preload & shrink all chronological bird stickers into tiny sprites
+      const { totalMs: TOTAL_MS, introMs: INTRO_MS, revealMs: REVEAL_MS, popMs: POP_MS } =
+        computeVideoTimings(durationSec);
+
+      let loadedCount = 0;
+      let lastProgAt = 0;
+      const birds: AnimBird[] = new Array(total);
+      const mapSpriteCache = spriteCacheRef.current;
+
+      const spriteJobs = inFrame.map((entry, idx) => {
+        const spPx = Math.max(24, Math.min(240, Math.ceil(entry.sizePx * sx * 1.12)));
+        const finishBird = (sprite: HTMLCanvasElement | null, owned: boolean) => {
+          if (owned && sprite) spritesToClean.push(sprite);
+          const frac = total > 1 ? idx / (total - 1) : 0;
+          birds[idx] = {
+            item: entry.item,
+            px: entry.px,
+            py: entry.py,
+            sizePx: entry.sizePx,
+            sprite,
+            startMs: INTRO_MS + frac * REVEAL_MS,
+            settled: false,
+            extraRotSign: idx % 2 === 0 ? -1 : 1,
+          };
+          loadedCount++;
+          const now = performance.now();
+          if (loadedCount === total || now - lastProgAt > 80) {
+            lastProgAt = now;
+            setVideoState({ phase: "prep", loaded: loadedCount, total });
+          }
+        };
+
+        // Reuse already-cached map sprite when available & crisp enough (huge speedup for 700-1,000+ birds!)
+        const cached = mapSpriteCache.get(entry.item.key);
+        if (cached && cached.width >= spPx * 0.85) {
+          finishBird(cached, false);
+          return Promise.resolve();
+        }
+
+        const urls = dict ? stickerUrlsForCode(dict, entry.item.code) : null;
+        const p = urls ? loadCorsStickerImage(urls.cdnUrl, urls.rawUrl) : Promise.resolve(null);
+        return p.then(img => {
+          if (abort.cancelled) {
+            if (img) img.src = "";
+            return;
+          }
+          let sprite: HTMLCanvasElement | null = null;
+          if (img && img.naturalWidth > 0 && img.naturalHeight > 0) {
+            sprite = document.createElement("canvas");
+            sprite.width = spPx;
+            sprite.height = spPx;
+            const sctx = sprite.getContext("2d");
+            if (sctx) {
+              const fit = containRect(img.naturalWidth, img.naturalHeight, spPx);
+              sctx.imageSmoothingEnabled = true;
+              sctx.imageSmoothingQuality = "high";
+              sctx.drawImage(img, fit.x, fit.y, fit.w, fit.h);
+            }
+            img.src = "";
+          }
+          finishBird(sprite, true);
+        });
+      });
+
+      await Promise.all([...tileJobs, ...spriteJobs]);
+      if (abort.cancelled) return;
+
+      // 3. Setup live output canvas
+      outCanvas.width = outW;
+      outCanvas.height = outH;
+      const outCtx = outCanvas.getContext("2d");
+      if (!outCtx) throw new Error("Output canvas context unavailable");
+
+      const drawBirdOn = (
+        ctx: CanvasRenderingContext2D,
+        b: AnimBird,
+        scaleFactor: number,
+        alpha: number,
+        rotDeg: number,
+      ) => {
+        ctx.save();
+        ctx.globalAlpha = alpha;
+        ctx.translate(b.px, b.py);
+        if (rotDeg) ctx.rotate((rotDeg * Math.PI) / 180);
+        if (scaleFactor !== 1) ctx.scale(scaleFactor, scaleFactor);
+        ctx.shadowColor = "rgba(15, 34, 48, 0.34)";
+        ctx.shadowBlur = 4;
+        ctx.shadowOffsetY = 2;
+        if (b.sprite) {
+          ctx.imageSmoothingEnabled = true;
+          ctx.imageSmoothingQuality = "high";
+          ctx.drawImage(b.sprite, -b.sizePx / 2, -b.sizePx / 2, b.sizePx, b.sizePx);
+        } else {
+          ctx.fillStyle = "#087e72";
+          ctx.beginPath();
+          ctx.arc(0, 0, Math.max(7, b.sizePx * 0.24), 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = "#ffffff";
+          ctx.lineWidth = 2;
+          ctx.stroke();
+        }
+        ctx.restore();
+      };
+
+      const drawHud = (revealedCount: number, latest: AnimBird | null) => {
+        outCtx.setTransform(sx, 0, 0, sy, 0, 0);
+        const padX = 12;
+        const padY = 12;
+        const dateText = formatHudDate(latest?.item.date) || (year ? `${year}년` : "LiferAtlas");
+        const countText = `${revealedCount}종`;
+        const subText = latest ? latest.item.displayName : "관찰 기록 타임랩스";
+
+        outCtx.save();
+        outCtx.font = "800 15px Arial, 'Noto Sans CJK KR', sans-serif";
+        const dateW = outCtx.measureText(dateText).width;
+        outCtx.font = "800 15px Arial, 'Noto Sans CJK KR', sans-serif";
+        const countW = outCtx.measureText(countText).width;
+        outCtx.font = "600 11.5px Arial, 'Noto Sans CJK KR', sans-serif";
+        const subW = Math.min(180, outCtx.measureText(subText).width);
+
+        const boxW = Math.max(dateW + countW + 38, subW + 24, 138);
+        const boxH = 48;
+
+        outCtx.shadowColor = "rgba(15, 34, 48, 0.16)";
+        outCtx.shadowBlur = 12;
+        outCtx.shadowOffsetY = 3;
+        drawRoundedRectPath(outCtx, padX, padY, boxW, boxH, 11);
+        outCtx.fillStyle = "rgba(255, 255, 255, 0.90)";
+        outCtx.fill();
+        outCtx.shadowColor = "transparent";
+        outCtx.strokeStyle = "rgba(204, 218, 224, 0.95)";
+        outCtx.lineWidth = 1;
+        outCtx.stroke();
+
+        // Date (top-left)
+        outCtx.textBaseline = "middle";
+        outCtx.textAlign = "left";
+        outCtx.font = "800 14.5px Arial, 'Noto Sans CJK KR', sans-serif";
+        outCtx.fillStyle = "#163042";
+        outCtx.fillText(dateText, padX + 12, padY + 17);
+
+        // Cumulative count (top-right teal)
+        outCtx.textAlign = "right";
+        outCtx.font = "800 14.5px Arial, 'Noto Sans CJK KR', sans-serif";
+        outCtx.fillStyle = "#087e72";
+        outCtx.fillText(countText, padX + boxW - 12, padY + 17);
+
+        // Latest species name (bottom-left)
+        outCtx.textAlign = "left";
+        outCtx.font = "600 11.5px Arial, 'Noto Sans CJK KR', sans-serif";
+        outCtx.fillStyle = "#526a79";
+        const clippedSub = subText.length > 22 ? subText.slice(0, 21) + "…" : subText;
+        outCtx.fillText(clippedSub, padX + 12, padY + 35, boxW - 24);
+
+        // Subtle watermark bottom-right
+        outCtx.textAlign = "right";
+        outCtx.textBaseline = "bottom";
+        outCtx.font = "700 10px Arial, 'Noto Sans CJK KR', sans-serif";
+        outCtx.fillStyle = "rgba(22, 48, 66, 0.62)";
+        outCtx.fillText("LiferAtlas", cssSize.x - 10, cssSize.y - 8);
+        outCtx.restore();
+      };
+
+      const drawFrame = (elapsed: number) => {
+        let revealedCount = 0;
+        let latest: AnimBird | null = null;
+
+        // Permanently stamp finished birds onto settledCanvas (later birds naturally cover earlier ones!)
+        settledCtx.setTransform(sx, 0, 0, sy, 0, 0);
+        for (let i = 0; i < birds.length; i++) {
+          const b = birds[i];
+          if (elapsed < b.startMs) break;
+          revealedCount++;
+          latest = b;
+          if (!b.settled && elapsed >= b.startMs + POP_MS) {
+            drawBirdOn(settledCtx, b, 1, 1, 0);
+            if (b.sprite && spritesToClean.includes(b.sprite)) {
+              b.sprite.width = 0;
+              b.sprite.height = 0;
+            }
+            b.sprite = null;
+            b.settled = true;
+          }
+        }
+
+        // Blit basemap + all settled birds in one draw call
+        outCtx.setTransform(1, 0, 0, 1, 0, 0);
+        outCtx.drawImage(settledCanvas!, 0, 0);
+
+        // Draw currently popping-in birds on top
+        outCtx.setTransform(sx, 0, 0, sy, 0, 0);
+        for (let i = 0; i < birds.length; i++) {
+          const b = birds[i];
+          if (elapsed < b.startMs) break;
+          if (b.settled) continue;
+          const u = Math.max(0, Math.min(1, (elapsed - b.startMs) / POP_MS));
+          const alpha = Math.min(1, u * 2.5);
+          const popScale = popScaleCurve(u);
+          const extraRot = (1 - easeOutCubic(u)) * 10 * b.extraRotSign;
+          drawBirdOn(outCtx, b, popScale, alpha, extraRot);
+        }
+
+        drawHud(revealedCount, latest);
+      };
+
+      setVideoState({ phase: "record", progress: 0 });
+      const encoded = await encodeCanvasVideo({
+        canvas: outCanvas,
+        width: outW,
+        height: outH,
+        totalMs: TOTAL_MS,
+        fps: 30,
+        bitrate: 6_000_000,
+        drawFrame,
+        onProgress: progress => setVideoState({ phase: "record", progress }),
+        abort,
+      });
+
+      if (abort.cancelled || !encoded || !encoded.blob.size) return;
+
+      const { blob, ext } = encoded;
+      const regionTag = [country || "전세계", year ? `${year}년` : ""].filter(Boolean).join("-");
+      const safeTag = regionTag.replace(/[\\/:*?"<>|]/g, "-");
+      const filename = `LiferAtlas-지도_${safeTag}.${ext}`;
+      const blobUrl = URL.createObjectURL(blob);
+      const isTouchMobile =
+        mobileApp || (typeof navigator !== "undefined" && /iPhone|iPad|iPod|Android/i.test(navigator.userAgent));
+
+      if (isTouchMobile) {
+        const file = new File([blob], filename, { type: blob.type || `video/${ext}` });
+        const shared = await shareFileIfPossible(file, filename);
+        if (shared) {
+          URL.revokeObjectURL(blobUrl);
+        } else {
+          setSavedVideo(prev => {
+            if (prev) {
+              try {
+                URL.revokeObjectURL(prev.url);
+              } catch {}
+            }
+            return { url: blobUrl, file, filename };
+          });
+        }
+      } else {
+        triggerBlobDownload(blobUrl, filename);
+      }
+    } catch {
+      if (!abort.cancelled) {
+        alert("지도 영상 저장 중 오류가 발생했습니다.");
+      }
+    } finally {
+      for (const sp of spritesToClean) {
+        sp.width = 0;
+        sp.height = 0;
+      }
+      if (settledCanvas) {
+        settledCanvas.width = 0;
+        settledCanvas.height = 0;
+      }
+      if (outCanvas) {
+        outCanvas.width = 0;
+        outCanvas.height = 0;
+      }
+      if (videoAbortRef.current === abort) {
+        videoAbortRef.current = null;
+      }
+      setVideoState(null);
+    }
+  }
+
   const groupControlsContent = (
     <div className="map-group-settings">
       <div className="settings-group-block">
@@ -1272,11 +1810,29 @@ export default function LifeListMap({
             <Layers size={14} />그룹 설정
           </button>
 
-          <button type="button" onClick={fitView} disabled={!located.length}>
+          <button type="button" onClick={fitView} disabled={!located.length || Boolean(videoState)}>
             <LocateFixed size={14} />화면 맞춤
           </button>
 
-          <button type="button" aria-pressed={fullscreen} onClick={() => onFullscreenChange(!fullscreen)}>
+          {videoState ? (
+            <button type="button" className="danger-ghost" onClick={cancelMapVideo}>
+              <Square size={13} />녹화 취소
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="poster-video-btn"
+              disabled={!located.length}
+              onClick={() => {
+                setGroupMenuOpen(false);
+                setVideoModalOpen(true);
+              }}
+            >
+              <Film size={14} />영상 저장
+            </button>
+          )}
+
+          <button type="button" aria-pressed={fullscreen} disabled={Boolean(videoState)} onClick={() => onFullscreenChange(!fullscreen)}>
             {fullscreen ? (
               <>
                 <Minimize2 size={14} />전체 화면 닫기
@@ -1294,6 +1850,31 @@ export default function LifeListMap({
 
       <div className="lifelist-map-stage" data-map-style={mapStyle}>
         <div ref={host} className="lifelist-map-canvas" />
+
+        <canvas
+          ref={videoCanvasRef}
+          className="map-video-canvas"
+          data-active={videoState?.phase === "record" ? "true" : undefined}
+          aria-hidden="true"
+        />
+
+        {videoState && (
+          <div className="map-rec-overlay" role="status" aria-live="polite">
+            <div className="poster-rec-pill map-rec-pill">
+              {videoState.phase === "prep" ? (
+                <>준비 중 {videoState.loaded} / {videoState.total}</>
+              ) : (
+                <>
+                  <span className="poster-rec-dot" aria-hidden="true" />
+                  녹화 중 {videoState.progress}%
+                </>
+              )}
+            </div>
+            <button type="button" className="map-rec-cancel-btn" onClick={cancelMapVideo}>
+              <Square size={11} />취소
+            </button>
+          </div>
+        )}
 
         {/* Fullscreen minimal floating icon controls (Mobile always, Desktop when settings bar is closed) */}
         {fullscreen && (
@@ -1480,17 +2061,85 @@ export default function LifeListMap({
 
             {groupControlsContent}
 
-            <button
-              type="button"
-              className="settings-fit-btn"
-              disabled={!located.length}
-              onClick={fitView}
-            >
-              <LocateFixed size={15} />화면 맞춤
-            </button>
+            <div className="settings-action-row">
+              <button
+                type="button"
+                className="settings-fit-btn"
+                disabled={!located.length || Boolean(videoState)}
+                onClick={fitView}
+              >
+                <LocateFixed size={15} />화면 맞춤
+              </button>
+              <button
+                type="button"
+                className="settings-fit-btn settings-video-btn"
+                disabled={!located.length || Boolean(videoState)}
+                onClick={() => setVideoModalOpen(true)}
+              >
+                <Film size={15} />영상 저장
+              </button>
+            </div>
           </div>
         </div>
       )}
+
+      {/* Map Video Duration Picker Modal */}
+      <VideoDurationDialog
+        open={videoModalOpen}
+        title="지도 영상 저장"
+        speciesCount={located.length}
+        durationSec={videoDurationSec}
+        onDurationChange={setVideoDurationSec}
+        onClose={() => setVideoModalOpen(false)}
+        onStart={sec => {
+          void downloadMapVideo(sec);
+        }}
+      />
+
+      {/* Mobile / iOS Map Video Save & Share Modal */}
+      <dialog
+        ref={videoSaveDialogRef}
+        className="poster-save-dialog"
+        aria-label="지도 영상 저장"
+        onClose={closeVideoSaveDialog}
+        onClick={e => {
+          if (e.target === e.currentTarget) closeVideoSaveDialog();
+        }}
+      >
+        {savedVideo && (
+          <>
+            <header className="row poster-save-head">
+              <h2>지도 영상 저장</h2>
+              <button type="button" className="plain" aria-label="닫기" onClick={closeVideoSaveDialog}>
+                <X size={18} />
+              </button>
+            </header>
+            <div className="poster-save-preview">
+              <video src={savedVideo.url} controls autoPlay loop muted playsInline />
+            </div>
+            <p className="poster-save-tip">
+              아래 <b>공유 / 사진에 저장</b> 또는 <b>파일 다운로드</b>로 영상을 저장할 수 있습니다.
+            </p>
+            <div className="poster-save-actions">
+              {typeof navigator !== "undefined" && typeof navigator.share === "function" && (
+                <button
+                  type="button"
+                  className="primary"
+                  onClick={async () => {
+                    const ok = await shareFileIfPossible(savedVideo.file, savedVideo.filename);
+                    if (ok) closeVideoSaveDialog();
+                  }}
+                >
+                  <Share2 size={15} />공유 / 사진에 저장
+                </button>
+              )}
+              <a className="poster-save-download-btn" href={savedVideo.url} download={savedVideo.filename}>
+                <Download size={15} />파일 다운로드
+              </a>
+            </div>
+          </>
+        )}
+      </dialog>
 
       {/* Map Style Picker Modal Dialog */}
       <dialog

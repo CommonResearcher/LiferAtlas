@@ -1627,7 +1627,8 @@ dialog.bird-preview {
   overflow: hidden;
 }
 
-.poster-save-preview img {
+.poster-save-preview img,
+.poster-save-preview video {
   display: block;
   max-width: 100%;
   max-height: calc(52dvh - 20px);
@@ -1636,6 +1637,168 @@ dialog.bird-preview {
   border-radius: 8px;
   box-shadow: 0 4px 16px rgba(16, 35, 52, 0.14);
   -webkit-touch-callout: default;
+}
+
+.poster-video-canvas {
+  display: none;
+  position: absolute;
+  inset: 0;
+  z-index: 35;
+  pointer-events: none;
+}
+
+.poster-video-canvas[data-active="true"] {
+  display: block;
+}
+
+.poster-video-btn {
+  color: #086859;
+  background: #effaf7;
+  border-color: #b7ded5;
+}
+
+.poster-rec-pill {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 45;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: rgba(20, 34, 46, 0.84);
+  color: #ffffff;
+  font-size: 0.75rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.01em;
+  box-shadow: 0 4px 14px rgba(15, 28, 40, 0.25);
+  pointer-events: none;
+}
+
+.poster-rec-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #ff4d4f;
+  animation: poster-rec-pulse 1s ease-in-out infinite;
+}
+
+@keyframes poster-rec-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+
+/* Video Duration Picker Dialog */
+.video-duration-dialog {
+  width: min(380px, 92vw);
+  padding: 18px 20px;
+  border-radius: 16px;
+}
+
+.video-duration-head {
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.video-duration-head h2 {
+  font-size: 1.0625rem;
+  color: #163042;
+}
+
+.video-duration-head small {
+  display: block;
+  font-size: 0.75rem;
+  color: #5b7182;
+  margin-top: 2px;
+}
+
+.video-duration-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.video-duration-presets {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.video-duration-presets button {
+  height: 36px;
+  padding: 0 4px;
+  font-size: 0.8125rem;
+  font-weight: 700;
+  border-radius: 9px;
+  background: #f5f9fa;
+  border: 1px solid #d3e0e5;
+  color: #2f495b;
+}
+
+.video-duration-presets button[aria-pressed="true"] {
+  background: #eaf7f4;
+  border-color: #087e72;
+  color: #076c61;
+}
+
+.video-duration-slider {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #f8fbfb;
+  border: 1px solid #e3ecee;
+}
+
+.video-duration-slider-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: #36595a;
+}
+
+.video-duration-slider-head strong {
+  font-size: 0.9375rem;
+  font-weight: 800;
+  color: #087e72;
+  font-variant-numeric: tabular-nums;
+}
+
+.video-duration-slider input[type="range"] {
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  accent-color: #087e72;
+}
+
+.video-duration-pace {
+  font-size: 0.78125rem;
+  color: #526a79;
+  text-align: center;
+}
+
+.video-duration-foot {
+  margin-top: 14px;
+}
+
+.video-duration-foot button {
+  width: 100%;
+  height: 40px;
+  font-size: 0.9rem;
 }
 
 .poster-save-tip {
@@ -1914,12 +2077,66 @@ dialog.bird-preview {
   grid-column: 1 / -1;
 }
 
+.settings-action-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
 .settings-fit-btn {
   width: 100%;
   height: 36px;
   background: #effaf7;
   color: #086859;
   border-color: #b7ded5;
+}
+
+.settings-video-btn {
+  background: #087e72;
+  color: #ffffff;
+  border-color: transparent;
+}
+
+.map-video-canvas {
+  display: none;
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 1150;
+  pointer-events: auto;
+}
+
+.map-video-canvas[data-active="true"] {
+  display: block;
+}
+
+.map-rec-overlay {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  z-index: 1250;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.map-rec-pill {
+  position: static;
+  transform: none;
+}
+
+.map-rec-cancel-btn {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.94);
+  border: 1px solid #e0c2c4;
+  color: #9b2c32;
+  font-size: 0.75rem;
+  font-weight: 700;
+  gap: 4px;
+  box-shadow: 0 3px 10px rgba(15, 28, 40, 0.2);
 }
 
 .map-family-btn.is-filtered,

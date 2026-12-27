@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Bird, Download, Share2, Shuffle, Sparkles, X } from "lucide-react";
+import { Bird, Download, Film, Share2, Shuffle, Sparkles, Square, X } from "lucide-react";
 import { useBirdPreview } from "./bird-preview";
 import {
   getCachedSizeDict,
@@ -11,6 +11,17 @@ import {
 } from "../lib/species-sizes";
 import { loadBoolPref, loadNumberPref, loadPref, savePref } from "../lib/prefs";
 import { containRect, loadCorsStickerImage } from "../lib/sticker-loader";
+import {
+  canExportVideo,
+  computeVideoTimings,
+  easeOutCubic,
+  encodeCanvasVideo,
+  popScaleCurve,
+  shareFileIfPossible,
+  triggerBlobDownload,
+  type VideoAbortHandle,
+} from "../lib/video-export";
+import { VideoDurationDialog } from "./video-duration-dialog";
 
 export type StickerSpecies = {
   key?: string;
@@ -713,10 +724,44 @@ const INITIAL_LIMIT = 240;
 const STAGE_SCALE = 2;
 
 type SavedPosterExport = {
+  kind: "image" | "video";
   url: string;
   file: File;
   filename: string;
 };
+
+type VideoExportState =
+  | { phase: "prep"; loaded: number; total: number }
+  | { phase: "record"; progress: number };
+
+function drawPosterFrameChrome(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  centerX: number,
+  centerY: number,
+  count: number,
+  centerSubtitle: string,
+  footerLabel: string,
+) {
+  ctx.strokeStyle = "#e4e1d8";
+  ctx.lineWidth = 1.25;
+  ctx.strokeRect(10, 10, width - 20, height - 20);
+
+  ctx.save();
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillStyle = "#1a1d24";
+  ctx.font = "800 58px Arial, 'Noto Sans CJK KR', sans-serif";
+  ctx.fillText(String(count), centerX, centerY - 14);
+  ctx.font = "600 13px Arial, 'Noto Sans CJK KR', sans-serif";
+  ctx.fillStyle = "#5c636e";
+  ctx.fillText(centerSubtitle, centerX, centerY + 23);
+  ctx.font = "500 11px Arial, 'Noto Sans CJK KR', sans-serif";
+  ctx.fillStyle = "#818891";
+  ctx.fillText(footerLabel.length > 32 ? footerLabel.slice(0, 31) + "…" : footerLabel, centerX, centerY + 43);
+  ctx.restore();
+}
 
 let cachedStickerDict: StickerDict | null = null;
 let stickerDictPromise: Promise<StickerDict | null> | null = null;
@@ -889,9 +934,16 @@ export function BirdStickerPoster({
     savePref("poster.showAll", showAll);
   }, [seed, sizeWeight, sizePlacement, ratio, showAll]);
   const [saving, setSaving] = useState(false);
+  const [videoState, setVideoState] = useState<VideoExportState | null>(null);
+  const [videoModalOpen, setVideoModalOpen] = useState(false);
+  const [videoDurationSec, setVideoDurationSec] = useState(() =>
+    Math.round(loadNumberPref("poster.videoDurationSec", 10, 3, 60)),
+  );
   const [loadProgress, setLoadProgress] = useState<{ loaded: number; total: number } | null>(null);
   const [savedExport, setSavedExport] = useState<SavedPosterExport | null>(null);
   const saveDialogRef = useRef<HTMLDialogElement>(null);
+  const videoCanvasRef = useRef<HTMLCanvasElement>(null);
+  const videoAbortRef = useRef<VideoAbortHandle | null>(null);
   const { events, preview } = useBirdPreview();
   const [maskVersion, setMaskVersion] = useState(0);
   const [customPositions, setCustomPositions] = useState<Record<string, { x: number; y: number }> | null>(null);
@@ -902,6 +954,7 @@ export function BirdStickerPoster({
   const stageRef = useRef<HTMLDivElement>(null);
   const stageCanvasRef = useRef<HTMLCanvasElement>(null);
   const drawnKeysRef = useRef<Set<string>>(new Set());
+  const posterSpritesRef = useRef<Map<string, { px: number; canvas: HTMLCanvasElement }>>(new Map());
   const [stageWidth, setStageWidth] = useState(420);
 
   const ratioCfg = POSTER_RATIOS[ratio];
@@ -951,6 +1004,11 @@ export function BirdStickerPoster({
 
   useEffect(() => {
     return () => {
+      for (const entry of posterSpritesRef.current.values()) {
+        entry.canvas.width = 0;
+        entry.canvas.height = 0;
+      }
+      posterSpritesRef.current.clear();
       setSavedExport(prev => {
         if (prev) {
           try {
@@ -1018,9 +1076,9 @@ export function BirdStickerPoster({
 
   const scale = stageWidth / packed.width;
 
-  // Stream-draw full-resolution original WebP stickers directly onto the single 2x stage canvas
-  // (16 concurrent HTTP/2 loads, releasing each decoded image immediately after drawing).
-  // Zero blurry atlas downscaling, ~25-30MB peak RAM even at 1,300+ species.
+  // Draw cached right-sized sprites synchronously (<10ms even for 700-1,300 birds — zero flash on drag!),
+  // and stream-load only missing sprites while releasing full-resolution decoded images immediately.
+  // Total sprite memory stays ~10-15MB regardless of species count because total poster area is fixed.
   useEffect(() => {
     const canvas = stageCanvasRef.current;
     if (!canvas) return;
@@ -1040,29 +1098,68 @@ export function BirdStickerPoster({
     ctx.fillRect(0, 0, packed.width, packed.height);
     drawnKeysRef.current = new Set();
 
+    const cache = posterSpritesRef.current;
+    const wantedPx = new Map<string, number>();
+    for (const st of displayStickers) {
+      const key = st.species.key ?? st.species.name;
+      wantedPx.set(key, Math.max(16, Math.ceil(st.size * STAGE_SCALE)));
+    }
+    for (const [key, entry] of cache) {
+      const need = wantedPx.get(key);
+      if (!need || entry.px !== need) {
+        entry.canvas.width = 0;
+        entry.canvas.height = 0;
+        cache.delete(key);
+      }
+    }
+
     const total = displayStickers.length;
     if (!total) {
       setLoadProgress(null);
       return;
     }
 
-    let loadedCount = 0;
+    const missing: PackedSticker[] = [];
+    for (const st of displayStickers) {
+      const key = st.species.key ?? st.species.name;
+      const hit = cache.get(key);
+      if (hit) {
+        ctx.save();
+        ctx.translate(st.x, st.y);
+        ctx.rotate((st.rotate * Math.PI) / 180);
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = "high";
+        ctx.drawImage(hit.canvas, -st.size / 2, -st.size / 2, st.size, st.size);
+        ctx.restore();
+        drawnKeysRef.current.add(key);
+      } else {
+        missing.push(st);
+      }
+    }
+
+    if (!missing.length) {
+      setLoadProgress(null);
+      return;
+    }
+
+    let loadedCount = total - missing.length;
     let newMasks = 0;
     let lastProgressUpdate = 0;
-    if (total > 80) {
-      setLoadProgress({ loaded: 0, total });
+    if (missing.length > 80) {
+      setLoadProgress({ loaded: loadedCount, total });
     } else {
       setLoadProgress(null);
     }
 
-    const tasks = displayStickers.map(st => {
+    const tasks = missing.map(st => {
       const key = st.species.key ?? st.species.name;
+      const spPx = wantedPx.get(key) ?? Math.max(16, Math.ceil(st.size * STAGE_SCALE));
       return loadCorsStickerImage(st.cdnUrl, st.rawUrl).then(img => {
         if (!alive) {
           if (img) img.src = "";
           return;
         }
-        if (img) {
+        if (img && img.naturalWidth > 0 && img.naturalHeight > 0) {
           if (!alphaMaskCache.has(key)) {
             const mask = extractAlphaMask(img);
             if (mask) {
@@ -1070,13 +1167,33 @@ export function BirdStickerPoster({
               newMasks++;
             }
           }
-          drawStickerFullRes(ctx, st, img);
+          const sprite = document.createElement("canvas");
+          sprite.width = spPx;
+          sprite.height = spPx;
+          const sctx = sprite.getContext("2d");
+          if (sctx) {
+            const fit = containRect(img.naturalWidth, img.naturalHeight, spPx);
+            sctx.imageSmoothingEnabled = true;
+            sctx.imageSmoothingQuality = "high";
+            sctx.drawImage(img, fit.x, fit.y, fit.w, fit.h);
+          }
+          cache.set(key, { px: spPx, canvas: sprite });
+
+          ctx.save();
+          ctx.translate(st.x, st.y);
+          ctx.rotate((st.rotate * Math.PI) / 180);
+          ctx.imageSmoothingEnabled = true;
+          ctx.imageSmoothingQuality = "high";
+          ctx.drawImage(sprite, -st.size / 2, -st.size / 2, st.size, st.size);
+          ctx.restore();
           drawnKeysRef.current.add(key);
           // Release full-resolution decoded bitmap immediately.
           img.src = "";
+        } else if (img) {
+          img.src = "";
         }
         loadedCount++;
-        if (total > 80) {
+        if (missing.length > 80) {
           const now = performance.now();
           if (loadedCount === total || now - lastProgressUpdate > 120) {
             lastProgressUpdate = now;
@@ -1089,7 +1206,6 @@ export function BirdStickerPoster({
     Promise.all(tasks).then(() => {
       if (!alive) return;
       setLoadProgress(null);
-      // After all masks from this batch are extracted, trigger a single clean alpha-mask repack.
       if (newMasks > 0) {
         setMaskVersion(v => v + 1);
       }
@@ -1165,19 +1281,7 @@ export function BirdStickerPoster({
   }
 
   async function shareSavedExport(exp: SavedPosterExport): Promise<boolean> {
-    if (typeof navigator === "undefined" || typeof navigator.share !== "function") return false;
-    try {
-      if (typeof navigator.canShare === "function" && !navigator.canShare({ files: [exp.file] })) {
-        return false;
-      }
-      await navigator.share({ files: [exp.file], title: exp.filename });
-      return true;
-    } catch (err) {
-      if (err instanceof DOMException && err.name === "AbortError") {
-        return true;
-      }
-      return false;
-    }
+    return shareFileIfPossible(exp.file, exp.filename);
   }
 
   async function downloadPng() {
@@ -1226,24 +1330,16 @@ export function BirdStickerPoster({
         );
       }
 
-      ctx.strokeStyle = "#e4e1d8";
-      ctx.lineWidth = 1.25;
-      ctx.strokeRect(10, 10, packed.width - 20, packed.height - 20);
-
-      ctx.save();
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-      ctx.fillStyle = "#1a1d24";
-      ctx.font = "800 58px Arial, 'Noto Sans CJK KR', sans-serif";
-      ctx.fillText(String(visible.length), packed.centerX, packed.centerY - 14);
-      ctx.font = "600 13px Arial, 'Noto Sans CJK KR', sans-serif";
-      ctx.fillStyle = "#5c636e";
-      ctx.fillText(centerSubtitle, packed.centerX, packed.centerY + 23);
-      ctx.font = "500 11px Arial, 'Noto Sans CJK KR', sans-serif";
-      ctx.fillStyle = "#818891";
-      const label = period ? `${filterLabel} · ${period}` : filterLabel;
-      ctx.fillText(label.length > 32 ? label.slice(0, 31) + "…" : label, packed.centerX, packed.centerY + 43);
-      ctx.restore();
+      drawPosterFrameChrome(
+        ctx,
+        packed.width,
+        packed.height,
+        packed.centerX,
+        packed.centerY,
+        visible.length,
+        centerSubtitle,
+        period ? `${filterLabel} · ${period}` : filterLabel,
+      );
 
       const blob = await new Promise<Blob | null>(resolve => exportCanvas!.toBlob(b => resolve(b), "image/png"));
       exportCanvas.width = 0;
@@ -1260,7 +1356,7 @@ export function BirdStickerPoster({
 
       if (isTouchMobile) {
         const file = new File([blob], filename, { type: "image/png" });
-        const exp: SavedPosterExport = { url: blobUrl, file, filename };
+        const exp: SavedPosterExport = { kind: "image", url: blobUrl, file, filename };
         const shared = await shareSavedExport(exp);
         if (shared) {
           URL.revokeObjectURL(blobUrl);
@@ -1295,6 +1391,285 @@ export function BirdStickerPoster({
         exportCanvas.height = 0;
       }
       setSaving(false);
+    }
+  }
+
+  useEffect(() => {
+    return () => {
+      if (videoAbortRef.current) {
+        videoAbortRef.current.cancelled = true;
+        videoAbortRef.current.stop?.();
+        videoAbortRef.current = null;
+      }
+    };
+  }, []);
+
+  function cancelVideoExport() {
+    if (videoAbortRef.current) {
+      videoAbortRef.current.cancelled = true;
+      videoAbortRef.current.stop?.();
+      videoAbortRef.current = null;
+    }
+    setVideoState(null);
+  }
+
+  useEffect(() => {
+    savePref("poster.videoDurationSec", videoDurationSec);
+  }, [videoDurationSec]);
+
+  async function downloadVideo(durationSec = videoDurationSec) {
+    if (saving || videoState || !displayStickers.length) return;
+    const outCanvas = videoCanvasRef.current;
+    if (!outCanvas || !canExportVideo(outCanvas)) {
+      alert("현재 브라우저에서는 영상 저장을 지원하지 않습니다. 최신 Chrome 또는 Safari에서 이용해 주세요.");
+      return;
+    }
+
+    const abort: VideoAbortHandle = { cancelled: false };
+    videoAbortRef.current = abort;
+
+    const total = displayStickers.length;
+    setVideoState({ phase: "prep", loaded: 0, total });
+
+    // Even pixel dimensions for H.264 compatibility; slightly lower scale for huge mobile lists
+    const isTouchMobile =
+      mobileApp || (typeof navigator !== "undefined" && /iPhone|iPad|iPod|Android/i.test(navigator.userAgent));
+    const videoScale = isTouchMobile && total > 350 ? 1.5 : STAGE_SCALE;
+    const outW = Math.round((packed.width * videoScale) / 2) * 2;
+    const outH = Math.round((packed.height * videoScale) / 2) * 2;
+    const sx = outW / packed.width;
+    const sy = outH / packed.height;
+
+    type AnimBird = {
+      st: PackedSticker;
+      sprite: HTMLCanvasElement | null;
+      startMs: number;
+      settled: boolean;
+      extraRotSign: number;
+    };
+
+    const spritesToClean: HTMLCanvasElement[] = [];
+    let settledCanvas: HTMLCanvasElement | null = null;
+
+    try {
+      // 1. Preload & shrink every sticker to its exact needed pixel sprite (keeps memory tiny even for 1,300+ birds)
+      const shuffled = [...displayStickers];
+      for (let i = shuffled.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+      }
+
+      const { totalMs: TOTAL_MS, introMs: INTRO_MS, revealMs: REVEAL_MS, popMs: POP_MS } =
+        computeVideoTimings(durationSec);
+
+      let loadedCount = 0;
+      let lastProgAt = 0;
+      const birds: AnimBird[] = new Array(total);
+
+      await Promise.all(
+        shuffled.map((st, idx) => {
+          const key = st.species.key ?? st.species.name;
+          const cached = posterSpritesRef.current.get(key);
+          const buildBird = (sprite: HTMLCanvasElement | null, owned: boolean) => {
+            if (owned && sprite) spritesToClean.push(sprite);
+            const frac = total > 1 ? idx / (total - 1) : 0;
+            const jitter = total > 4 ? (Math.random() - 0.5) * Math.min(90, REVEAL_MS / total) : 0;
+            const startMs = Math.max(INTRO_MS, INTRO_MS + frac * REVEAL_MS + jitter);
+            birds[idx] = {
+              st,
+              sprite,
+              startMs,
+              settled: false,
+              extraRotSign: idx % 2 === 0 ? -1 : 1,
+            };
+            loadedCount++;
+            const now = performance.now();
+            if (loadedCount === total || now - lastProgAt > 80) {
+              lastProgAt = now;
+              setVideoState({ phase: "prep", loaded: loadedCount, total });
+            }
+          };
+
+          if (cached) {
+            // Reuse already-decoded right-sized poster sprite (0ms prep!)
+            buildBird(cached.canvas, false);
+            return Promise.resolve();
+          }
+
+          return loadCorsStickerImage(st.cdnUrl, st.rawUrl).then(img => {
+            if (abort.cancelled) {
+              if (img) img.src = "";
+              return;
+            }
+            let sprite: HTMLCanvasElement | null = null;
+            if (img && img.naturalWidth > 0 && img.naturalHeight > 0) {
+              const spPx = Math.max(24, Math.min(280, Math.ceil(st.size * videoScale * 1.12)));
+              sprite = document.createElement("canvas");
+              sprite.width = spPx;
+              sprite.height = spPx;
+              const sctx = sprite.getContext("2d");
+              if (sctx) {
+                const fit = containRect(img.naturalWidth, img.naturalHeight, spPx);
+                sctx.imageSmoothingEnabled = true;
+                sctx.imageSmoothingQuality = "high";
+                sctx.drawImage(img, fit.x, fit.y, fit.w, fit.h);
+              }
+              img.src = "";
+            }
+            buildBird(sprite, true);
+          });
+        }),
+      );
+
+      if (abort.cancelled) return;
+
+      // Sort by actual jittered start time for fast linear scanning during playback
+      birds.sort((a, b) => a.startMs - b.startMs);
+
+      // 2. Prepare live output canvas + background settled layer
+      outCanvas.width = outW;
+      outCanvas.height = outH;
+      const outCtx = outCanvas.getContext("2d");
+      if (!outCtx) throw new Error("Canvas context unavailable");
+
+      settledCanvas = document.createElement("canvas");
+      settledCanvas.width = outW;
+      settledCanvas.height = outH;
+      const settledCtx = settledCanvas.getContext("2d");
+      if (!settledCtx) throw new Error("Settled canvas unavailable");
+
+      settledCtx.setTransform(sx, 0, 0, sy, 0, 0);
+      settledCtx.fillStyle = "#f7f6f2";
+      settledCtx.fillRect(0, 0, packed.width, packed.height);
+
+      const footerLabel = period ? `${filterLabel} · ${period}` : filterLabel;
+
+      const drawFrame = (elapsed: number) => {
+        let revealedCount = 0;
+
+        // Stamp newly-settled birds permanently onto settledCanvas and release their sprites immediately
+        for (let i = 0; i < birds.length; i++) {
+          const b = birds[i];
+          if (elapsed < b.startMs) break;
+          revealedCount++;
+          if (!b.settled && elapsed >= b.startMs + POP_MS) {
+            if (b.sprite) {
+              settledCtx.save();
+              settledCtx.translate(b.st.x, b.st.y);
+              settledCtx.rotate((b.st.rotate * Math.PI) / 180);
+              settledCtx.imageSmoothingEnabled = true;
+              settledCtx.imageSmoothingQuality = "high";
+              settledCtx.drawImage(b.sprite, -b.st.size / 2, -b.st.size / 2, b.st.size, b.st.size);
+              settledCtx.restore();
+              if (spritesToClean.includes(b.sprite)) {
+                b.sprite.width = 0;
+                b.sprite.height = 0;
+              }
+              b.sprite = null;
+            }
+            b.settled = true;
+          }
+        }
+
+        // Composite settled background in 1 blit
+        outCtx.setTransform(1, 0, 0, 1, 0, 0);
+        outCtx.drawImage(settledCanvas!, 0, 0);
+
+        // Draw only currently popping-in birds
+        outCtx.setTransform(sx, 0, 0, sy, 0, 0);
+        for (let i = 0; i < birds.length; i++) {
+          const b = birds[i];
+          if (elapsed < b.startMs) break;
+          if (b.settled || !b.sprite) continue;
+          const u = Math.max(0, Math.min(1, (elapsed - b.startMs) / POP_MS));
+          const alpha = Math.min(1, u * 2.4);
+          const popScale = popScaleCurve(u);
+          const extraRot = (1 - easeOutCubic(u)) * 12 * b.extraRotSign;
+
+          outCtx.save();
+          outCtx.globalAlpha = alpha;
+          outCtx.translate(b.st.x, b.st.y);
+          outCtx.rotate(((b.st.rotate + extraRot) * Math.PI) / 180);
+          outCtx.scale(popScale, popScale);
+          outCtx.imageSmoothingEnabled = true;
+          outCtx.imageSmoothingQuality = "high";
+          outCtx.drawImage(b.sprite, -b.st.size / 2, -b.st.size / 2, b.st.size, b.st.size);
+          outCtx.restore();
+        }
+
+        // Draw crisp border & live ticking species counter
+        drawPosterFrameChrome(
+          outCtx,
+          packed.width,
+          packed.height,
+          packed.centerX,
+          packed.centerY,
+          revealedCount,
+          centerSubtitle,
+          footerLabel,
+        );
+      };
+
+      setVideoState({ phase: "record", progress: 0 });
+      const encoded = await encodeCanvasVideo({
+        canvas: outCanvas,
+        width: outW,
+        height: outH,
+        totalMs: TOTAL_MS,
+        fps: 30,
+        bitrate: 6_000_000,
+        drawFrame,
+        onProgress: progress => setVideoState({ phase: "record", progress }),
+        abort,
+      });
+
+      if (abort.cancelled || !encoded || !encoded.blob.size) return;
+
+      const { blob, ext } = encoded;
+      const safeName = `${title}-${filterLabel}`.replace(/[\\/:*?"<>|]/g, "-").slice(0, 44) || "lifer-atlas";
+      const filename = `${safeName}_${ratioCfg.fileTag}_포스터.${ext}`;
+      const blobUrl = URL.createObjectURL(blob);
+
+      if (isTouchMobile) {
+        const file = new File([blob], filename, { type: blob.type || `video/${ext}` });
+        const exp: SavedPosterExport = { kind: "video", url: blobUrl, file, filename };
+        const shared = await shareSavedExport(exp);
+        if (shared) {
+          URL.revokeObjectURL(blobUrl);
+        } else {
+          setSavedExport(prev => {
+            if (prev) {
+              try {
+                URL.revokeObjectURL(prev.url);
+              } catch {}
+            }
+            return exp;
+          });
+        }
+      } else {
+        triggerBlobDownload(blobUrl, filename);
+      }
+    } catch {
+      if (!abort.cancelled) {
+        alert("영상 저장 중 오류가 발생했습니다.");
+      }
+    } finally {
+      for (const sp of spritesToClean) {
+        sp.width = 0;
+        sp.height = 0;
+      }
+      if (settledCanvas) {
+        settledCanvas.width = 0;
+        settledCanvas.height = 0;
+      }
+      if (outCanvas) {
+        outCanvas.width = 0;
+        outCanvas.height = 0;
+      }
+      if (videoAbortRef.current === abort) {
+        videoAbortRef.current = null;
+      }
+      setVideoState(null);
     }
   }
 
@@ -1376,13 +1751,21 @@ export function BirdStickerPoster({
                 style={{ width: packed.width, height: packed.height }}
               />
 
+              <canvas
+                ref={videoCanvasRef}
+                className="poster-video-canvas"
+                data-active={videoState?.phase === "record" ? "true" : undefined}
+                aria-hidden="true"
+                style={{ width: packed.width, height: packed.height }}
+              />
+
               <div className="sticker-center" style={{ left: packed.centerX, top: packed.centerY }}>
                 <div className="sticker-center-num">{visible.length}</div>
                 <div className="sticker-center-sub">{centerSubtitle.replaceAll(" ", "")}</div>
                 <div className="sticker-center-trip">{period ? `${filterLabel} · ${period}` : filterLabel}</div>
               </div>
 
-              {loadProgress && (
+              {loadProgress && !videoState && (
                 <div className="poster-load-pill" role="status" aria-live="polite">
                   불러오는 중 {loadProgress.loaded} / {loadProgress.total}
                 </div>
@@ -1471,12 +1854,26 @@ export function BirdStickerPoster({
                 />
               )}
             </div>
+
+            {videoState && (
+              <div className="poster-rec-pill" role="status" aria-live="polite">
+                {videoState.phase === "prep" ? (
+                  <>준비 중 {videoState.loaded} / {videoState.total}</>
+                ) : (
+                  <>
+                    <span className="poster-rec-dot" aria-hidden="true" />
+                    녹화 중 {videoState.progress}%
+                  </>
+                )}
+              </div>
+            )}
           </div>
 
           <div className="sticker-toolbar-actions sticker-toolbar-bottom">
             <button
               type="button"
               className="board-shuffle"
+              disabled={Boolean(videoState)}
               onClick={() => {
                 setCustomPositions(null);
                 setSeed(s => s + 1);
@@ -1484,12 +1881,26 @@ export function BirdStickerPoster({
             >
               <Shuffle size={14} />배치 섞기
             </button>
-            <button type="button" className="primary" disabled={saving} onClick={downloadPng}>
+            <button type="button" className="primary" disabled={saving || Boolean(videoState)} onClick={downloadPng}>
               <Download size={14} />
               {saving ? "저장 중…" : "저장"}
             </button>
+            {videoState ? (
+              <button type="button" className="danger-ghost" onClick={cancelVideoExport}>
+                <Square size={13} />취소
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="poster-video-btn"
+                disabled={saving}
+                onClick={() => setVideoModalOpen(true)}
+              >
+                <Film size={14} />영상 저장
+              </button>
+            )}
             {matched.length > INITIAL_LIMIT && (
-              <button type="button" onClick={() => setShowAll(v => !v)}>
+              <button type="button" disabled={Boolean(videoState)} onClick={() => setShowAll(v => !v)}>
                 <Sparkles size={14} />
                 {showAll ? `${INITIAL_LIMIT}종만` : `전체 ${matched.length}종`}
               </button>
@@ -1500,11 +1911,24 @@ export function BirdStickerPoster({
         </div>
       </div>
 
-      {/* Mobile / iOS PNG Save & Share Modal */}
+      {/* Video Duration Picker Modal */}
+      <VideoDurationDialog
+        open={videoModalOpen}
+        title="포스터 영상 저장"
+        speciesCount={displayStickers.length}
+        durationSec={videoDurationSec}
+        onDurationChange={setVideoDurationSec}
+        onClose={() => setVideoModalOpen(false)}
+        onStart={sec => {
+          void downloadVideo(sec);
+        }}
+      />
+
+      {/* Mobile / iOS PNG & Video Save & Share Modal */}
       <dialog
         ref={saveDialogRef}
         className="poster-save-dialog"
-        aria-label="포스터 이미지 저장"
+        aria-label={savedExport?.kind === "video" ? "포스터 영상 저장" : "포스터 이미지 저장"}
         onClose={closeSaveDialog}
         onClick={e => {
           if (e.target === e.currentTarget) closeSaveDialog();
@@ -1513,16 +1937,28 @@ export function BirdStickerPoster({
         {savedExport && (
           <>
             <header className="row poster-save-head">
-              <h2>포스터 저장</h2>
+              <h2>{savedExport.kind === "video" ? "영상 저장" : "포스터 저장"}</h2>
               <button type="button" className="plain" aria-label="닫기" onClick={closeSaveDialog}>
                 <X size={18} />
               </button>
             </header>
             <div className="poster-save-preview">
-              <img src={savedExport.url} alt="생성된 포스터 이미지" />
+              {savedExport.kind === "video" ? (
+                <video src={savedExport.url} controls autoPlay loop muted playsInline />
+              ) : (
+                <img src={savedExport.url} alt="생성된 포스터 이미지" />
+              )}
             </div>
             <p className="poster-save-tip">
-              아이폰에서는 아래 <b>공유 / 사진에 저장</b>을 누르거나, 위 이미지를 길게 눌러 <b>사진에 저장</b>하세요.
+              {savedExport.kind === "video" ? (
+                <>
+                  아래 <b>공유 / 사진에 저장</b> 또는 <b>파일 다운로드</b>로 영상을 저장할 수 있습니다.
+                </>
+              ) : (
+                <>
+                  아이폰에서는 아래 <b>공유 / 사진에 저장</b>을 누르거나, 위 이미지를 길게 눌러 <b>사진에 저장</b>하세요.
+                </>
+              )}
             </p>
             <div className="poster-save-actions">
               {typeof navigator !== "undefined" && typeof navigator.share === "function" && (
