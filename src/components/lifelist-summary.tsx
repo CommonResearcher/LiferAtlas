@@ -1,8 +1,10 @@
 import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   CalendarDays,
+  Check,
   ExternalLink,
   FileImage,
+  Globe,
   List,
   Map as MapIcon,
   Maximize2,
@@ -56,6 +58,12 @@ export type SummarySpecies = {
 };
 
 const hasHangul = (s: string) => /[가-힣]/.test(s.normalize("NFC"));
+
+function countryFlag(code: string): string {
+  const cc = code.trim().toUpperCase();
+  if (!/^[A-Z]{2}$/.test(cc)) return "";
+  return String.fromCodePoint(0x1f1e6 + cc.charCodeAt(0) - 65, 0x1f1e6 + cc.charCodeAt(1) - 65);
+}
 
 function SpeciesMedia({ name, children }: { name: string; children: [React.ReactNode, React.ReactNode] }) {
   const [photo, setPhoto] = useState(false);
@@ -129,6 +137,9 @@ export function LifeListSummary({
   const [tab, setTab] = useState<NavTab>(initialNav.tab);
   const [tabSettingsOpen, setTabSettingsOpen] = useState(false);
   const [appSettingsOpen, setAppSettingsOpen] = useState(false);
+  const [regionModalOpen, setRegionModalOpen] = useState(false);
+  const [regionQuery, setRegionQuery] = useState("");
+  const [yearModalOpen, setYearModalOpen] = useState(false);
   const [mapFullscreen, setMapFullscreen] = useState(false);
   const [dictionary, setDictionary] = useState<typeof import("../lib/species-lookup")>();
   const [mobileApp, setMobileApp] = useState(false);
@@ -138,6 +149,8 @@ export function LifeListSummary({
   const [image, expand] = useState<{ name: string; src: string; original?: string; sticker?: boolean }>();
   const preview = useRef<HTMLDialogElement>(null);
   const appSettingsRef = useRef<HTMLDialogElement>(null);
+  const regionDialogRef = useRef<HTMLDialogElement>(null);
+  const yearDialogRef = useRef<HTMLDialogElement>(null);
   const csvPicker = useRef<HTMLInputElement>(null);
   const navRef = useRef<NavState>({ tab, country, year });
   navRef.current = { tab, country, year };
@@ -166,6 +179,20 @@ export function LifeListSummary({
     if (appSettingsOpen && !el.open) el.showModal();
     else if (!appSettingsOpen && el.open) el.close();
   }, [appSettingsOpen]);
+
+  useEffect(() => {
+    const el = regionDialogRef.current;
+    if (!el) return;
+    if (regionModalOpen && !el.open) el.showModal();
+    else if (!regionModalOpen && el.open) el.close();
+  }, [regionModalOpen]);
+
+  useEffect(() => {
+    const el = yearDialogRef.current;
+    if (!el) return;
+    if (yearModalOpen && !el.open) el.showModal();
+    else if (!yearModalOpen && el.open) el.close();
+  }, [yearModalOpen]);
 
   const toSummarySpecies = useMemo(() => {
     return (entry: LifeListEntry, idx: number): SummarySpecies => {
@@ -373,11 +400,15 @@ export function LifeListSummary({
   }, [lifeList.updatedAt, lifeList.sourceName, navigate]);
 
   const term = speciesKey(query);
+  const yearFilteredSpecies = useMemo(() => {
+    if (!effectiveYear) return activeSpecies;
+    return activeSpecies.filter(s => s.date?.slice(0, 4) === effectiveYear);
+  }, [activeSpecies, effectiveYear]);
+
   const filtered = useMemo(() => {
-    return activeSpecies.filter(s => {
-      if (effectiveYear && s.date?.slice(0, 4) !== effectiveYear) return false;
-      if (!term) return true;
-      return [
+    if (!term) return yearFilteredSpecies;
+    return yearFilteredSpecies.filter(s =>
+      [
         s.displayName,
         s.rawName,
         s.subEnglish,
@@ -391,9 +422,9 @@ export function LifeListSummary({
         s.countryLabel,
         s.sp,
         s.date,
-      ].some(v => v && speciesKey(v).includes(term));
-    });
-  }, [activeSpecies, effectiveYear, term]);
+      ].some(v => v && speciesKey(v).includes(term)),
+    );
+  }, [yearFilteredSpecies, term]);
 
   const taxonomicResults = useMemo(() => {
     return [...filtered].sort((a, b) => {
@@ -402,6 +433,14 @@ export function LifeListSummary({
       return ao !== bo ? ao - bo : a.displayName.localeCompare(b.displayName, "ko");
     });
   }, [filtered]);
+
+  const taxonomicYearResults = useMemo(() => {
+    return [...yearFilteredSpecies].sort((a, b) => {
+      const ao = a.taxonOrder ?? Number.POSITIVE_INFINITY;
+      const bo = b.taxonOrder ?? Number.POSITIVE_INFINITY;
+      return ao !== bo ? ao - bo : a.displayName.localeCompare(b.displayName, "ko");
+    });
+  }, [yearFilteredSpecies]);
 
   const [listLimit, setListLimit] = useState(120);
   const listSentinelRef = useRef<HTMLDivElement>(null);
@@ -456,7 +495,7 @@ export function LifeListSummary({
   }, [visibleListRows]);
 
   const stickerItems = useMemo<StickerSpecies[]>(() => {
-    return taxonomicResults.map(row => ({
+    return taxonomicYearResults.map(row => ({
       key: row.key,
       name: row.displayName,
       code: row.code,
@@ -465,7 +504,7 @@ export function LifeListSummary({
       url: row.url,
       spotsLabel: [row.date, row.countryLabel, row.loc].filter(Boolean).join(" · "),
     }));
-  }, [taxonomicResults]);
+  }, [taxonomicYearResults]);
 
   const periodSummary =
     yearOptions.length > 1
@@ -477,6 +516,14 @@ export function LifeListSummary({
   const activeCountryLabel = effectiveCountry
     ? (countryOptions.find(c => c.code === effectiveCountry)?.label ?? countryName(effectiveCountry))
     : "전세계";
+
+  const visibleCountryOptions = useMemo(() => {
+    const q = regionQuery.trim().toLowerCase();
+    if (!q) return countryOptions;
+    return countryOptions.filter(
+      o => o.label.toLowerCase().includes(q) || o.code.toLowerCase().includes(q),
+    );
+  }, [countryOptions, regionQuery]);
 
   const filterLabel = [activeCountryLabel, effectiveYear ? `${effectiveYear}년` : ""].filter(Boolean).join(" · ");
 
@@ -513,6 +560,39 @@ export function LifeListSummary({
 
       <section className="lifelist-summary-section">
         <div className="toolbar">
+          <div className="toolbar-global-filters" role="region" aria-label="지역 및 연도 필터">
+            {countryOptions.length > 0 && (
+              <button
+                type="button"
+                className="toolbar-filter-btn toolbar-filter-country"
+                aria-label="지역 선택"
+                aria-expanded={regionModalOpen}
+                data-filtered={effectiveCountry ? "true" : undefined}
+                title={`지역: ${activeCountryLabel}`}
+                onClick={() => setRegionModalOpen(true)}
+              >
+                <span>{activeCountryLabel}</span>
+              </button>
+            )}
+            {yearOptions.length > 0 && (
+              <button
+                type="button"
+                className="toolbar-filter-btn toolbar-filter-year"
+                aria-label="연도 선택"
+                aria-expanded={yearModalOpen}
+                data-filtered={effectiveYear ? "true" : undefined}
+                title={`연도: ${effectiveYear ? `${effectiveYear}년` : "모든 연도"}`}
+                onClick={() => setYearModalOpen(true)}
+              >
+                <span className="year-label-full">{effectiveYear ? `${effectiveYear}년` : "모든 연도"}</span>
+                <span className="year-label-short">{effectiveYear || "전체"}</span>
+              </button>
+            )}
+            <span className="toolbar-species-count" aria-live="polite">
+              <strong>{yearFilteredSpecies.length}</strong>종
+            </span>
+          </div>
+
           <div className="zoom summary-tabs" role="tablist" aria-label="보기 방식">
             <button type="button" role="tab" aria-selected={tab === "list"} aria-pressed={tab === "list"} onClick={() => handleTabChange("list")}>
               <List size={15} />
@@ -533,17 +613,18 @@ export function LifeListSummary({
           </div>
 
           <div className="toolbar-right-actions">
-            {/* Mobile per-tab settings icon (sliders) */}
+            {/* Per-tab settings toggle (Desktop: collapsible settings strip, Mobile: bottom-half live dock) */}
             <button
               type="button"
-              className="tab-icon-btn mobile-only-btn"
+              className="tab-settings-btn"
               aria-label="탭 설정"
               title="탭 설정"
               aria-expanded={tabSettingsOpen}
               aria-pressed={tabSettingsOpen}
               onClick={() => setTabSettingsOpen(v => !v)}
             >
-              <SlidersHorizontal size={16} />
+              <SlidersHorizontal size={15} />
+              <span>설정</span>
             </button>
 
             {/* Mobile map fullscreen icon (only on map tab) */}
@@ -564,8 +645,8 @@ export function LifeListSummary({
             <button
               type="button"
               className="tab-icon-btn app-settings-btn"
-              aria-label="설정"
-              title="설정"
+              aria-label="전역 설정"
+              title="전역 설정"
               aria-expanded={appSettingsOpen}
               onClick={() => setAppSettingsOpen(true)}
             >
@@ -578,59 +659,28 @@ export function LifeListSummary({
           <Suspense fallback={<p className="sticker-loading">지도 준비 중…</p>}>
             <LifeListMap
               items={activeSpecies}
-              worldTotal={worldSpecies.length}
               country={effectiveCountry}
-              onCountryChange={handleCountryChange}
-              countryOptions={countryOptions}
               year={effectiveYear}
-              onYearChange={handleYearChange}
-              yearOptions={yearOptions}
               mobileApp={mobileApp}
-              mobileSettingsOpen={tabSettingsOpen}
-              onToggleMobileSettings={() => setTabSettingsOpen(v => !v)}
-              onCloseMobileSettings={() => setTabSettingsOpen(false)}
+              settingsOpen={tabSettingsOpen}
+              onToggleSettings={() => setTabSettingsOpen(v => !v)}
+              onCloseSettings={() => setTabSettingsOpen(false)}
               fullscreen={mapFullscreen}
               onFullscreenChange={setMapFullscreen}
             />
           </Suspense>
         ) : tab === "timeline" ? (
           <LifeListTimeline
-            items={activeSpecies}
-            worldTotal={worldSpecies.length}
-            country={effectiveCountry}
-            onCountryChange={handleCountryChange}
-            countryOptions={countryOptions}
+            items={yearFilteredSpecies}
+            selectedYear={effectiveYear}
             weekStart={0}
             mobileApp={mobileApp}
-            mobileSettingsOpen={tabSettingsOpen}
-            onCloseMobileSettings={() => setTabSettingsOpen(false)}
+            settingsOpen={tabSettingsOpen}
+            onCloseSettings={() => setTabSettingsOpen(false)}
           />
         ) : tab === "stickers" ? (
           <div className="bird-panel">
-            <div className="bird-tools bird-tools-desktop">
-              {countryOptions.length > 0 && (
-                <select className="bird-tools-country" aria-label="국가" value={effectiveCountry} onChange={e => handleCountryChange(e.target.value)}>
-                  <option value="">전세계 · {countryOptions.length}개국</option>
-                  {countryOptions.map(o => (
-                    <option key={o.code} value={o.code}>
-                      {o.label} · {o.count}종
-                    </option>
-                  ))}
-                </select>
-              )}
-              {yearOptions.length > 0 && (
-                <select className="bird-tools-year" aria-label="연도" value={effectiveYear} onChange={e => handleYearChange(e.target.value)}>
-                  <option value="">모든 연도</option>
-                  {yearOptions.map(([y, cnt]) => (
-                    <option key={y} value={y}>
-                      {y}년 · {cnt}종
-                    </option>
-                  ))}
-                </select>
-              )}
-            </div>
-
-            {!filtered.length ? (
+            {!yearFilteredSpecies.length ? (
               <div className="bird-list">
                 <p>조건에 맞는 관찰 종이 없습니다.</p>
               </div>
@@ -642,49 +692,28 @@ export function LifeListSummary({
                 filterLabel={filterLabel}
                 mobileApp={mobileApp}
                 centerSubtitle="L I F E  L I S T"
-                country={effectiveCountry}
-                onCountryChange={handleCountryChange}
-                countryOptions={countryOptions}
-                year={effectiveYear}
-                onYearChange={handleYearChange}
-                yearOptions={yearOptions}
-                mobileSettingsOpen={tabSettingsOpen}
-                onCloseMobileSettings={() => setTabSettingsOpen(false)}
+                settingsOpen={tabSettingsOpen}
+                onCloseSettings={() => setTabSettingsOpen(false)}
               />
             )}
           </div>
         ) : (
           <div className="bird-panel">
-            <div className="bird-tools bird-tools-desktop">
-              <input
-                className="bird-tools-search"
-                aria-label="종 검색"
-                type="search"
-                placeholder="종명, 과명, 국가, 장소 검색"
-                value={query}
-                onChange={e => setQuery(e.target.value)}
-              />
-              {countryOptions.length > 0 && (
-                <select className="bird-tools-country" aria-label="국가" value={effectiveCountry} onChange={e => handleCountryChange(e.target.value)}>
-                  <option value="">전세계 · {countryOptions.length}개국</option>
-                  {countryOptions.map(o => (
-                    <option key={o.code} value={o.code}>
-                      {o.label} · {o.count}종
-                    </option>
-                  ))}
-                </select>
-              )}
-              {yearOptions.length > 0 && (
-                <select className="bird-tools-year" aria-label="연도" value={effectiveYear} onChange={e => handleYearChange(e.target.value)}>
-                  <option value="">모든 연도</option>
-                  {yearOptions.map(([y, cnt]) => (
-                    <option key={y} value={y}>
-                      {y}년 · {cnt}종
-                    </option>
-                  ))}
-                </select>
-              )}
-            </div>
+            {tabSettingsOpen && (
+              <div className="bird-tools bird-tools-desktop">
+                <input
+                  className="bird-tools-search"
+                  aria-label="종 검색"
+                  type="search"
+                  placeholder="종명, 과명, 국가, 장소 검색"
+                  value={query}
+                  onChange={e => setQuery(e.target.value)}
+                />
+                {term && (
+                  <span className="bird-tools-search-count">검색 결과 {taxonomicResults.length}종</span>
+                )}
+              </div>
+            )}
 
             <div className="bird-list">
               {!filtered.length ? (
@@ -808,48 +837,197 @@ export function LifeListSummary({
                       onChange={e => setQuery(e.target.value)}
                     />
                   </label>
-                  <div className="settings-select-grid">
-                    {countryOptions.length > 0 && (
-                      <label className="settings-field">
-                        <span>국가</span>
-                        <select
-                          aria-label="목록 설정 국가"
-                          value={effectiveCountry}
-                          onChange={e => handleCountryChange(e.target.value)}
-                        >
-                          <option value="">전세계 · {countryOptions.length}개국</option>
-                          {countryOptions.map(o => (
-                            <option key={o.code} value={o.code}>
-                              {o.label} · {o.count}종
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-                    )}
-                    {yearOptions.length > 0 && (
-                      <label className="settings-field">
-                        <span>연도</span>
-                        <select
-                          aria-label="목록 설정 연도"
-                          value={effectiveYear}
-                          onChange={e => handleYearChange(e.target.value)}
-                        >
-                          <option value="">모든 연도</option>
-                          {yearOptions.map(([y, cnt]) => (
-                            <option key={y} value={y}>
-                              {y}년 · {cnt}종
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-                    )}
-                  </div>
+                  {term && (
+                    <small className="bird-tools-search-count">검색 결과 {taxonomicResults.length}종</small>
+                  )}
                 </div>
               </div>
             )}
           </div>
         )}
       </section>
+
+      {/* Region Picker Modal Dialog */}
+      <dialog
+        ref={regionDialogRef}
+        className="filter-picker-dialog"
+        aria-label="지역 선택"
+        onClose={() => {
+          setRegionModalOpen(false);
+          setRegionQuery("");
+        }}
+        onClick={e => {
+          if (e.target === e.currentTarget) setRegionModalOpen(false);
+        }}
+      >
+        {regionModalOpen && (
+          <>
+            <header className="map-family-dialog-head">
+              <div className="min-w-0">
+                <h2>지역 선택</h2>
+                <small>
+                  현재: {activeCountryLabel} · {activeSpecies.length}종
+                </small>
+              </div>
+              <button
+                type="button"
+                className="plain"
+                aria-label="닫기"
+                onClick={() => setRegionModalOpen(false)}
+              >
+                <X size={18} />
+              </button>
+            </header>
+
+            {countryOptions.length > 6 && (
+              <div className="filter-picker-search">
+                <input
+                  type="search"
+                  aria-label="지역 검색"
+                  placeholder="국가 이름 또는 코드 검색"
+                  value={regionQuery}
+                  onChange={e => setRegionQuery(e.target.value)}
+                />
+              </div>
+            )}
+
+            <div className="filter-picker-scroll">
+              <div className="filter-picker-grid" role="radiogroup" aria-label="지역 목록">
+                {(!regionQuery.trim() || "전세계".includes(regionQuery.trim())) && (
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={!effectiveCountry}
+                    className={!effectiveCountry ? "filter-picker-card is-selected" : "filter-picker-card"}
+                    onClick={() => {
+                      handleCountryChange("");
+                      setRegionModalOpen(false);
+                    }}
+                  >
+                    <span className="filter-picker-check" aria-hidden="true">
+                      {!effectiveCountry && <Check size={11} strokeWidth={3} />}
+                    </span>
+                    <span className="filter-picker-badge" aria-hidden="true">
+                      <Globe size={18} />
+                    </span>
+                    <strong className="filter-picker-label">전세계</strong>
+                    <small className="filter-picker-count">
+                      {worldSpecies.length}종 · {countryOptions.length}개국
+                    </small>
+                  </button>
+                )}
+
+                {visibleCountryOptions.map(opt => {
+                  const selected = effectiveCountry === opt.code;
+                  const flag = countryFlag(opt.code);
+                  return (
+                    <button
+                      key={opt.code}
+                      type="button"
+                      role="radio"
+                      aria-checked={selected}
+                      className={selected ? "filter-picker-card is-selected" : "filter-picker-card"}
+                      onClick={() => {
+                        handleCountryChange(opt.code);
+                        setRegionModalOpen(false);
+                      }}
+                    >
+                      <span className="filter-picker-check" aria-hidden="true">
+                        {selected && <Check size={11} strokeWidth={3} />}
+                      </span>
+                      <span className="filter-picker-badge" aria-hidden="true">
+                        {flag || opt.code}
+                      </span>
+                      <strong className="filter-picker-label">{opt.label}</strong>
+                      <small className="filter-picker-count">{opt.count}종</small>
+                    </button>
+                  );
+                })}
+
+                {regionQuery.trim() && visibleCountryOptions.length === 0 && !"전세계".includes(regionQuery.trim()) && (
+                  <p className="map-family-empty">일치하는 지역이 없습니다.</p>
+                )}
+              </div>
+            </div>
+          </>
+        )}
+      </dialog>
+
+      {/* Year Picker Modal Dialog */}
+      <dialog
+        ref={yearDialogRef}
+        className="filter-picker-dialog filter-picker-dialog-year"
+        aria-label="연도 선택"
+        onClose={() => setYearModalOpen(false)}
+        onClick={e => {
+          if (e.target === e.currentTarget) setYearModalOpen(false);
+        }}
+      >
+        {yearModalOpen && (
+          <>
+            <header className="map-family-dialog-head">
+              <div className="min-w-0">
+                <h2>연도 선택</h2>
+                <small>
+                  현재: {effectiveYear ? `${effectiveYear}년` : "모든 연도"} · {yearFilteredSpecies.length}종
+                </small>
+              </div>
+              <button
+                type="button"
+                className="plain"
+                aria-label="닫기"
+                onClick={() => setYearModalOpen(false)}
+              >
+                <X size={18} />
+              </button>
+            </header>
+
+            <div className="filter-picker-scroll">
+              <div className="filter-picker-grid filter-picker-grid-year" role="radiogroup" aria-label="연도 목록">
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={!effectiveYear}
+                  className={!effectiveYear ? "filter-picker-card is-selected" : "filter-picker-card"}
+                  onClick={() => {
+                    handleYearChange("");
+                    setYearModalOpen(false);
+                  }}
+                >
+                  <span className="filter-picker-check" aria-hidden="true">
+                    {!effectiveYear && <Check size={11} strokeWidth={3} />}
+                  </span>
+                  <strong className="filter-picker-label">모든 연도</strong>
+                  <small className="filter-picker-count">{activeSpecies.length}종</small>
+                </button>
+
+                {yearOptions.map(([y, cnt]) => {
+                  const selected = effectiveYear === y;
+                  return (
+                    <button
+                      key={y}
+                      type="button"
+                      role="radio"
+                      aria-checked={selected}
+                      className={selected ? "filter-picker-card is-selected" : "filter-picker-card"}
+                      onClick={() => {
+                        handleYearChange(y);
+                        setYearModalOpen(false);
+                      }}
+                    >
+                      <span className="filter-picker-check" aria-hidden="true">
+                        {selected && <Check size={11} strokeWidth={3} />}
+                      </span>
+                      <strong className="filter-picker-label">{y}년</strong>
+                      <small className="filter-picker-count">{cnt}종</small>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </>
+        )}
+      </dialog>
 
       {/* Global App Settings Dialog (Gear icon) */}
       <dialog

@@ -81,24 +81,18 @@ function StickerMini({
 
 export function LifeListTimeline({
   items,
-  worldTotal,
-  country,
-  onCountryChange,
-  countryOptions,
+  selectedYear = "",
   weekStart = 0,
   mobileApp,
-  mobileSettingsOpen = false,
-  onCloseMobileSettings,
+  settingsOpen = false,
+  onCloseSettings,
 }: {
   items: SummarySpecies[];
-  worldTotal: number;
-  country: string;
-  onCountryChange: (code: string) => void;
-  countryOptions: { code: string; label: string; count: number }[];
+  selectedYear?: string;
   weekStart?: number;
   mobileApp: boolean;
-  mobileSettingsOpen?: boolean;
-  onCloseMobileSettings?: () => void;
+  settingsOpen?: boolean;
+  onCloseSettings?: () => void;
 }) {
   const [dict, setDict] = useState<StickerDict | null>(null);
   const [sizes, setSizes] = useState<SizeDict | null>(() => getCachedSizeDict());
@@ -174,11 +168,12 @@ export function LifeListTimeline({
     const now = new Date();
     const todayYear = now.getFullYear();
     const todayMonth = now.getMonth() + 1;
-    const minYear = Number(minIso.slice(0, 4));
+    const pickedYear = selectedYear ? Number(selectedYear) : 0;
+    const minYear = pickedYear || Number(minIso.slice(0, 4));
     const minMonth = Number(minIso.slice(5, 7));
     const maxDataYear = Number(maxIso.slice(0, 4));
     const maxDataMonth = Number(maxIso.slice(5, 7));
-    const topYear = Math.max(todayYear, maxDataYear);
+    const topYear = pickedYear || Math.max(todayYear, maxDataYear);
 
     const yearList: number[] = [];
     if (reverseOrder) {
@@ -191,9 +186,13 @@ export function LifeListTimeline({
     for (const y of yearList) {
       const topMonth =
         y === topYear
-          ? Math.max(y === todayYear ? todayMonth : 1, y === maxDataYear ? maxDataMonth : 1)
+          ? pickedYear
+            ? y === todayYear
+              ? Math.max(todayMonth, maxDataMonth)
+              : 12
+            : Math.max(y === todayYear ? todayMonth : 1, y === maxDataYear ? maxDataMonth : 1)
           : 12;
-      const bottomMonth = y === minYear ? minMonth : 1;
+      const bottomMonth = y === minYear ? (pickedYear ? 1 : minMonth) : 1;
       const monthSeq: number[] = [];
       if (reverseOrder) {
         for (let m = topMonth; m >= bottomMonth; m--) monthSeq.push(m);
@@ -221,7 +220,7 @@ export function LifeListTimeline({
       }
     }
     return { byDate: dateMap, years: yearBlocks, undatedCount: undated };
-  }, [items, onlyActiveMonths, reverseOrder]);
+  }, [items, selectedYear, onlyActiveMonths, reverseOrder]);
 
   const weekdays = Array.from(weekStart ? "월화수목금토일" : "일월화수목금토");
 
@@ -233,72 +232,65 @@ export function LifeListTimeline({
 
   return (
     <div className="tl-wrap" style={{ "--tl-sticker": `${stickerSize}px` } as React.CSSProperties}>
-      {/* Desktop full toolbar (shown on > 640px) */}
-      <div className="tl-toolbar tl-toolbar-desktop">
-        {countryOptions.length > 0 && (
-          <select aria-label="국가" value={country} onChange={e => onCountryChange(e.target.value)}>
-            <option value="">전세계 · {worldTotal}종</option>
-            {countryOptions.map(o => (
-              <option key={o.code} value={o.code}>
-                {o.label} · {o.count}종
-              </option>
-            ))}
-          </select>
-        )}
+      {/* Desktop collapsible settings bar (shown on > 640px when Settings is toggled open) */}
+      {settingsOpen && (
+        <div className="tl-toolbar tl-toolbar-desktop">
+          {years.length > 1 && (
+            <div className="tl-year-jumps" role="navigation" aria-label="연도 바로가기">
+              {years.map(y => (
+                <button
+                  key={y.year}
+                  type="button"
+                  onClick={() =>
+                    document.getElementById(`tl-year-${y.year}`)?.scrollIntoView({ behavior: "smooth", block: "start" })
+                  }
+                >
+                  <b>{y.year}</b>
+                  <small>{y.total}종</small>
+                </button>
+              ))}
+            </div>
+          )}
 
-        <div className="tl-year-jumps" role="navigation" aria-label="연도 바로가기">
-          {years.map(y => (
-            <button
-              key={y.year}
-              type="button"
-              onClick={() =>
-                document.getElementById(`tl-year-${y.year}`)?.scrollIntoView({ behavior: "smooth", block: "start" })
-              }
-            >
-              <b>{y.year}</b>
-              <small>{y.total}종</small>
-            </button>
-          ))}
+          <label className="lifelist-size-control">
+            <span>크기</span>
+            <input
+              type="range"
+              aria-label="스티커 크기"
+              min={24}
+              max={96}
+              step={4}
+              value={stickerSize}
+              onChange={e => setStickerSize(Number(e.target.value))}
+            />
+          </label>
+
+          <label className="lifelist-size-control">
+            <span>실제 크기</span>
+            <input
+              type="range"
+              aria-label="타임라인 실제 크기 반영"
+              min={0}
+              max={100}
+              step={5}
+              value={sizeWeight}
+              onChange={e => setSizeWeight(Number(e.target.value))}
+            />
+          </label>
+
+          <label className="chance-filter">
+            <input type="checkbox" checked={reverseOrder} onChange={e => setReverseOrder(e.target.checked)} />
+            <span>최신순 (역순)</span>
+          </label>
+
+          <label className="chance-filter">
+            <input type="checkbox" checked={onlyActiveMonths} onChange={e => setOnlyActiveMonths(e.target.checked)} />
+            <span>관찰 있는 달만</span>
+          </label>
+
+          {undatedCount > 0 && <small className="tl-undated">날짜 미상 {undatedCount}종 제외</small>}
         </div>
-
-        <label className="lifelist-size-control">
-          <span>크기</span>
-          <input
-            type="range"
-            aria-label="스티커 크기"
-            min={24}
-            max={96}
-            step={4}
-            value={stickerSize}
-            onChange={e => setStickerSize(Number(e.target.value))}
-          />
-        </label>
-
-        <label className="lifelist-size-control">
-          <span>실제 크기</span>
-          <input
-            type="range"
-            aria-label="타임라인 실제 크기 반영"
-            min={0}
-            max={100}
-            step={5}
-            value={sizeWeight}
-            onChange={e => setSizeWeight(Number(e.target.value))}
-          />
-        </label>
-
-        <label className="chance-filter">
-          <input type="checkbox" checked={reverseOrder} onChange={e => setReverseOrder(e.target.checked)} />
-          <span>최신순 (역순)</span>
-        </label>
-
-        <label className="chance-filter">
-          <input type="checkbox" checked={onlyActiveMonths} onChange={e => setOnlyActiveMonths(e.target.checked)} />
-          <span>관찰 있는 달만</span>
-        </label>
-
-        {undatedCount > 0 && <small className="tl-undated">날짜 미상 {undatedCount}종 제외</small>}
-      </div>
+      )}
 
       {!years.length ? (
         <div className="tl-empty">
@@ -418,30 +410,16 @@ export function LifeListTimeline({
       )}
 
       {/* Mobile bottom-half live settings dock */}
-      {mobileSettingsOpen && (
+      {settingsOpen && (
         <div className="mobile-bottom-sheet" role="region" aria-label="타임라인 설정">
           <header>
             <strong>타임라인 설정</strong>
-            <button type="button" className="plain" aria-label="닫기" onClick={onCloseMobileSettings}>
+            <button type="button" className="plain" aria-label="닫기" onClick={onCloseSettings}>
               <X size={16} />
             </button>
           </header>
           <div className="mobile-bottom-sheet-body">
-            {countryOptions.length > 0 && (
-              <label className="settings-field">
-                <span>국가</span>
-                <select aria-label="타임라인 설정 국가" value={country} onChange={e => onCountryChange(e.target.value)}>
-                  <option value="">전세계 · {worldTotal}종</option>
-                  {countryOptions.map(o => (
-                    <option key={o.code} value={o.code}>
-                      {o.label} · {o.count}종
-                    </option>
-                  ))}
-                </select>
-              </label>
-            )}
-
-            {years.length > 0 && (
+            {years.length > 1 && (
               <div className="settings-group-block">
                 <h4>연도 바로가기</h4>
                 <div className="tl-year-jumps">

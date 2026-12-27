@@ -849,14 +849,8 @@ export function BirdStickerPoster({
   filterLabel,
   mobileApp,
   centerSubtitle = "L I F E  L I S T",
-  country,
-  onCountryChange,
-  countryOptions,
-  year,
-  onYearChange,
-  yearOptions,
-  mobileSettingsOpen = false,
-  onCloseMobileSettings,
+  settingsOpen = false,
+  onCloseSettings,
 }: {
   items: StickerSpecies[];
   title: string;
@@ -864,14 +858,8 @@ export function BirdStickerPoster({
   filterLabel: string;
   mobileApp: boolean;
   centerSubtitle?: string;
-  country: string;
-  onCountryChange: (code: string) => void;
-  countryOptions: { code: string; label: string; count: number }[];
-  year: string;
-  onYearChange: (y: string) => void;
-  yearOptions: [string, number][];
-  mobileSettingsOpen?: boolean;
-  onCloseMobileSettings?: () => void;
+  settingsOpen?: boolean;
+  onCloseSettings?: () => void;
 }) {
   const [dict, setDict] = useState<StickerDict | undefined>(() => cachedStickerDict ?? undefined);
   const [sizes, setSizes] = useState<SizeDict | undefined>(() => getCachedSizeDict() ?? undefined);
@@ -1315,51 +1303,54 @@ export function BirdStickerPoster({
 
   return (
     <div className="poster-shell">
+      {settingsOpen && (
+        <div className="poster-desktop-controls">
+          <label className="poster-size-slider">
+            <span>실제 크기</span>
+            <input
+              type="range"
+              aria-label="실제 크기 반영"
+              min={0}
+              max={100}
+              step={5}
+              value={sizeWeight}
+              onChange={e => setSizeWeight(Number(e.target.value))}
+            />
+          </label>
+
+          <div className="poster-placement-control" role="group" aria-label="큰 새 배치">
+            <span>큰 새</span>
+            <div className="poster-placement-group">
+              {POSTER_SIZE_PLACEMENTS.map(opt => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  aria-pressed={sizePlacement === opt.id}
+                  onClick={() => setSizePlacement(opt.id)}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <select
+            className="poster-ratio-select"
+            aria-label="이미지 비율"
+            value={ratio}
+            onChange={e => setRatio(e.target.value as PosterRatioId)}
+          >
+            {(Object.entries(POSTER_RATIOS) as [PosterRatioId, PosterDims][]).map(([id, cfg]) => (
+              <option key={id} value={id}>
+                {cfg.label}
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
+
       <div className="poster-scroll-area">
         <div className="sticker-poster-wrap">
-          <div className="sticker-toolbar-actions sticker-toolbar-top poster-desktop-controls">
-            <label className="poster-size-slider">
-              <span>실제 크기</span>
-              <input
-                type="range"
-                aria-label="실제 크기 반영"
-                min={0}
-                max={100}
-                step={5}
-                value={sizeWeight}
-                onChange={e => setSizeWeight(Number(e.target.value))}
-              />
-            </label>
-
-            <div className="poster-placement-control" role="group" aria-label="큰 새 배치">
-              <span>큰 새</span>
-              <div className="poster-placement-group">
-                {POSTER_SIZE_PLACEMENTS.map(opt => (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    aria-pressed={sizePlacement === opt.id}
-                    onClick={() => setSizePlacement(opt.id)}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <select
-              className="poster-ratio-select"
-              aria-label="이미지 비율"
-              value={ratio}
-              onChange={e => setRatio(e.target.value as PosterRatioId)}
-            >
-              {(Object.entries(POSTER_RATIOS) as [PosterRatioId, PosterDims][]).map(([id, cfg]) => (
-                <option key={id} value={id}>
-                  {cfg.label}
-                </option>
-              ))}
-            </select>
-          </div>
 
           <div
             className="sticker-stage-outer sticker-stage-frame"
@@ -1555,63 +1546,29 @@ export function BirdStickerPoster({
       </dialog>
 
       {/* Mobile bottom-half live settings dock */}
-      {mobileSettingsOpen && (
+      {settingsOpen && (
         <div className="mobile-bottom-sheet" role="region" aria-label="포스터 설정">
           <header>
             <strong>포스터 설정</strong>
-            <button type="button" className="plain" aria-label="닫기" onClick={onCloseMobileSettings}>
+            <button type="button" className="plain" aria-label="닫기" onClick={onCloseSettings}>
               <X size={16} />
             </button>
           </header>
           <div className="mobile-bottom-sheet-body">
-            <div className="settings-select-grid">
-              {countryOptions.length > 0 && (
-                <label className="settings-field">
-                  <span>국가</span>
-                  <select
-                    aria-label="포스터 설정 국가"
-                    value={country}
-                    onChange={e => onCountryChange(e.target.value)}
-                  >
-                    <option value="">전세계 · {countryOptions.length}개국</option>
-                    {countryOptions.map(o => (
-                      <option key={o.code} value={o.code}>
-                        {o.label} · {o.count}종
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              )}
-
-              {yearOptions.length > 0 && (
-                <label className="settings-field">
-                  <span>연도</span>
-                  <select aria-label="포스터 설정 연도" value={year} onChange={e => onYearChange(e.target.value)}>
-                    <option value="">모든 연도</option>
-                    {yearOptions.map(([y, cnt]) => (
-                      <option key={y} value={y}>
-                        {y}년 · {cnt}종
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              )}
-
-              <label className="settings-field settings-field-full">
-                <span>이미지 비율</span>
-                <select
-                  aria-label="포스터 설정 비율"
-                  value={ratio}
-                  onChange={e => setRatio(e.target.value as PosterRatioId)}
-                >
-                  {(Object.entries(POSTER_RATIOS) as [PosterRatioId, PosterDims][]).map(([id, cfg]) => (
-                    <option key={id} value={id}>
-                      {cfg.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            </div>
+            <label className="settings-field">
+              <span>이미지 비율</span>
+              <select
+                aria-label="포스터 설정 비율"
+                value={ratio}
+                onChange={e => setRatio(e.target.value as PosterRatioId)}
+              >
+                {(Object.entries(POSTER_RATIOS) as [PosterRatioId, PosterDims][]).map(([id, cfg]) => (
+                  <option key={id} value={id}>
+                    {cfg.label}
+                  </option>
+                ))}
+              </select>
+            </label>
 
             <div className="settings-group-block">
               <label className="settings-slider-row settings-slider-compact">

@@ -8,6 +8,7 @@ import {
   Filter,
   Layers,
   LocateFixed,
+  Map as MapIcon,
   Maximize2,
   Minimize2,
   RotateCcw,
@@ -83,18 +84,38 @@ const ESRI_ATTR = "Tiles &copy; Esri";
 const OPENTOPO_ATTR =
   'Map data: &copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap</a>, SRTM | Style: &copy; <a href="https://opentopomap.org" target="_blank" rel="noreferrer">OpenTopoMap</a>';
 
+const PREVIEW_TILE = { z: 6, x: 54, y: 25 };
+
+function previewTileUrl(cfg: { url: string; subdomains?: string }) {
+  return cfg.url
+    .replace("{s}", cfg.subdomains?.[0] ?? "a")
+    .replace("{z}", String(PREVIEW_TILE.z))
+    .replace("{x}", String(PREVIEW_TILE.x))
+    .replace("{y}", String(PREVIEW_TILE.y));
+}
+
 const MAP_STYLES: Record<
   MapStyleId,
-  { label: string; url: string; attribution: string; maxZoom: number; maxNativeZoom?: number; subdomains?: string }
+  {
+    label: string;
+    desc: string;
+    url: string;
+    attribution: string;
+    maxZoom: number;
+    maxNativeZoom?: number;
+    subdomains?: string;
+  }
 > = {
   blank: {
     label: "미니멀 백지도",
+    desc: "새 스티커가 돋보이는 깔끔한 배경",
     url: "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}",
     attribution: ESRI_ATTR,
     maxZoom: 16,
   },
   opentopo: {
     label: "아웃도어 지형도",
+    desc: "등고선과 산악 지형 강조",
     url: "https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png",
     attribution: OPENTOPO_ATTR,
     maxZoom: 18,
@@ -103,12 +124,14 @@ const MAP_STYLES: Record<
   },
   worldTopo: {
     label: "컬러 지형도",
+    desc: "지형·도로·지명이 균형 잡힌 지도",
     url: "https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}",
     attribution: ESRI_ATTR,
     maxZoom: 18,
   },
   natgeo: {
     label: "내셔널 지오그래픽",
+    desc: "클래식 세계 지도·해양 색감",
     url: "https://server.arcgisonline.com/ArcGIS/rest/services/NatGeo_World_Map/MapServer/tile/{z}/{y}/{x}",
     attribution: "Tiles &copy; Esri — National Geographic, Esri, DeLorme, NAVTEQ",
     maxZoom: 16,
@@ -116,24 +139,28 @@ const MAP_STYLES: Record<
   },
   terrain: {
     label: "자연 지형도",
+    desc: "지명 없이 부드러운 음영 지형",
     url: "https://server.arcgisonline.com/ArcGIS/rest/services/World_Terrain_Base/MapServer/tile/{z}/{y}/{x}",
     attribution: ESRI_ATTR,
     maxZoom: 13,
   },
   satellite: {
     label: "위성 지도",
+    desc: "실제 위성 항공 사진",
     url: "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
     attribution: "Tiles &copy; Esri — Source: Esri, Maxar, Earthstar Geographics",
     maxZoom: 18,
   },
   soft: {
     label: "부드러운 지도",
+    desc: "채도를 낮춘 편안한 도로 지도",
     url: OSM_URL,
     attribution: OSM_ATTR,
     maxZoom: 19,
   },
   osm: {
     label: "OpenStreetMap",
+    desc: "표준 도로·지명 상세 지도",
     url: OSM_URL,
     attribution: OSM_ATTR,
     maxZoom: 19,
@@ -174,32 +201,22 @@ type Cluster = {
 
 export default function LifeListMap({
   items,
-  worldTotal,
   country,
-  onCountryChange,
-  countryOptions,
   year,
-  onYearChange,
-  yearOptions,
   mobileApp,
-  mobileSettingsOpen = false,
-  onToggleMobileSettings,
-  onCloseMobileSettings,
+  settingsOpen = false,
+  onToggleSettings,
+  onCloseSettings,
   fullscreen,
   onFullscreenChange,
 }: {
   items: SummarySpecies[];
-  worldTotal: number;
   country: string;
-  onCountryChange: (code: string) => void;
-  countryOptions: { code: string; label: string; count: number }[];
   year: string;
-  onYearChange: (y: string) => void;
-  yearOptions: [string, number][];
   mobileApp: boolean;
-  mobileSettingsOpen?: boolean;
-  onToggleMobileSettings?: () => void;
-  onCloseMobileSettings?: () => void;
+  settingsOpen?: boolean;
+  onToggleSettings?: () => void;
+  onCloseSettings?: () => void;
   fullscreen: boolean;
   onFullscreenChange: (v: boolean) => void;
 }) {
@@ -233,6 +250,8 @@ export default function LifeListMap({
   const [familyModalOpen, setFamilyModalOpen] = useState(false);
   const [familyQuery, setFamilyQuery] = useState("");
   const familyDialogRef = useRef<HTMLDialogElement>(null);
+  const [styleModalOpen, setStyleModalOpen] = useState(false);
+  const styleDialogRef = useRef<HTMLDialogElement>(null);
 
   useEffect(() => {
     savePref("map.stickerSize", stickerSize);
@@ -260,6 +279,13 @@ export default function LifeListMap({
   }, [familyModalOpen]);
 
   useEffect(() => {
+    const el = styleDialogRef.current;
+    if (!el) return;
+    if (styleModalOpen && !el.open) el.showModal();
+    else if (!styleModalOpen && el.open) el.close();
+  }, [styleModalOpen]);
+
+  useEffect(() => {
     loadStickerDict().then(loaded => {
       if (loaded) setDict(loaded);
     });
@@ -277,13 +303,13 @@ export default function LifeListMap({
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        if (familyModalOpen) return;
-        if (mobileSettingsOpen) {
-          onCloseMobileSettings?.();
-          return;
-        }
+        if (familyModalOpen || styleModalOpen) return;
         if (groupMenuOpen) {
           setGroupMenuOpen(false);
+          return;
+        }
+        if (settingsOpen) {
+          onCloseSettings?.();
           return;
         }
         if (fullscreen && !document.fullscreenElement) onFullscreenChange(false);
@@ -295,7 +321,7 @@ export default function LifeListMap({
       document.removeEventListener("fullscreenchange", syncNative);
       window.removeEventListener("keydown", onKey);
     };
-  }, [fullscreen, familyModalOpen, mobileSettingsOpen, groupMenuOpen, onFullscreenChange, onCloseMobileSettings]);
+  }, [fullscreen, familyModalOpen, styleModalOpen, settingsOpen, groupMenuOpen, onFullscreenChange, onCloseSettings]);
 
   // Sync browser Fullscreen API when fullscreen prop changes
   useEffect(() => {
@@ -324,7 +350,11 @@ export default function LifeListMap({
   useEffect(() => {
     const timer = window.setTimeout(() => mapRef.current?.invalidateSize(), 60);
     return () => window.clearTimeout(timer);
-  }, [mobileSettingsOpen]);
+  }, [settingsOpen]);
+
+  useEffect(() => {
+    if (!settingsOpen) setGroupMenuOpen(false);
+  }, [settingsOpen]);
 
   useEffect(
     () => () => {
@@ -1172,126 +1202,110 @@ export default function LifeListMap({
 
   return (
     <div ref={panelRef} className="lifelist-map-panel" data-fullscreen={fullscreen || undefined}>
-      {/* Desktop full toolbar (always shown on > 640px) */}
-      <div className="lifelist-map-controls map-controls-desktop">
-        <select aria-label="국가" value={country} onChange={e => onCountryChange(e.target.value)}>
-          <option value="">전세계 · {worldTotal}종</option>
-          {countryOptions.map(o => (
-            <option key={o.code} value={o.code}>
-              {o.label} · {o.count}종
-            </option>
-          ))}
-        </select>
-
-        {yearOptions.length > 0 && (
-          <select aria-label="연도" value={year} onChange={e => onYearChange(e.target.value)}>
-            <option value="">모든 연도</option>
-            {yearOptions.map(([y, cnt]) => (
-              <option key={y} value={y}>
-                {y}년 · {cnt}종
-              </option>
-            ))}
-          </select>
-        )}
-
-        <select
-          aria-label="지도 스타일"
-          value={mapStyle}
-          onChange={e => setMapStyle(e.target.value as MapStyleId)}
-        >
-          {(Object.entries(MAP_STYLES) as [MapStyleId, { label: string }][]).map(([id, cfg]) => (
-            <option key={id} value={id}>
-              {cfg.label}
-            </option>
-          ))}
-        </select>
-
-        {familyOptions.length > 0 && (
+      {/* Desktop collapsible settings bar (shown on > 640px when Settings is toggled open) */}
+      {settingsOpen && (
+        <div className="lifelist-map-controls map-controls-desktop">
           <button
             type="button"
-            className={isFamilyFiltered ? "map-family-btn is-filtered" : "map-family-btn"}
-            aria-expanded={familyModalOpen}
-            aria-pressed={isFamilyFiltered}
+            className="map-style-btn"
+            aria-label="지도 스타일 선택"
+            aria-expanded={styleModalOpen}
             onClick={() => {
               setGroupMenuOpen(false);
-              setFamilyModalOpen(true);
+              setStyleModalOpen(true);
             }}
           >
-            <Filter size={14} />
-            <span>
-              과 필터{isFamilyFiltered ? ` (${checkedFamilyCount}/${familyOptions.length})` : ""}
-            </span>
+            <MapIcon size={14} />
+            <span>{MAP_STYLES[mapStyle].label}</span>
           </button>
-        )}
 
-        <label className="lifelist-size-control">
-          <span>크기</span>
-          <input
-            type="range"
-            aria-label="스티커 크기"
-            min={24}
-            max={120}
-            step={4}
-            value={stickerSize}
-            onChange={e => setStickerSize(Number(e.target.value))}
-          />
-        </label>
-
-        <label className="lifelist-size-control">
-          <span>실제 크기</span>
-          <input
-            type="range"
-            aria-label="지도 실제 크기 반영"
-            min={0}
-            max={100}
-            step={5}
-            value={sizeWeight}
-            onChange={e => setSizeWeight(Number(e.target.value))}
-          />
-        </label>
-
-        <button
-          type="button"
-          aria-expanded={groupMenuOpen}
-          aria-pressed={groupMenuOpen}
-          onClick={() => setGroupMenuOpen(v => !v)}
-        >
-          <Layers size={14} />그룹 설정
-        </button>
-
-        <button type="button" onClick={fitView} disabled={!located.length}>
-          <LocateFixed size={14} />화면 맞춤
-        </button>
-
-        <button type="button" aria-pressed={fullscreen} onClick={() => onFullscreenChange(!fullscreen)}>
-          {fullscreen ? (
-            <>
-              <Minimize2 size={14} />전체 화면 닫기
-            </>
-          ) : (
-            <>
-              <Maximize2 size={14} />전체 화면
-            </>
+          {familyOptions.length > 0 && (
+            <button
+              type="button"
+              className={isFamilyFiltered ? "map-family-btn is-filtered" : "map-family-btn"}
+              aria-expanded={familyModalOpen}
+              aria-pressed={isFamilyFiltered}
+              onClick={() => {
+                setGroupMenuOpen(false);
+                setFamilyModalOpen(true);
+              }}
+            >
+              <Filter size={14} />
+              <span>
+                과 필터{isFamilyFiltered ? ` (${checkedFamilyCount}/${familyOptions.length})` : ""}
+              </span>
+            </button>
           )}
-        </button>
-      </div>
+
+          <label className="lifelist-size-control">
+            <span>크기</span>
+            <input
+              type="range"
+              aria-label="스티커 크기"
+              min={24}
+              max={120}
+              step={4}
+              value={stickerSize}
+              onChange={e => setStickerSize(Number(e.target.value))}
+            />
+          </label>
+
+          <label className="lifelist-size-control">
+            <span>실제 크기</span>
+            <input
+              type="range"
+              aria-label="지도 실제 크기 반영"
+              min={0}
+              max={100}
+              step={5}
+              value={sizeWeight}
+              onChange={e => setSizeWeight(Number(e.target.value))}
+            />
+          </label>
+
+          <button
+            type="button"
+            aria-expanded={groupMenuOpen}
+            aria-pressed={groupMenuOpen}
+            onClick={() => setGroupMenuOpen(v => !v)}
+          >
+            <Layers size={14} />그룹 설정
+          </button>
+
+          <button type="button" onClick={fitView} disabled={!located.length}>
+            <LocateFixed size={14} />화면 맞춤
+          </button>
+
+          <button type="button" aria-pressed={fullscreen} onClick={() => onFullscreenChange(!fullscreen)}>
+            {fullscreen ? (
+              <>
+                <Minimize2 size={14} />전체 화면 닫기
+              </>
+            ) : (
+              <>
+                <Maximize2 size={14} />전체 화면
+              </>
+            )}
+          </button>
+        </div>
+      )}
 
       {failed && <p role="status" className="map-notice">지도 타일을 불러오지 못했습니다. 네트워크를 확인하세요.</p>}
 
       <div className="lifelist-map-stage" data-map-style={mapStyle}>
         <div ref={host} className="lifelist-map-canvas" />
 
-        {/* Mobile Fullscreen minimal floating icon controls (Settings + Exit Fullscreen only) */}
+        {/* Fullscreen minimal floating icon controls (Mobile always, Desktop when settings bar is closed) */}
         {fullscreen && (
-          <div className="map-fs-floating-actions">
+          <div className="map-fs-floating-actions" data-desktop-visible={!settingsOpen || undefined}>
             <button
               type="button"
               className="tab-icon-btn"
               aria-label="지도 설정"
               title="지도 설정"
-              aria-expanded={mobileSettingsOpen}
-              aria-pressed={mobileSettingsOpen}
-              onClick={onToggleMobileSettings}
+              aria-expanded={settingsOpen}
+              aria-pressed={settingsOpen}
+              onClick={onToggleSettings}
             >
               <SlidersHorizontal size={16} />
             </button>
@@ -1391,56 +1405,29 @@ export default function LifeListMap({
       </div>
 
       {/* Mobile bottom-half live settings dock (shows map unobstructed in top half!) */}
-      {mobileSettingsOpen && (
+      {settingsOpen && (
         <div className="mobile-bottom-sheet" role="region" aria-label="지도 설정">
           <header>
             <strong>지도 설정</strong>
-            <button type="button" className="plain" aria-label="닫기" onClick={onCloseMobileSettings}>
+            <button type="button" className="plain" aria-label="닫기" onClick={onCloseSettings}>
               <X size={16} />
             </button>
           </header>
           <div className="mobile-bottom-sheet-body">
             <div className="settings-select-grid">
-              <label className="settings-field">
-                <span>국가</span>
-                <select aria-label="지도 설정 국가" value={country} onChange={e => onCountryChange(e.target.value)}>
-                  <option value="">전세계 · {worldTotal}종</option>
-                  {countryOptions.map(o => (
-                    <option key={o.code} value={o.code}>
-                      {o.label} · {o.count}종
-                    </option>
-                  ))}
-                </select>
-              </label>
-
-              {yearOptions.length > 0 && (
-                <label className="settings-field">
-                  <span>연도</span>
-                  <select aria-label="지도 설정 연도" value={year} onChange={e => onYearChange(e.target.value)}>
-                    <option value="">모든 연도</option>
-                    {yearOptions.map(([y, cnt]) => (
-                      <option key={y} value={y}>
-                        {y}년 · {cnt}종
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              )}
-
-              <label className={familyOptions.length > 0 ? "settings-field" : "settings-field settings-field-full"}>
+              <div className={familyOptions.length > 0 ? "settings-field" : "settings-field settings-field-full"}>
                 <span>지도 스타일</span>
-                <select
+                <button
+                  type="button"
+                  className="settings-family-trigger"
                   aria-label="지도 설정 스타일"
-                  value={mapStyle}
-                  onChange={e => setMapStyle(e.target.value as MapStyleId)}
+                  aria-expanded={styleModalOpen}
+                  onClick={() => setStyleModalOpen(true)}
                 >
-                  {(Object.entries(MAP_STYLES) as [MapStyleId, { label: string }][]).map(([id, cfg]) => (
-                    <option key={id} value={id}>
-                      {cfg.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
+                  <MapIcon size={13} />
+                  <span>{MAP_STYLES[mapStyle].label}</span>
+                </button>
+              </div>
 
               {familyOptions.length > 0 && (
                 <div className="settings-field">
@@ -1504,6 +1491,75 @@ export default function LifeListMap({
           </div>
         </div>
       )}
+
+      {/* Map Style Picker Modal Dialog */}
+      <dialog
+        ref={styleDialogRef}
+        className="map-style-dialog"
+        aria-label="지도 스타일"
+        onClose={() => setStyleModalOpen(false)}
+        onClick={e => {
+          if (e.target === e.currentTarget) setStyleModalOpen(false);
+        }}
+      >
+        {styleModalOpen && (
+          <>
+            <header className="map-family-dialog-head">
+              <div className="min-w-0">
+                <h2>지도 스타일</h2>
+                <small>현재: {MAP_STYLES[mapStyle].label}</small>
+              </div>
+              <button
+                type="button"
+                className="plain"
+                aria-label="닫기"
+                onClick={() => setStyleModalOpen(false)}
+              >
+                <X size={18} />
+              </button>
+            </header>
+
+            <div className="map-style-scroll">
+              <div className="map-style-grid" role="radiogroup" aria-label="지도 스타일 목록">
+                {(Object.entries(MAP_STYLES) as [MapStyleId, (typeof MAP_STYLES)[MapStyleId]][]).map(
+                  ([id, cfg]) => {
+                    const selected = mapStyle === id;
+                    return (
+                      <button
+                        key={id}
+                        type="button"
+                        role="radio"
+                        aria-checked={selected}
+                        className={selected ? "map-style-card is-selected" : "map-style-card"}
+                        onClick={() => {
+                          setMapStyle(id);
+                          setStyleModalOpen(false);
+                        }}
+                      >
+                        <span className="map-style-thumb" data-map-style={id}>
+                          <img
+                            src={previewTileUrl(cfg)}
+                            alt=""
+                            loading="lazy"
+                            decoding="async"
+                          />
+                          <span className="map-style-check" aria-hidden="true">
+                            {selected && <Check size={11} strokeWidth={3} />}
+                          </span>
+                        </span>
+                        <span className="map-style-meta">
+                          <strong>{cfg.label}</strong>
+                          <small>{cfg.desc}</small>
+                        </span>
+                      </button>
+                    );
+                  },
+                )}
+              </div>
+            </div>
+          </>
+        )}
+      </dialog>
 
       {/* Family Filter Modal Dialog */}
       <dialog
