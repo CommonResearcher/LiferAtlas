@@ -1595,7 +1595,7 @@ export default function LifeListMap({
                         <span className="family-filter-name" lang={fam.korean ? undefined : "en"}>
                           {primaryLabel}
                         </span>
-                        {!fam.korean && fam.scientific && fam.english && (
+                        {fam.scientific && primaryLabel !== fam.scientific && (
                           <span className="family-filter-sci" lang="la">
                             {fam.scientific}
                           </span>
