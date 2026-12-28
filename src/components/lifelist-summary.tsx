@@ -34,6 +34,13 @@ import {
 } from "../lib/prefs";
 import { countryCodeOfSp, countryName } from "../lib/region-coords";
 import type { FamilyInfo } from "../lib/species-lookup";
+import {
+  FONT_SCALE_MAX,
+  FONT_SCALE_MIN,
+  FONT_SCALE_STEP,
+  FONT_SCALE_STOPS,
+  useFontScale,
+} from "../lib/font-scale";
 import { useLang } from "../lib/i18n";
 
 const LifeListGuide = lazy(() => import("./lifelist-guide"));
@@ -143,6 +150,7 @@ export function LifeListSummary({
   onClear?: () => void;
 }) {
   const { lang, isKo, setLang, L } = useLang();
+  const { fontScale, setFontScale } = useFontScale();
   const [initialNav] = useState<NavState>(() => loadInitialNavState());
   const [tab, setTab] = useState<NavTab>(initialNav.tab);
   const [tabSettingsOpen, setTabSettingsOpen] = useState(false);
@@ -1136,6 +1144,38 @@ export function LifeListSummary({
             <button type="button" aria-pressed={lang === "en"} onClick={() => setLang("en")}>
               English
             </button>
+          </div>
+        </div>
+
+        <div className="app-settings-font" role="group" aria-label={L("글자 크기", "Font Size")}>
+          <div className="app-settings-font-head">
+            <label htmlFor="app-font-scale">{L("글자 크기", "Font Size")}</label>
+            <output htmlFor="app-font-scale" className="app-settings-font-value">
+              {fontScale}%
+            </output>
+          </div>
+          <input
+            id="app-font-scale"
+            type="range"
+            min={FONT_SCALE_MIN}
+            max={FONT_SCALE_MAX}
+            step={FONT_SCALE_STEP}
+            value={fontScale}
+            aria-valuetext={`${fontScale}%`}
+            onChange={e => setFontScale(Number(e.target.value))}
+          />
+          <div className="app-settings-font-ticks" aria-hidden="true">
+            {FONT_SCALE_STOPS.map(stop => (
+              <button
+                key={stop}
+                type="button"
+                tabIndex={-1}
+                className={fontScale === stop ? "is-active" : undefined}
+                onClick={() => setFontScale(stop)}
+              >
+                {stop}%
+              </button>
+            ))}
           </div>
         </div>
 
