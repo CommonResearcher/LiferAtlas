@@ -3524,3 +3524,7 @@ dialog.bird-preview {
     transition: none;
   }
 }
+
+.planner-source { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:8px 0; font-size:.9rem; }
+.planner-source strong { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.planner-source button { flex:none; }

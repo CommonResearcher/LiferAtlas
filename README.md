@@ -35,3 +35,7 @@ npm run build
 - 지도 타일: Esri, [OpenStreetMap contributors](https://www.openstreetmap.org/copyright)
 - 조류 사진: Wikipedia / Wikimedia Commons (각 문서의 CC 라이선스를 따름)
 - 본 프로젝트는 eBird / Cornell Lab of Ornithology와 무관한 비영리·비공식 도구입니다.
+
+## 여행 플래너 연동
+
+`?from=planner`로 연 새 탭은 여행 플래너 운영 주소의 원래 창에서 선택한 라이프 리스트를 한 번 받아 표시합니다. 브라우저에 저장된 독립 실행 목록은 읽거나 덮어쓰지 않습니다. 이 탭을 새로고침한 경우 플래너에서 다시 엽니다.
