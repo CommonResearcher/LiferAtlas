@@ -496,8 +496,8 @@ select::picker-icon {
   flex: none;
   display: flex;
   align-items: center;
-  flex-wrap: nowrap;
-  gap: 10px;
+  flex-wrap: wrap;
+  gap: 8px 10px;
 }
 
 .toolbar-global-filters {
@@ -510,8 +510,8 @@ select::picker-icon {
 }
 
 .toolbar-filter-btn {
-  height: 34px;
-  padding: 0 11px;
+  min-height: 34px;
+  padding: 4px 11px;
   border-radius: 9px;
   background: #f5f9fa;
   border: 1px solid #d3e0e5;
@@ -543,10 +543,10 @@ select::picker-icon {
 
 .toolbar-species-count {
   display: inline-flex;
-  align-items: baseline;
+  align-items: center;
   gap: 2px;
-  padding: 0 9px;
-  height: 34px;
+  padding: 4px 9px;
+  min-height: 34px;
   border-radius: 9px;
   background: #eaf7f4;
   border: 1px solid #bfe3da;
@@ -555,7 +555,7 @@ select::picker-icon {
   font-weight: 600;
   white-space: nowrap;
   flex: none;
-  line-height: 32px;
+  line-height: 1.2;
   font-variant-numeric: tabular-nums;
 }
 
@@ -712,8 +712,8 @@ select::picker-icon {
 }
 
 .tab-settings-btn {
-  height: 34px;
-  padding: 0 11px;
+  min-height: 34px;
+  padding: 4px 11px;
   gap: 5px;
   border-radius: 9px;
   background: #f3f7f8;
@@ -779,7 +779,7 @@ select::picker-icon {
 
 /* Global App Settings Modal */
 .app-settings-dialog {
-  width: min(400px, 92vw);
+  width: min(420px, 92vw);
   padding: 18px 20px;
 }
 
@@ -816,7 +816,72 @@ select::picker-icon {
 }
 
 .app-settings-lang .settings-segmented-group button {
-  padding: 0 12px;
+  min-height: 30px;
+  height: auto;
+  padding: 4px 12px;
+}
+
+.app-settings-font {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  border-radius: 10px;
+  background: #f5f9fa;
+  border: 1px solid #dce6eb;
+}
+
+.app-settings-font-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.app-settings-font-head label {
+  font-size: 0.875rem;
+  font-weight: 700;
+  color: #1c3547;
+}
+
+.app-settings-font-value {
+  font-size: 0.875rem;
+  font-weight: 800;
+  color: #087e72;
+  font-variant-numeric: tabular-nums;
+}
+
+.app-settings-font input[type="range"] {
+  width: 100%;
+  margin: 2px 0 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  accent-color: #087e72;
+  cursor: pointer;
+}
+
+.app-settings-font-ticks {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 2px;
+}
+
+.app-settings-font-ticks button {
+  border: 0;
+  background: transparent;
+  padding: 2px 3px;
+  font-size: 0.71875rem;
+  font-weight: 600;
+  color: #647b8c;
+  font-variant-numeric: tabular-nums;
+}
+
+.app-settings-font-ticks button.is-active {
+  color: #087e72;
+  font-weight: 800;
 }
 
 .app-settings-actions {
@@ -827,7 +892,8 @@ select::picker-icon {
 
 .app-settings-actions button {
   width: 100%;
-  height: 40px;
+  min-height: 40px;
+  height: auto;
   font-size: 0.9rem;
 }
 
@@ -1537,7 +1603,7 @@ dialog.bird-preview {
 }
 
 .sticker-center-num {
-  font-size: 3.625rem;
+  font-size: 58px;
   font-weight: 800;
   line-height: 0.95;
   color: #1a1d24;
@@ -1545,7 +1611,7 @@ dialog.bird-preview {
 }
 
 .sticker-center-sub {
-  font-size: 0.8125rem;
+  font-size: 13px;
   font-weight: 600;
   color: #5c636e;
   letter-spacing: 0.24em;
@@ -1554,7 +1620,7 @@ dialog.bird-preview {
 }
 
 .sticker-center-trip {
-  font-size: 0.6875rem;
+  font-size: 11px;
   font-weight: 500;
   color: #818891;
   margin-top: 6px;
@@ -3162,7 +3228,7 @@ dialog.bird-preview {
   /* Prevent iOS Safari auto-zoom on form controls */
   input[type="search"],
   select {
-    font-size: 16px !important;
+    font-size: max(16px, 0.875rem) !important;
   }
 
   section {
@@ -3234,8 +3300,8 @@ dialog.bird-preview {
   }
 
   .toolbar-filter-btn {
-    height: 30px;
-    padding: 0 6px;
+    min-height: 30px;
+    padding: 3px 6px;
     border-radius: 8px;
     font-size: 0.72rem;
     flex: 0 1 auto;
@@ -3261,9 +3327,9 @@ dialog.bird-preview {
   }
 
   .toolbar-species-count {
-    height: 30px;
-    line-height: 28px;
-    padding: 0 5px;
+    min-height: 30px;
+    line-height: 1.2;
+    padding: 3px 5px;
     border-radius: 8px;
     font-size: 0.6875rem;
     gap: 1px;
