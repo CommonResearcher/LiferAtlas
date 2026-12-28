@@ -1,0 +1,313 @@
+export const speciesKey = (s: string) =>
+  s.normalize("NFC").trim().replace(/\s+/g, " ").toLowerCase();
+
+export type LifeListEntry = {
+  sci: string;
+  name: string;
+  date?: string;
+  loc?: string;
+  sp?: string;
+  locId?: string;
+  subId?: string;
+  lat?: number;
+  lon?: number;
+  order?: number;
+};
+
+export type StoredLifeList = {
+  sourceName: string;
+  isFullExport: boolean;
+  isSample?: boolean;
+  updatedAt: string;
+  count: number;
+  scientific: string[];
+  names: string[];
+  entries: LifeListEntry[];
+  countryEntries: LifeListEntry[];
+};
+
+const MONTHS: Record<string, string> = {
+  jan: "01", feb: "02", mar: "03", apr: "04", may: "05", jun: "06",
+  jul: "07", aug: "08", sep: "09", oct: "10", nov: "11", dec: "12",
+};
+
+export function parseEbirdDate(raw: string): string | undefined {
+  const s = raw.trim();
+  if (!s) return undefined;
+  let m = s.match(/^(\d{4})[-./](\d{1,2})[-./](\d{1,2})\.?$/);
+  if (m) return `${m[1]}-${m[2].padStart(2, "0")}-${m[3].padStart(2, "0")}`;
+  m = s.match(/^(\d{1,2})\s+([A-Za-z]{3})[a-z]*\s+(\d{4})$/);
+  if (m) {
+    const mon = MONTHS[m[2].toLowerCase()];
+    if (mon) return `${m[3]}-${mon}-${m[1].padStart(2, "0")}`;
+  }
+  m = s.match(/^([A-Za-z]{3})[a-z]*\s+(\d{1,2}),?\s+(\d{4})$/);
+  if (m) {
+    const mon = MONTHS[m[1].toLowerCase()];
+    if (mon) return `${m[3]}-${mon}-${m[2].padStart(2, "0")}`;
+  }
+  m = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+  if (m) return `${m[3]}-${m[1].padStart(2, "0")}-${m[2].padStart(2, "0")}`;
+  return undefined;
+}
+
+// RFC-4180 CSV parser supporting UTF-8 BOM, quoted fields, embedded commas, and escaped quotes.
+export function parseCsvRows(input: string): string[][] {
+  const text = input.charCodeAt(0) === 0xfeff ? input.slice(1) : input;
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let cell = "";
+  let inQuotes = false;
+
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (text[i + 1] === '"') {
+          cell += '"';
+          i++;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        cell += ch;
+      }
+      continue;
+    }
+    if (ch === '"' && cell === "") {
+      inQuotes = true;
+    } else if (ch === ",") {
+      row.push(cell);
+      cell = "";
+    } else if (ch === "\r" || ch === "\n") {
+      if (ch === "\r" && text[i + 1] === "\n") i++;
+      row.push(cell);
+      if (row.some(c => c.trim() !== "")) rows.push(row);
+      row = [];
+      cell = "";
+    } else {
+      cell += ch;
+    }
+  }
+  row.push(cell);
+  if (row.some(c => c.trim() !== "")) rows.push(row);
+  return rows;
+}
+
+function parseEbirdTime(raw: string): string {
+  const s = raw.trim();
+  if (!s) return "99:99";
+  const ampm = s.match(/^(\d{1,2}):(\d{2})(?::\d{2})?\s*(AM|PM)$/i);
+  if (ampm) {
+    let h = Number(ampm[1]);
+    const min = ampm[2];
+    const p = ampm[3].toUpperCase();
+    if (p === "PM" && h < 12) h += 12;
+    if (p === "AM" && h === 12) h = 0;
+    return `${String(h).padStart(2, "0")}:${min}`;
+  }
+  const h24 = s.match(/^(\d{1,2}):(\d{2})/);
+  if (h24) return `${h24[1].padStart(2, "0")}:${h24[2]}`;
+  return "99:99";
+}
+
+function parseCoordPair(rawLat: unknown, rawLon: unknown): { lat: number; lon: number } | undefined {
+  const lat = typeof rawLat === "number" ? rawLat : Number(String(rawLat ?? "").trim());
+  const lon = typeof rawLon === "number" ? rawLon : Number(String(rawLon ?? "").trim());
+  if (!Number.isFinite(lat) || !Number.isFinite(lon)) return undefined;
+  if (lat < -90 || lat > 90 || lon < -180 || lon > 180) return undefined;
+  if (lat === 0 && lon === 0) return undefined;
+  return {
+    lat: Math.round(lat * 100000) / 100000,
+    lon: Math.round(lon * 100000) / 100000,
+  };
+}
+
+function isNonSpeciesRow(name: string, sci: string): boolean {
+  const combined = `${name} ${sci}`;
+  if (/(?:^|\s)sp\.?(?:\s|$|\()/i.test(sci) || /\bsp\.(?:\s|$)/i.test(name)) return true;
+  if (name.includes("/") || sci.includes("/")) return true;
+  if (/\s[x×]\s/i.test(name) || /\s[x×]\s/i.test(sci)) return true;
+  if (/\(\s*domestic\b/i.test(combined)) return true;
+  if (sci) {
+    const words = sci.replace(/\[[^\]]*\]/g, " ").replace(/\([^)]*\)/g, " ").trim().split(/\s+/).filter(Boolean);
+    if (words.length < 2) return true;
+  }
+  return false;
+}
+
+function normalizeSpeciesNames(rawName: string, rawSci: string, isFullExport: boolean): { name: string; sci: string } {
+  if (!isFullExport) return { name: rawName, sci: rawSci };
+  const sciWords = rawSci
+    .replace(/\[[^\]]*\]/g, " ")
+    .replace(/\([^)]*\)/g, " ")
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  const sci = sciWords.length >= 2 ? `${sciWords[0]} ${sciWords[1]}` : rawSci;
+  const strippedName = rawName.replace(/\s*\([^)]*\)\s*$/, "").trim();
+  return { name: strippedName || rawName, sci };
+}
+
+export function parseEbirdLifeListCsv(text: string): {
+  isFullExport: boolean;
+  count: number;
+  scientific: string[];
+  names: string[];
+  entries: LifeListEntry[];
+  countryEntries: LifeListEntry[];
+} {
+  const rows = parseCsvRows(text);
+  if (rows.length < 2) throw Error("eBird CSV 형식이 아닙니다.");
+  const headers = rows[0].map(h => h.trim().toLowerCase());
+  const rowIdx = headers.findIndex(h => h === "row #" || h === "row");
+  const sciIdx = headers.findIndex(h => h === "scientific name" || h === "scientific");
+  const nameIdx = headers.findIndex(h => h === "common name" || h === "name" || h === "species");
+  const catIdx = headers.findIndex(h => h === "category");
+  const countIdx = headers.findIndex(h => h === "countable");
+  const obsCountIdx = headers.findIndex(h => h === "count");
+  const locIdx = headers.findIndex(h => h === "location");
+  const spIdx = headers.findIndex(h => h === "s/p" || h === "state/province" || h === "region");
+  const dateIdx = headers.findIndex(h => h === "date");
+  const timeIdx = headers.findIndex(h => h === "time");
+  const locIdIdx = headers.findIndex(h => h === "locid" || h === "location id");
+  const subIdIdx = headers.findIndex(h => h === "subid" || h === "submission id");
+  const latIdx = headers.findIndex(h => h === "latitude" || h === "lat");
+  const lonIdx = headers.findIndex(h => h === "longitude" || h === "lon" || h === "lng");
+
+  if (sciIdx < 0 && nameIdx < 0) {
+    throw Error("eBird CSV에 Scientific Name 또는 Common Name 열이 필요합니다.");
+  }
+
+  // Detect MyEBirdData.csv (full observation export with lat/lon and no Category/Countable columns)
+  const isFullExport = catIdx < 0 && countIdx < 0 && (latIdx >= 0 || subIdIdx >= 0);
+
+  const scientificSet = new Set<string>();
+  const nameSet = new Set<string>();
+  const entriesByUnit = new Map<string, { entry: LifeListEntry; sortKey: string; cc: string }>();
+  const entriesByUnitCountry = new Map<string, { unit: string; cc: string; entry: LifeListEntry; sortKey: string }>();
+  const locCoords = new Map<string, { lat: number; lon: number }>();
+
+  const countryOfSp = (sp: string) => {
+    const cc = (sp.split("-")[0] ?? "").trim().toUpperCase();
+    return /^[A-Z]{2}$/.test(cc) ? cc : "";
+  };
+
+  for (let i = 1; i < rows.length; i++) {
+    const r = rows[i];
+    if (catIdx >= 0) {
+      const cat = (r[catIdx] ?? "").trim().toLowerCase();
+      if (cat && cat !== "species") continue;
+    }
+    if (countIdx >= 0) {
+      const countable = (r[countIdx] ?? "").trim();
+      if (countable === "0") continue;
+    }
+    if (isFullExport && obsCountIdx >= 0) {
+      const obsCount = (r[obsCountIdx] ?? "").trim();
+      if (obsCount === "0") continue;
+    }
+
+    const rawSci0 = sciIdx >= 0 ? (r[sciIdx] ?? "").trim() : "";
+    const rawName0 = nameIdx >= 0 ? (r[nameIdx] ?? "").trim() : "";
+    if (!rawSci0 && !rawName0) continue;
+    if (isFullExport && isNonSpeciesRow(rawName0, rawSci0)) continue;
+
+    const { name: rawName, sci: rawSci } = normalizeSpeciesNames(rawName0, rawSci0, isFullExport);
+    const sciKey = rawSci ? speciesKey(rawSci) : "";
+    const nameKey = rawName ? speciesKey(rawName) : "";
+    if (!sciKey && !nameKey) continue;
+    if (sciKey) scientificSet.add(sciKey);
+    if (nameKey) nameSet.add(nameKey);
+
+    const unit = sciKey || nameKey;
+    const rawRowNum = rowIdx >= 0 ? Number((r[rowIdx] ?? "").trim()) : NaN;
+    const date = dateIdx >= 0 ? parseEbirdDate(r[dateIdx] ?? "") : undefined;
+    const time = timeIdx >= 0 ? parseEbirdTime(r[timeIdx] ?? "") : "99:99";
+    const loc = locIdx >= 0 ? (r[locIdx] ?? "").trim().slice(0, 160) : "";
+    const sp = spIdx >= 0 ? (r[spIdx] ?? "").trim().toUpperCase().slice(0, 20) : "";
+    const cc = countryOfSp(sp);
+    const locId = locIdIdx >= 0 ? (r[locIdIdx] ?? "").trim().slice(0, 24) : "";
+    const subId = subIdIdx >= 0 ? (r[subIdIdx] ?? "").trim().slice(0, 24) : "";
+    const coords = latIdx >= 0 && lonIdx >= 0 ? parseCoordPair(r[latIdx], r[lonIdx]) : undefined;
+    if (coords && locId && !locCoords.has(locId)) locCoords.set(locId, coords);
+
+    const entry: LifeListEntry = {
+      sci: rawSci.slice(0, 140),
+      name: (rawName || rawSci).slice(0, 140),
+      ...(date ? { date } : {}),
+      ...(loc ? { loc } : {}),
+      ...(sp ? { sp } : {}),
+      ...(locId ? { locId } : {}),
+      ...(subId ? { subId } : {}),
+      ...(coords ? { lat: coords.lat, lon: coords.lon } : {}),
+      ...(Number.isInteger(rawRowNum) && rawRowNum > 0 ? { order: rawRowNum } : {}),
+    };
+    const sortKey = `${date ?? "9999-99-99"}T${time}#${String(i).padStart(7, "0")}`;
+    const prev = entriesByUnit.get(unit);
+    if (!prev || sortKey < prev.sortKey) {
+      entriesByUnit.set(unit, { entry, sortKey, cc });
+    }
+    if (isFullExport && cc) {
+      const ucKey = `${unit}|${cc}`;
+      const prevCountry = entriesByUnitCountry.get(ucKey);
+      if (!prevCountry || sortKey < prevCountry.sortKey) {
+        entriesByUnitCountry.set(ucKey, { unit, cc, entry: { ...entry }, sortKey });
+      }
+    }
+  }
+
+  if (!entriesByUnit.size) {
+    throw Error("표시할 수 있는 관찰 종이 없습니다. eBird CSV 파일을 확인하세요.");
+  }
+
+  const collected = [...entriesByUnit.values()];
+  const countryEntries: LifeListEntry[] = [];
+  const backfillCoords = (e: LifeListEntry) => {
+    if (e.lat == null && e.locId) {
+      const hit = locCoords.get(e.locId);
+      if (hit) {
+        e.lat = hit.lat;
+        e.lon = hit.lon;
+      }
+    }
+  };
+
+  if (isFullExport) {
+    collected.sort((a, b) => b.sortKey.localeCompare(a.sortKey));
+    collected.forEach((item, idx) => {
+      item.entry.order = idx + 1;
+      backfillCoords(item.entry);
+    });
+
+    const extraByCountry = new Map<string, { entry: LifeListEntry; sortKey: string }[]>();
+    for (const item of entriesByUnitCountry.values()) {
+      const world = entriesByUnit.get(item.unit);
+      if (world && world.cc === item.cc) continue;
+      backfillCoords(item.entry);
+      const bucket = extraByCountry.get(item.cc) ?? [];
+      bucket.push({ entry: item.entry, sortKey: item.sortKey });
+      extraByCountry.set(item.cc, bucket);
+    }
+    for (const bucket of extraByCountry.values()) {
+      bucket.sort((a, b) => b.sortKey.localeCompare(a.sortKey));
+      bucket.forEach((item, idx) => {
+        item.entry.order = idx + 1;
+        countryEntries.push(item.entry);
+      });
+    }
+  } else {
+    collected.forEach((item, idx) => {
+      if (item.entry.order == null) item.entry.order = idx + 1;
+    });
+  }
+
+  return {
+    isFullExport,
+    count: collected.length,
+    scientific: [...scientificSet].sort(),
+    names: [...nameSet].sort(),
+    entries: collected.map(c => c.entry),
+    countryEntries,
+  };
+}
