@@ -8,3 +8,5 @@
 - daily를 푸시하고 develop 대상 PR을 만든다. 릴리스 제목은 `vX.Y.Z (YYYY-MM-DD): 간단한 요약`으로 작성한다. 검증 후 스쿼시 병합한다. 릴리스는 병합 커밋에 같은 버전의 태그와 GitHub Release를 만든다. 병합 결과를 확인하고 해당 daily 브랜치만 원격과 로컬에서 삭제한다.
 
 - GitHub 배포 트리거는 develop이다. Cloudflare Pages 명령의 --branch=main은 기존 운영 환경의 배포 대상 이름이다.
+
+- 여러 앱에서 공유하는 화면은 src/atlas.tsx, CSV·ZIP 처리는 src/lib에서 관리한다. 독립 앱 전용 저장 기능은 App.tsx에 두고 호스트의 인증, 개인 정보, API 주소는 이 저장소에 넣지 않는다. 공통 변경 후에는 사용하는 저장소의 서브모듈 고정 커밋도 갱신한다.

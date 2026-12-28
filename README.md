@@ -37,6 +37,9 @@ npm run build
 - 조류 사진: Wikipedia / Wikimedia Commons (각 문서의 CC 라이선스를 따름)
 - 본 프로젝트는 eBird / Cornell Lab of Ornithology와 무관한 비영리·비공식 도구입니다.
 
-## 여행 플래너 연동
+## 다른 React 앱에서 사용
 
-`?from=planner`로 연 새 탭은 여행 플래너 운영 주소의 원래 창에서 선택한 라이프 리스트를 한 번 받아 표시합니다. 브라우저에 저장된 독립 실행 목록은 읽거나 덮어쓰지 않습니다. 이 탭을 새로고침한 경우 플래너에서 다시 엽니다.
+`src/atlas.tsx`의 `Atlas`에 `StoredLifeList` 형식의 `list`를 전달한다. 상단 탐색 요소는 children으로 넣는다.
+호스트가 인증과 목록 저장을 담당한다. 이 컴포넌트는 독립 앱의 파일 등록, 목록 저장 및 삭제 기능을 실행하지 않는다.
+호스트는 별도 페이지에서 `src/styles/app.css`를 불러오고 URL 해시는 탭·국가·연도 탐색에 사용한다.
+CSV와 ZIP은 `src/lib/extract-csv.ts`의 `readEbirdCsvFile`과 `src/lib/life-list.ts`의 `parseEbirdLifeListCsv`를 사용한다.

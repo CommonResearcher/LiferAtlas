@@ -2,6 +2,7 @@
 // Reads ZIP Central Directory so files using data descriptors (flag bit 3) work reliably,
 // and inflates Deflate (method 8) entries via the browser's built-in DecompressionStream.
 
+const maxCsvBytes = 128 * 1024 * 1024;
 const SIG_EOCD = 0x06054b50;
 const SIG_CD = 0x02014b50;
 const SIG_LFH = 0x04034b50;
@@ -21,7 +22,15 @@ async function inflateRaw(compressed: Uint8Array): Promise<Uint8Array> {
     throw Error("이 브라우저에서는 ZIP 자동 해제를 지원하지 않습니다. 압축을 풀어 CSV 파일을 올려주세요.");
   }
   const stream = new Blob([compressed.slice()]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
-  const buf = await new Response(stream).arrayBuffer();
+  let size = 0;
+  const limited = stream.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk, controller) {
+      size += chunk.byteLength;
+      if (size > maxCsvBytes) throw Error("압축 해제한 CSV가 128MB를 초과했습니다.");
+      controller.enqueue(chunk);
+    },
+  }));
+  const buf = await new Response(limited).arrayBuffer();
   return new Uint8Array(buf);
 }
 
@@ -99,6 +108,7 @@ async function extractCsvFromZip(bytes: Uint8Array): Promise<{ text: string; ent
     throw Error("ZIP 내부 CSV 데이터가 손상되었습니다.");
   }
 
+  if (picked.method === 0 && picked.compressedSize > maxCsvBytes) throw Error("ZIP 안의 CSV가 128MB를 초과했습니다.");
   const rawSlice = bytes.subarray(dataStart, dataEnd);
   let outBytes: Uint8Array;
   if (picked.method === 0) {
