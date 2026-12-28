@@ -111,7 +111,7 @@ function parseEbirdTime(raw: string): string {
   return "99:99";
 }
 
-function parseCoordPair(rawLat: unknown, rawLon: unknown): { lat: number; lon: number } | undefined {
+export function parseCoordPair(rawLat: unknown, rawLon: unknown): { lat: number; lon: number } | undefined {
   const lat = typeof rawLat === "number" ? rawLat : Number(String(rawLat ?? "").trim());
   const lon = typeof rawLon === "number" ? rawLon : Number(String(rawLon ?? "").trim());
   if (!Number.isFinite(lat) || !Number.isFinite(lon)) return undefined;
