@@ -69,3 +69,15 @@ export function lookup(name: string, provided?: string, scientificHint?: string)
     : undefined;
   return { code, english, scientific, korean, taxonOrder: tax?.[0], family };
 }
+
+export function buildFamilyCatalog() {
+  const catalog = families.map(([korean, english, scientific], index) => ({
+    index, korean, english, scientific,
+    species: [] as { code: string; korean?: string; english: string; scientific?: string }[],
+  }));
+  for (const [code, [, familyIndex]] of Object.entries(orderMap).sort((a, b) => a[1][0] - b[1][0])) {
+    const [english, scientific, korean] = names[code] ?? [];
+    if (english) catalog[familyIndex]?.species.push({ code, english, korean: korean || undefined, scientific: scientific || undefined });
+  }
+  return catalog.filter(family => family.species.length > 0);
+}

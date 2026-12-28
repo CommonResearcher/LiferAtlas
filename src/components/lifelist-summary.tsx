@@ -1,5 +1,6 @@
 import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
+  BookOpen,
   CalendarDays,
   Check,
   ExternalLink,
@@ -35,6 +36,7 @@ import { countryCodeOfSp, countryName } from "../lib/region-coords";
 import type { FamilyInfo } from "../lib/species-lookup";
 import { useLang } from "../lib/i18n";
 
+const LifeListGuide = lazy(() => import("./lifelist-guide"));
 const LifeListMap = lazy(() => import("./lifelist-map"));
 
 export type SummarySpecies = {
@@ -413,9 +415,9 @@ export function LifeListSummary({
 
   const term = speciesKey(query);
   const yearSpecies = useMemo(() => {
-    if (!effectiveYear) return activeSpecies;
+    if (tab === "guide" || !effectiveYear) return activeSpecies;
     return activeSpecies.filter(s => s.date?.slice(0, 4) === effectiveYear);
-  }, [activeSpecies, effectiveYear]);
+  }, [activeSpecies, effectiveYear, tab]);
 
   const [selectedFamilies, setSelectedFamilies] = useState<string[] | null>(() =>
     fromPlanner ? null : loadPref<string[] | null>("summary.selectedFamilies", null,
@@ -426,10 +428,10 @@ export function LifeListSummary({
   }, [selectedFamilies, fromPlanner]);
 
   const scopedSpecies = useMemo(() => {
-    if (!selectedFamilies || !dictionary) return yearSpecies;
+    if (tab === "guide" || !selectedFamilies || !dictionary) return yearSpecies;
     const selected = new Set(selectedFamilies);
     return yearSpecies.filter(row => selected.has(familyKey(row.family)));
-  }, [yearSpecies, selectedFamilies, dictionary]);
+  }, [yearSpecies, selectedFamilies, dictionary, tab]);
 
   const filtered = useMemo(() => {
     if (!term) return scopedSpecies;
@@ -612,7 +614,7 @@ export function LifeListSummary({
                 <span>{activeCountryLabel}</span>
               </button>
             )}
-            {yearOptions.length > 0 && (
+            {tab !== "guide" && yearOptions.length > 0 && (
               <button
                 type="button"
                 className="toolbar-filter-btn toolbar-filter-year"
@@ -628,8 +630,8 @@ export function LifeListSummary({
                 <span className="year-label-short">{effectiveYear || L("전체", "All")}</span>
               </button>
             )}
-            <FamilyFilter rows={yearSpecies} selectedFamilies={selectedFamilies}
-              setSelectedFamilies={setSelectedFamilies} count={scopedSpecies.length} />
+            {tab !== "guide" && <FamilyFilter rows={yearSpecies} selectedFamilies={selectedFamilies}
+              setSelectedFamilies={setSelectedFamilies} count={scopedSpecies.length} />}
             <span className="toolbar-species-count" aria-live="polite">
               <strong>{scopedSpecies.length}</strong>
               {isKo ? "종" : ""}
@@ -640,6 +642,10 @@ export function LifeListSummary({
             <button type="button" role="tab" aria-selected={tab === "list"} aria-pressed={tab === "list"} onClick={() => handleTabChange("list")}>
               <List size={15} />
               <span>{L("목록", "List")}</span>
+            </button>
+            <button type="button" role="tab" aria-label={L("도감", "Field guide")} aria-selected={tab === "guide"} aria-pressed={tab === "guide"} onClick={() => handleTabChange("guide")}>
+              <BookOpen size={15} />
+              <span>{L("도감", "Guide")}</span>
             </button>
             <button type="button" role="tab" aria-selected={tab === "stickers"} aria-pressed={tab === "stickers"} onClick={() => handleTabChange("stickers")}>
               <FileImage size={15} />
@@ -657,7 +663,7 @@ export function LifeListSummary({
 
           <div className="toolbar-right-actions">
             {/* Per-tab settings toggle (Desktop: collapsible settings strip, Mobile: bottom-half live dock) */}
-            <button
+            {tab !== "guide" && <button
               type="button"
               className="tab-settings-btn"
               aria-label={L("탭 설정", "View settings")}
@@ -668,7 +674,7 @@ export function LifeListSummary({
             >
               <SlidersHorizontal size={15} />
               <span>{L("설정", "Options")}</span>
-            </button>
+            </button>}
 
             {/* Mobile map fullscreen icon (only on map tab) */}
             {tab === "map" && (
@@ -721,6 +727,10 @@ export function LifeListSummary({
             settingsOpen={tabSettingsOpen}
             onCloseSettings={() => setTabSettingsOpen(false)}
           />
+        ) : tab === "guide" ? (
+          <Suspense fallback={<p className="sticker-loading">{L("도감 준비 중…", "Loading field guide…")}</p>}>
+            <LifeListGuide items={activeSpecies} country={effectiveCountry} />
+          </Suspense>
         ) : tab === "stickers" ? (
           <div className="bird-panel">
             {!scopedSpecies.length ? (
