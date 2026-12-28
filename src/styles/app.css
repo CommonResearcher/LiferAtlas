@@ -2179,11 +2179,12 @@ dialog.bird-preview {
   box-shadow: 0 3px 10px rgba(15, 28, 40, 0.2);
 }
 
-.map-family-btn.is-filtered,
-.settings-family-trigger.is-filtered {
-  background: #eaf7f4;
-  color: #086859;
-  border-color: #087e72;
+.toolbar-filter-family { flex: none; gap: 5px; }
+.toolbar-filter-family svg { flex: none; }
+@media (max-width: 960px) {
+  .toolbar .toolbar-filter-family { flex: none; width: 30px; padding: 0; }
+  .toolbar .toolbar-filter-family span { display: none; }
+  .toolbar-filter-family[data-filtered="true"] { background: #086859; color: white; }
 }
 
 .settings-family-trigger {
@@ -3215,7 +3216,7 @@ dialog.bird-preview {
     padding: 0;
   }
 
-  /* Mobile ultra-compact single-row top bar: 지역 | 연도 | 종수 | 탭(compact) | 설정 | 전역설정 */
+  /* Mobile ultra-compact single-row top bar: 지역 | 연도 | 과 | 종수 | 탭(compact) | 설정 | 전역설정 */
   .toolbar {
     padding: 5px 6px;
     gap: 4px;
@@ -3528,3 +3529,14 @@ dialog.bird-preview {
 .planner-source { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:8px 0; font-size:.9rem; }
 .planner-source strong { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .planner-source button { flex:none; }
+
+@media (max-width: 480px) {
+  .toolbar { flex-wrap: wrap; }
+  .toolbar-global-filters { flex: 1 0 100%; gap: 5px; }
+  .toolbar-filter-country { max-width: 110px; }
+  .toolbar .toolbar-filter-family { width: auto; padding: 0 6px; gap: 3px; }
+  .toolbar .toolbar-filter-family span { display: block; }
+  .toolbar-species-count { margin-left: auto; }
+  .year-label-full { display: block !important; }
+  .year-label-short { display: none !important; }
+}
