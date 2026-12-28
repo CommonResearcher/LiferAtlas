@@ -7,7 +7,6 @@ import {
   Download,
   ExternalLink,
   Film,
-  Filter,
   Layers,
   LocateFixed,
   Map as MapIcon,
@@ -29,7 +28,7 @@ import {
   speciesSizeCm,
   type SizeDict,
 } from "../lib/species-sizes";
-import { loadNumberPref, loadPref, savePref } from "../lib/prefs";
+import { loadNumberPref, savePref } from "../lib/prefs";
 import { containRect, loadCorsStickerImage } from "../lib/sticker-loader";
 import {
   canExportVideo,
@@ -51,47 +50,6 @@ const SPRITE_CACHE_PX = 160;
 
 type GeoPoint = { lat: number; lon: number; exact: boolean };
 type MapStyleId = "blank" | "opentopo" | "worldTopo" | "natgeo" | "terrain" | "satellite" | "soft" | "osm";
-type FamilyOption = {
-  key: string;
-  index: number;
-  korean?: string;
-  english?: string;
-  scientific?: string;
-  count: number;
-  iconUrls: { cdnUrl: string; rawUrl: string } | null;
-};
-
-function FamilyStickerIcon({
-  urls,
-  label,
-}: {
-  urls: { cdnUrl: string; rawUrl: string } | null;
-  label: string;
-}) {
-  const [stage, setStage] = useState<0 | 1 | 2>(0);
-  useEffect(() => {
-    setStage(0);
-  }, [urls?.cdnUrl, urls?.rawUrl]);
-
-  if (!urls || stage === 2) {
-    return (
-      <span className="family-filter-icon-fallback" aria-hidden="true">
-        <Bird size={18} />
-      </span>
-    );
-  }
-  return (
-    <img
-      src={stage === 0 ? urls.cdnUrl : urls.rawUrl}
-      alt={label}
-      loading="lazy"
-      decoding="async"
-      referrerPolicy="no-referrer"
-      onError={() => setStage(prev => (prev === 0 ? 1 : 2))}
-    />
-  );
-}
-
 const MAP_STYLE_KEY = "lifer-atlas-map-style-v1";
 const OSM_URL = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
 const OSM_ATTR =
@@ -322,16 +280,6 @@ export default function LifeListMap({
   );
   const [hoverGap, setHoverGap] = useState(() => loadNumberPref("map.hoverGap", DEFAULT_HOVER_GAP, 0.5, 0.75));
 
-  const [selectedFamilies, setSelectedFamilies] = useState<string[] | null>(() =>
-    loadPref<string[] | null>(
-      "map.selectedFamilies",
-      null,
-      (v): v is string[] | null => v === null || (Array.isArray(v) && v.every(x => typeof x === "string")),
-    ),
-  );
-  const [familyModalOpen, setFamilyModalOpen] = useState(false);
-  const [familyQuery, setFamilyQuery] = useState("");
-  const familyDialogRef = useRef<HTMLDialogElement>(null);
   const [styleModalOpen, setStyleModalOpen] = useState(false);
   const styleDialogRef = useRef<HTMLDialogElement>(null);
 
@@ -342,10 +290,6 @@ export default function LifeListMap({
     savePref("map.restScale", restScale);
     savePref("map.hoverGap", hoverGap);
   }, [stickerSize, sizeWeight, restGap, restScale, hoverGap]);
-
-  useEffect(() => {
-    savePref("map.selectedFamilies", selectedFamilies);
-  }, [selectedFamilies]);
 
   const [groupMenuOpen, setGroupMenuOpen] = useState(false);
   const [mapStyle, setMapStyle] = useState<MapStyleId>(loadMapStyle);
@@ -398,12 +342,20 @@ export default function LifeListMap({
     };
   }, []);
 
-  useEffect(() => {
-    const el = familyDialogRef.current;
-    if (!el) return;
-    if (familyModalOpen && !el.open) el.showModal();
-    else if (!familyModalOpen && el.open) el.close();
-  }, [familyModalOpen]);
+  const located = useMemo(() => {
+    const out: { item: SummarySpecies; point: GeoPoint }[] = [];
+    for (const item of items) {
+      if (typeof item.lat === "number" && typeof item.lon === "number") {
+        out.push({ item, point: { lat: item.lat, lon: toPacificLon(item.lon), exact: true } });
+        continue;
+      }
+      const reg = coordsForRegion(item.sp);
+      if (reg) {
+        out.push({ item, point: { lat: reg[0], lon: toPacificLon(reg[1]), exact: false } });
+      }
+    }
+    return out;
+  }, [items]);
 
   useEffect(() => {
     const el = styleDialogRef.current;
@@ -434,7 +386,7 @@ export default function LifeListMap({
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        if (familyModalOpen || styleModalOpen || videoModalOpen) return;
+        if (styleModalOpen || videoModalOpen) return;
         if (groupMenuOpen) {
           setGroupMenuOpen(false);
           return;
@@ -452,7 +404,7 @@ export default function LifeListMap({
       document.removeEventListener("fullscreenchange", syncNative);
       window.removeEventListener("keydown", onKey);
     };
-  }, [fullscreen, familyModalOpen, styleModalOpen, videoModalOpen, settingsOpen, groupMenuOpen, onFullscreenChange, onCloseSettings]);
+  }, [fullscreen, styleModalOpen, videoModalOpen, settingsOpen, groupMenuOpen, onFullscreenChange, onCloseSettings]);
 
   // Sync browser Fullscreen API when fullscreen prop changes
   useEffect(() => {
@@ -495,118 +447,6 @@ export default function LifeListMap({
     },
     [],
   );
-
-  const baseLocated = useMemo(() => {
-    const filtered = year ? items.filter(i => i.date?.slice(0, 4) === year) : items;
-    const out: { item: SummarySpecies; point: GeoPoint }[] = [];
-    for (const item of filtered) {
-      if (typeof item.lat === "number" && typeof item.lon === "number") {
-        out.push({ item, point: { lat: item.lat, lon: toPacificLon(item.lon), exact: true } });
-        continue;
-      }
-      const reg = coordsForRegion(item.sp);
-      if (reg) {
-        out.push({ item, point: { lat: reg[0], lon: toPacificLon(reg[1]), exact: false } });
-      }
-    }
-    return out;
-  }, [items, year]);
-
-  const familyOptions = useMemo<FamilyOption[]>(() => {
-    const mapByKey = new Map<string, FamilyOption>();
-    const sorted = [...baseLocated].sort((a, b) => {
-      const ao = a.item.taxonOrder ?? Number.POSITIVE_INFINITY;
-      const bo = b.item.taxonOrder ?? Number.POSITIVE_INFINITY;
-      return ao !== bo ? ao - bo : a.item.displayName.localeCompare(b.item.displayName, lang);
-    });
-    for (const { item } of sorted) {
-      const fam = item.family;
-      const key = fam ? String(fam.index) : "other";
-      const urls = dict ? stickerUrlsForCode(dict, item.code) : null;
-      const existing = mapByKey.get(key);
-      if (existing) {
-        existing.count += 1;
-        if (!existing.iconUrls && urls) existing.iconUrls = urls;
-      } else {
-        mapByKey.set(key, {
-          key,
-          index: fam ? fam.index : Number.POSITIVE_INFINITY,
-          korean: fam ? (isKo && fam.korean ? fam.korean : undefined) : L("기타 · 미분류", "Other / Unclassified"),
-          english: fam?.english || undefined,
-          scientific: fam?.scientific || undefined,
-          count: 1,
-          iconUrls: urls,
-        });
-      }
-    }
-    return [...mapByKey.values()].sort((a, b) => {
-      if (a.index !== b.index) return a.index - b.index;
-      const al = a.korean || a.english || a.scientific || "";
-      const bl = b.korean || b.english || b.scientific || "";
-      return al.localeCompare(bl, lang);
-    });
-  }, [baseLocated, dict, isKo, lang, L]);
-
-  const selectedFamilySet = useMemo(
-    () => (selectedFamilies === null ? null : new Set(selectedFamilies)),
-    [selectedFamilies],
-  );
-
-  const checkedFamilyCount = useMemo(() => {
-    if (selectedFamilySet === null) return familyOptions.length;
-    let count = 0;
-    for (const f of familyOptions) {
-      if (selectedFamilySet.has(f.key)) count++;
-    }
-    return count;
-  }, [familyOptions, selectedFamilySet]);
-
-  const isFamilyFiltered = selectedFamilySet !== null && checkedFamilyCount < familyOptions.length;
-
-  const visibleFamilyOptions = useMemo(() => {
-    const q = familyQuery.trim().toLowerCase();
-    if (!q) return familyOptions;
-    return familyOptions.filter(
-      f =>
-        (f.korean && f.korean.toLowerCase().includes(q)) ||
-        (f.english && f.english.toLowerCase().includes(q)) ||
-        (f.scientific && f.scientific.toLowerCase().includes(q)),
-    );
-  }, [familyOptions, familyQuery]);
-
-  const toggleFamily = (key: string) => {
-    setSelectedCluster(null);
-    setSelectedFamilies(prev => {
-      if (prev === null) {
-        return familyOptions.map(f => f.key).filter(k => k !== key);
-      }
-      const next = new Set(prev);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      if (familyOptions.length > 0 && familyOptions.every(f => next.has(f.key))) {
-        return null;
-      }
-      return [...next];
-    });
-  };
-
-  const selectAllFamilies = () => {
-    setSelectedCluster(null);
-    setSelectedFamilies(null);
-  };
-
-  const clearAllFamilies = () => {
-    setSelectedCluster(null);
-    setSelectedFamilies([]);
-  };
-
-  const located = useMemo(() => {
-    if (selectedFamilySet === null) return baseLocated;
-    return baseLocated.filter(e => {
-      const key = e.item.family ? String(e.item.family.index) : "other";
-      return selectedFamilySet.has(key);
-    });
-  }, [baseLocated, selectedFamilySet]);
 
   const refSizeCm = useMemo(() => {
     if (!located.length) return 24;
@@ -726,7 +566,7 @@ export default function LifeListMap({
 
   function fitView() {
     const m = mapRef.current;
-    const pts = located.length ? located : baseLocated;
+    const pts = located;
     if (!m || !pts.length) return;
     const pad = window.innerWidth <= 640 ? 24 : 44;
     const bounds = Leaflet.latLngBounds(pts.map(e => Leaflet.latLng(e.point.lat, e.point.lon)));
@@ -735,15 +575,15 @@ export default function LifeListMap({
     }
   }
 
+  useEffect(() => { setSelectedCluster(null); }, [items]);
   const lastFitKey = useRef("");
   useEffect(() => {
-    const fitKey = `${country}|${year}|${baseLocated.length}`;
+    const fitKey = `${country}|${year}|${located.length}`;
     if (lastFitKey.current === fitKey) return;
     lastFitKey.current = fitKey;
-    setSelectedCluster(null);
-    if (baseLocated.length) fitView();
+    if (located.length) fitView();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [country, year, baseLocated.length]);
+  }, [country, year, located.length]);
 
   const clusters = useMemo<Cluster[]>(() => {
     if (!located.length) return [];
@@ -1849,24 +1689,6 @@ export default function LifeListMap({
             <span>{currentStyleLabel}</span>
           </button>
 
-          {familyOptions.length > 0 && (
-            <button
-              type="button"
-              className={isFamilyFiltered ? "map-family-btn is-filtered" : "map-family-btn"}
-              aria-expanded={familyModalOpen}
-              aria-pressed={isFamilyFiltered}
-              onClick={() => {
-                setGroupMenuOpen(false);
-                setFamilyModalOpen(true);
-              }}
-            >
-              <Filter size={14} />
-              <span>
-                {L("과 필터", "Families")}
-                {isFamilyFiltered ? ` (${checkedFamilyCount}/${familyOptions.length})` : ""}
-              </span>
-            </button>
-          )}
 
           <label className="lifelist-size-control">
             <span>{L("크기", "Size")}</span>
@@ -2102,7 +1924,7 @@ export default function LifeListMap({
           </header>
           <div className="mobile-bottom-sheet-body">
             <div className="settings-select-grid">
-              <div className={familyOptions.length > 0 ? "settings-field" : "settings-field settings-field-full"}>
+              <div className="settings-field settings-field-full">
                 <span>{L("지도 스타일", "Map Style")}</span>
                 <button
                   type="button"
@@ -2116,29 +1938,6 @@ export default function LifeListMap({
                 </button>
               </div>
 
-              {familyOptions.length > 0 && (
-                <div className="settings-field">
-                  <span>{L("과 필터", "Families")}</span>
-                  <button
-                    type="button"
-                    className={isFamilyFiltered ? "settings-family-trigger is-filtered" : "settings-family-trigger"}
-                    aria-expanded={familyModalOpen}
-                    aria-pressed={isFamilyFiltered}
-                    onClick={() => setFamilyModalOpen(true)}
-                  >
-                    <Filter size={13} />
-                    <span>
-                      {isFamilyFiltered
-                        ? isKo
-                          ? `${checkedFamilyCount}/${familyOptions.length}과`
-                          : `${checkedFamilyCount}/${familyOptions.length}`
-                        : isKo
-                          ? `전체 (${familyOptions.length}과)`
-                          : `All (${familyOptions.length})`}
-                    </span>
-                  </button>
-                </div>
-              )}
             </div>
 
             <div className="settings-group-block">
@@ -2332,123 +2131,6 @@ export default function LifeListMap({
         )}
       </dialog>
 
-      {/* Family Filter Modal Dialog */}
-      <dialog
-        ref={familyDialogRef}
-        className="map-family-dialog"
-        aria-label={L("과 필터", "Filter Families")}
-        onClose={() => {
-          setFamilyModalOpen(false);
-          setFamilyQuery("");
-        }}
-        onClick={e => {
-          if (e.target === e.currentTarget) setFamilyModalOpen(false);
-        }}
-      >
-        {familyModalOpen && (
-          <>
-            <header className="map-family-dialog-head">
-              <div className="min-w-0">
-                <h2>{L("과 필터", "Filter Families")}</h2>
-                <small>
-                  {isKo
-                    ? `${checkedFamilyCount}/${familyOptions.length}과 선택 · ${located.length}종 표시`
-                    : `${checkedFamilyCount}/${familyOptions.length} families · ${located.length} species`}
-                </small>
-              </div>
-              <button
-                type="button"
-                className="plain"
-                aria-label={L("닫기", "Close")}
-                onClick={() => setFamilyModalOpen(false)}
-              >
-                <X size={18} />
-              </button>
-            </header>
-
-            <div className="map-family-dialog-tools">
-              <input
-                type="search"
-                aria-label={L("과 이름 검색", "Search families")}
-                placeholder={L("과 이름 검색", "Search families")}
-                value={familyQuery}
-                onChange={e => setFamilyQuery(e.target.value)}
-              />
-              <div className="map-family-bulk-btns">
-                <button
-                  type="button"
-                  disabled={checkedFamilyCount === familyOptions.length}
-                  onClick={selectAllFamilies}
-                >
-                  {L("전체 선택", "Select All")}
-                </button>
-                <button
-                  type="button"
-                  disabled={checkedFamilyCount === 0}
-                  onClick={clearAllFamilies}
-                >
-                  {L("전체 해제", "Clear All")}
-                </button>
-              </div>
-            </div>
-
-            <div className="map-family-scroll">
-              <div className="map-family-grid" role="group" aria-label={L("과 목록", "Families")}>
-                {visibleFamilyOptions.length === 0 ? (
-                  <p className="map-family-empty">{L("일치하는 과가 없습니다.", "No matching families.")}</p>
-                ) : (
-                  visibleFamilyOptions.map(fam => {
-                    const checked = selectedFamilySet === null || selectedFamilySet.has(fam.key);
-                    const primaryLabel = fam.korean || fam.english || fam.scientific || L("기타 · 미분류", "Other / Unclassified");
-                    const titleParts = [
-                      fam.korean,
-                      fam.english,
-                      fam.scientific ? `(${fam.scientific})` : "",
-                    ].filter(Boolean);
-                    return (
-                      <button
-                        key={fam.key}
-                        type="button"
-                        role="checkbox"
-                        aria-checked={checked}
-                        title={titleParts.join(" · ")}
-                        className={checked ? "family-filter-card is-checked" : "family-filter-card"}
-                        onClick={() => toggleFamily(fam.key)}
-                      >
-                        <span className="family-filter-check" aria-hidden="true">
-                          {checked && <Check size={11} strokeWidth={3} />}
-                        </span>
-                        <span className="family-filter-icon">
-                          <FamilyStickerIcon urls={fam.iconUrls} label={primaryLabel} />
-                        </span>
-                        <span className="family-filter-name" lang={fam.korean && isKo ? undefined : "en"}>
-                          {primaryLabel}
-                        </span>
-                        {fam.scientific && primaryLabel !== fam.scientific && (
-                          <span className="family-filter-sci" lang="la">
-                            {fam.scientific}
-                          </span>
-                        )}
-                        <span className="family-filter-count">{isKo ? `${fam.count}종` : fam.count}</span>
-                      </button>
-                    );
-                  })
-                )}
-              </div>
-            </div>
-
-            <footer className="map-family-dialog-foot">
-              <button
-                type="button"
-                className="primary"
-                onClick={() => setFamilyModalOpen(false)}
-              >
-                {isKo ? `확인 (${located.length}종)` : `Apply (${located.length})`}
-              </button>
-            </footer>
-          </>
-        )}
-      </dialog>
     </div>
   );
 }

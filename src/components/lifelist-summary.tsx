@@ -15,6 +15,7 @@ import {
   Upload,
   X,
 } from "lucide-react";
+import { FamilyFilter, familyKey } from "./family-filter";
 import { BirdThumb } from "./bird-board";
 import { BirdStickerPoster, BirdStickerThumb, type StickerSpecies } from "./bird-stickers";
 import { LifeListTimeline } from "./lifelist-timeline";
@@ -23,6 +24,8 @@ import {
   buildNavHash,
   isNavTab,
   loadInitialNavState,
+  loadPref,
+  savePref,
   parseNavHash,
   saveNavPrefs,
   type NavState,
@@ -409,14 +412,28 @@ export function LifeListSummary({
   }, [lifeList.updatedAt, lifeList.sourceName, navigate]);
 
   const term = speciesKey(query);
-  const yearFilteredSpecies = useMemo(() => {
+  const yearSpecies = useMemo(() => {
     if (!effectiveYear) return activeSpecies;
     return activeSpecies.filter(s => s.date?.slice(0, 4) === effectiveYear);
   }, [activeSpecies, effectiveYear]);
 
+  const [selectedFamilies, setSelectedFamilies] = useState<string[] | null>(() =>
+    fromPlanner ? null : loadPref<string[] | null>("summary.selectedFamilies", null,
+      (v): v is string[] | null => v === null || (Array.isArray(v) && v.every(x => typeof x === "string"))),
+  );
+  useEffect(() => {
+    if (!fromPlanner) savePref("summary.selectedFamilies", selectedFamilies);
+  }, [selectedFamilies, fromPlanner]);
+
+  const scopedSpecies = useMemo(() => {
+    if (!selectedFamilies || !dictionary) return yearSpecies;
+    const selected = new Set(selectedFamilies);
+    return yearSpecies.filter(row => selected.has(familyKey(row.family)));
+  }, [yearSpecies, selectedFamilies, dictionary]);
+
   const filtered = useMemo(() => {
-    if (!term) return yearFilteredSpecies;
-    return yearFilteredSpecies.filter(s =>
+    if (!term) return scopedSpecies;
+    return scopedSpecies.filter(s =>
       [
         s.displayName,
         s.rawName,
@@ -433,7 +450,7 @@ export function LifeListSummary({
         s.date,
       ].some(v => v && speciesKey(v).includes(term)),
     );
-  }, [yearFilteredSpecies, term]);
+  }, [scopedSpecies, term]);
 
   const taxonomicResults = useMemo(() => {
     return [...filtered].sort((a, b) => {
@@ -444,19 +461,19 @@ export function LifeListSummary({
   }, [filtered]);
 
   const taxonomicYearResults = useMemo(() => {
-    return [...yearFilteredSpecies].sort((a, b) => {
+    return [...scopedSpecies].sort((a, b) => {
       const ao = a.taxonOrder ?? Number.POSITIVE_INFINITY;
       const bo = b.taxonOrder ?? Number.POSITIVE_INFINITY;
       return ao !== bo ? ao - bo : a.displayName.localeCompare(b.displayName, "ko");
     });
-  }, [yearFilteredSpecies]);
+  }, [scopedSpecies]);
 
   const [listLimit, setListLimit] = useState(120);
   const listSentinelRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     setListLimit(120);
-  }, [effectiveCountry, effectiveYear, query, lifeList.updatedAt, lifeList.sourceName]);
+  }, [effectiveCountry, effectiveYear, selectedFamilies, query, lifeList.updatedAt, lifeList.sourceName]);
 
   useEffect(() => {
     if (tab !== "list" || listLimit >= taxonomicResults.length) return;
@@ -581,7 +598,7 @@ export function LifeListSummary({
 
       <section className="lifelist-summary-section">
         <div className="toolbar">
-          <div className="toolbar-global-filters" role="region" aria-label={L("지역 및 연도 필터", "Region and year filters")}>
+          <div className="toolbar-global-filters" role="region" aria-label={L("지역·연도·과 필터", "Region, year and family filters")}>
             {countryOptions.length > 0 && (
               <button
                 type="button"
@@ -611,8 +628,10 @@ export function LifeListSummary({
                 <span className="year-label-short">{effectiveYear || L("전체", "All")}</span>
               </button>
             )}
+            <FamilyFilter rows={yearSpecies} selectedFamilies={selectedFamilies}
+              setSelectedFamilies={setSelectedFamilies} count={scopedSpecies.length} />
             <span className="toolbar-species-count" aria-live="polite">
-              <strong>{yearFilteredSpecies.length}</strong>
+              <strong>{scopedSpecies.length}</strong>
               {isKo ? "종" : ""}
             </span>
           </div>
@@ -682,7 +701,7 @@ export function LifeListSummary({
         {tab === "map" ? (
           <Suspense fallback={<p className="sticker-loading">{L("지도 준비 중…", "Loading map…")}</p>}>
             <LifeListMap
-              items={activeSpecies}
+              items={scopedSpecies}
               country={effectiveCountry}
               year={effectiveYear}
               mobileApp={mobileApp}
@@ -695,7 +714,7 @@ export function LifeListSummary({
           </Suspense>
         ) : tab === "timeline" ? (
           <LifeListTimeline
-            items={yearFilteredSpecies}
+            items={scopedSpecies}
             selectedYear={effectiveYear}
             weekStart={0}
             mobileApp={mobileApp}
@@ -704,7 +723,7 @@ export function LifeListSummary({
           />
         ) : tab === "stickers" ? (
           <div className="bird-panel">
-            {!yearFilteredSpecies.length ? (
+            {!scopedSpecies.length ? (
               <div className="bird-list">
                 <p>{L("조건에 맞는 관찰 종이 없습니다.", "No matching species found.")}</p>
               </div>
@@ -1018,8 +1037,8 @@ export function LifeListSummary({
                 <h2>{L("연도 선택", "Select Year")}</h2>
                 <small>
                   {isKo
-                    ? `현재: ${effectiveYear ? `${effectiveYear}년` : "모든 연도"} · ${yearFilteredSpecies.length}종`
-                    : `Current: ${effectiveYear || "All Years"} · ${yearFilteredSpecies.length} species`}
+                    ? `현재: ${effectiveYear ? `${effectiveYear}년` : "모든 연도"} · ${scopedSpecies.length}종`
+                    : `Current: ${effectiveYear || "All Years"} · ${scopedSpecies.length} species`}
                 </small>
               </div>
               <button
