@@ -8,10 +8,11 @@ eBird 관찰 기록(`MyEBirdData.csv` 또는 `ebird_world_life_list.csv`)을 브
 ## 주요 기능
 
 1. **초기 화면 & 샘플 체험**: `MyEBirdData.csv`(권장) 또는 `ebird_world_life_list.csv` 드래그&드롭 업로드, eBird 데이터 다운로드 안내, 첫 방문자용 `샘플 보기`.
-2. **전세계 / 국가별 기준 전환**: `MyEBirdData.csv` 사용 시 특정 국가를 선택하면 해당 국가에서 처음 관찰한 시점·위치·종 수 기준으로 4개 탭 모두 재계산됩니다.
+2. **전세계 / 국가별 기준 전환**: `MyEBirdData.csv` 사용 시 특정 국가를 선택하면 해당 국가에서 처음 관찰한 시점·위치·종 수 기준으로 각 탭을 재계산합니다. 도감은 국가별 체크리스트와 비교합니다.
 3. **공통 과 필터**: 연도 오른쪽의 과 필터에서 여러 과를 고르거나 전체 선택·해제할 수 있습니다. 지역과 연도 조건에 맞는 과를 표시하고, 같은 선택을 목록·포스터·지도·타임라인에 적용합니다.
-4. **4개 뷰 탭**:
+4. **5개 뷰 탭**:
    - **목록**: eBird 분류학 순서 및 250개 과(Family)별 헤더, 한국어 종명 메인 + 영문 서브 + 학명, 스티커/Wikipedia 사진 전환, 최초 관찰일·장소·체크리스트 링크, PC(eBird) / 모바일(Merlin) 연결.
+   - **도감**: 과별 진행률과 완성한 과 수, 관찰·미관찰 종 카드, 최초 관찰일·장소·eBird 링크. 연도와 과 필터는 적용하지 않습니다.
    - **포스터**: `huashu-bird-sticker` 알파 마스크 비겹침 9:16 스마트폰 비율 사각 배치, `배치 섞기`, 고해상도 `1080×1920` `PNG 저장`.
    - **지도**: 최초 관찰 위치 새 스티커, 다중 종 원형 배치 및 호버 펼침, 국가+연도 필터, 5종 무료 지도 스타일, 크기 조절 슬라이더, `화면 맞춤`, `전체 화면`.
    - **타임라인**: 세로 달력 형태, 일자별 신규 종추 스티커 전부 표시, `최신순 (역순)` 및 `관찰 있는 달만` 필터, 날짜 클릭 상세 모달.
@@ -36,6 +37,12 @@ npm run build
 - 지도 타일: Esri, [OpenStreetMap contributors](https://www.openstreetmap.org/copyright)
 - 조류 사진: Wikipedia / Wikimedia Commons (각 문서의 CC 라이선스를 따름)
 - 본 프로젝트는 eBird / Cornell Lab of Ornithology와 무관한 비영리·비공식 도구입니다.
+
+## 도감의 지역 기준
+
+도감의 전체 종 수는 eBird 분류 목록을 기준으로 표시합니다. 국가를 선택하면 BirdRecognitionKit에 포함된 [Avibase 체크리스트](https://avibase.bsc-eoc.org/checklist.jsp)의 일반·희귀 종을 학명과 영문명으로 eBird 종 코드에 연결합니다. 해당 국가에서 직접 관찰한 종도 포함하며, 연도 선택과 관계없이 최초 관찰 기록을 표시합니다.
+
+지역 데이터를 갱신하려면 `python3 scripts/guide-regions.py <BirdRecognitionKit의 Engine/Resources 경로>`를 실행합니다.
 
 ## 여행 플래너 연동
 
