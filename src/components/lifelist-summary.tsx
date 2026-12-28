@@ -127,14 +127,14 @@ function SpeciesMedia({ name, children }: { name: string; children: [React.React
 
 export function LifeListSummary({
   lifeList,
-  embedded,
+  fromPlanner,
   uploading,
   uploadError,
   onUploadFile,
   onClear,
 }: {
   lifeList: StoredLifeList;
-  embedded?: boolean;
+  fromPlanner?: boolean;
   uploading?: boolean;
   uploadError?: string;
   onUploadFile?: (file: File) => void;
@@ -340,7 +340,7 @@ export function LifeListSummary({
       setTab(next.tab);
       setCountry(next.country);
       setYear(next.year);
-      if (!embedded) saveNavPrefs(next);
+      if (!fromPlanner) saveNavPrefs(next);
       try {
         const hash = buildNavHash(next);
         if (mode === "push") window.history.pushState(next, "", hash);
@@ -363,7 +363,7 @@ export function LifeListSummary({
     navRef.current = initial;
     if (country !== initial.country) setCountry(initial.country);
     if (year !== initial.year) setYear(initial.year);
-    if (!embedded) saveNavPrefs(initial);
+    if (!fromPlanner) saveNavPrefs(initial);
     try {
       window.history.replaceState(initial, "", buildNavHash(initial));
     } catch {}
@@ -397,7 +397,7 @@ export function LifeListSummary({
       setAppSettingsOpen(false);
       if (preview.current?.open) preview.current.close();
       expand(undefined);
-      if (!embedded) saveNavPrefs(next);
+      if (!fromPlanner) saveNavPrefs(next);
     };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
@@ -418,12 +418,12 @@ export function LifeListSummary({
   }, [activeSpecies, effectiveYear]);
 
   const [selectedFamilies, setSelectedFamilies] = useState<string[] | null>(() =>
-    embedded ? null : loadPref<string[] | null>("summary.selectedFamilies", null,
+    fromPlanner ? null : loadPref<string[] | null>("summary.selectedFamilies", null,
       (v): v is string[] | null => v === null || (Array.isArray(v) && v.every(x => typeof x === "string"))),
   );
   useEffect(() => {
-    if (!embedded) savePref("summary.selectedFamilies", selectedFamilies);
-  }, [selectedFamilies, embedded]);
+    if (!fromPlanner) savePref("summary.selectedFamilies", selectedFamilies);
+  }, [selectedFamilies, fromPlanner]);
 
   const scopedSpecies = useMemo(() => {
     if (!selectedFamilies || !dictionary) return yearSpecies;
@@ -559,7 +559,7 @@ export function LifeListSummary({
 
   return (
     <>
-      {!embedded && <input
+      {!fromPlanner && <input
         hidden
         ref={csvPicker}
         type="file"
@@ -1129,7 +1129,7 @@ export function LifeListSummary({
           </div>
         </div>
 
-        {!embedded && <div className="app-settings-actions">
+        {!fromPlanner && <div className="app-settings-actions">
           <button
             type="button"
             className="primary"
