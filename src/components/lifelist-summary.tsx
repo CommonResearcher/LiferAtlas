@@ -124,16 +124,18 @@ function SpeciesMedia({ name, children }: { name: string; children: [React.React
 
 export function LifeListSummary({
   lifeList,
+  fromPlanner,
   uploading,
   uploadError,
   onUploadFile,
   onClear,
 }: {
   lifeList: StoredLifeList;
-  uploading: boolean;
-  uploadError: string;
-  onUploadFile: (file: File) => void;
-  onClear: () => void;
+  fromPlanner?: boolean;
+  uploading?: boolean;
+  uploadError?: string;
+  onUploadFile?: (file: File) => void;
+  onClear?: () => void;
 }) {
   const { lang, isKo, setLang, L } = useLang();
   const [initialNav] = useState<NavState>(() => loadInitialNavState());
@@ -335,7 +337,7 @@ export function LifeListSummary({
       setTab(next.tab);
       setCountry(next.country);
       setYear(next.year);
-      saveNavPrefs(next);
+      if (!fromPlanner) saveNavPrefs(next);
       try {
         const hash = buildNavHash(next);
         if (mode === "push") window.history.pushState(next, "", hash);
@@ -358,7 +360,7 @@ export function LifeListSummary({
     navRef.current = initial;
     if (country !== initial.country) setCountry(initial.country);
     if (year !== initial.year) setYear(initial.year);
-    saveNavPrefs(initial);
+    if (!fromPlanner) saveNavPrefs(initial);
     try {
       window.history.replaceState(initial, "", buildNavHash(initial));
     } catch {}
@@ -392,7 +394,7 @@ export function LifeListSummary({
       setAppSettingsOpen(false);
       if (preview.current?.open) preview.current.close();
       expand(undefined);
-      saveNavPrefs(next);
+      if (!fromPlanner) saveNavPrefs(next);
     };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
@@ -540,7 +542,7 @@ export function LifeListSummary({
 
   return (
     <>
-      <input
+      {!fromPlanner && <input
         hidden
         ref={csvPicker}
         type="file"
@@ -550,10 +552,10 @@ export function LifeListSummary({
           e.target.value = "";
           if (file) {
             setAppSettingsOpen(false);
-            onUploadFile(file);
+            onUploadFile?.(file);
           }
         }}
-      />
+      />}
 
       {uploadError && (
         <p role="alert" className="upload-error-bar">
@@ -1108,7 +1110,7 @@ export function LifeListSummary({
           </div>
         </div>
 
-        <div className="app-settings-actions">
+        {!fromPlanner && <div className="app-settings-actions">
           <button
             type="button"
             className="primary"
@@ -1123,13 +1125,13 @@ export function LifeListSummary({
             className="danger-ghost"
             onClick={() => {
               setAppSettingsOpen(false);
-              onClear();
+              onClear?.();
             }}
           >
             <Trash2 size={16} />
             {L("데이터 지우기", "Clear Data")}
           </button>
-        </div>
+        </div>}
 
         <div className="app-settings-credits">
           <p>
