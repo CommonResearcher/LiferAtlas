@@ -4,9 +4,10 @@ import { loadNumberPref, savePref } from "./prefs";
 export const FONT_SCALE_MIN = 80;
 export const FONT_SCALE_MAX = 120;
 export const FONT_SCALE_STEP = 10;
-export const FONT_SCALE_DEFAULT = 80;
+export const FONT_SCALE_DEFAULT = 100;
 export const FONT_SCALE_STOPS = [80, 90, 100, 110, 120] as const;
 
+const FONT_SCALE_CSS_BASE = 80;
 const FONT_SCALE_PREF_KEY = "ui.fontScale";
 
 export function normalizeFontScale(value: number): number {
@@ -18,8 +19,8 @@ export function normalizeFontScale(value: number): number {
 export function applyFontScale(scale: number): void {
   if (typeof document === "undefined") return;
   const normalized = normalizeFontScale(scale);
-  const rootPercent = (normalized / FONT_SCALE_DEFAULT) * 100;
-  document.documentElement.style.fontSize = normalized === FONT_SCALE_DEFAULT ? "" : `${rootPercent}%`;
+  const rootPercent = (normalized / FONT_SCALE_CSS_BASE) * 100;
+  document.documentElement.style.fontSize = normalized === FONT_SCALE_CSS_BASE ? "" : `${rootPercent}%`;
 }
 
 function loadInitialFontScale(): number {

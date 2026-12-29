@@ -87,7 +87,7 @@ function photoKeyOf(species: ThumbSpecies) {
   return (species.scientific || species.english || species.name).toLowerCase();
 }
 
-function loadBirdPhoto(species: ThumbSpecies): Promise<PhotoResult> {
+export function loadBirdPhoto(species: ThumbSpecies): Promise<PhotoResult> {
   loadStorageCache();
   const key = photoKeyOf(species);
   if (photoCache.has(key)) return Promise.resolve(photoCache.get(key) ?? null);

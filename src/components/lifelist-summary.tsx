@@ -59,6 +59,8 @@ export type SummarySpecies = {
   taxonOrder?: number;
   family?: FamilyInfo;
   date?: string;
+  observationCount?: number;
+  countryObservationCount?: number;
   loc?: string;
   sp?: string;
   countryCode?: string;
@@ -251,6 +253,8 @@ export function LifeListSummary({
         taxonOrder: info?.taxonOrder,
         family: info?.family,
         date: entry.date,
+        observationCount: entry.observationCount,
+        countryObservationCount: entry.countryObservationCount,
         loc: entry.loc,
         sp: entry.sp,
         countryCode: cc || undefined,
@@ -295,7 +299,7 @@ export function LifeListSummary({
       }
     };
 
-    for (const s of worldList) addCountryCandidate(s);
+    for (const s of worldList) addCountryCandidate({ ...s, observationCount: s.countryObservationCount });
     (lifeList.countryEntries ?? []).forEach((entry, idx) => {
       addCountryCandidate(toSummarySpecies(entry, idx));
     });
@@ -737,7 +741,7 @@ export function LifeListSummary({
           />
         ) : tab === "guide" ? (
           <Suspense fallback={<p className="sticker-loading">{L("도감 준비 중…", "Loading field guide…")}</p>}>
-            <LifeListGuide items={activeSpecies} country={effectiveCountry} />
+            <LifeListGuide items={activeSpecies} country={effectiveCountry} expandPhoto={expand} />
           </Suspense>
         ) : tab === "stickers" ? (
           <div className="bird-panel">
