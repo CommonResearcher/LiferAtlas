@@ -633,13 +633,13 @@ export function LifeListSummary({
                 aria-label={L("연도 선택", "Select year")}
                 aria-expanded={yearModalOpen}
                 data-filtered={effectiveYear ? "true" : undefined}
-                title={`${L("연도", "Year")}: ${effectiveYear ? (isKo ? `${effectiveYear}년` : effectiveYear) : L("모든 연도", "All Years")}`}
+                title={`${L("연도", "Year")}: ${effectiveYear ? (isKo ? `${effectiveYear}년` : effectiveYear) : L("전체 기간", "All Years")}`}
                 onClick={() => setYearModalOpen(true)}
               >
                 <span className="year-label-full">
-                  {effectiveYear ? (isKo ? `${effectiveYear}년` : effectiveYear) : L("모든 연도", "All Years")}
+                  {effectiveYear ? (isKo ? `${effectiveYear}년` : effectiveYear) : L("전체 기간", "All Years")}
                 </span>
-                <span className="year-label-short">{effectiveYear || L("전체", "All")}</span>
+                <span className="year-label-short">{effectiveYear || L("전체 기간", "All Years")}</span>
               </button>
             )}
             {tab !== "guide" && <FamilyFilter rows={yearSpecies} selectedFamilies={selectedFamilies}
@@ -1060,7 +1060,7 @@ export function LifeListSummary({
                 <h2>{L("연도 선택", "Select Year")}</h2>
                 <small>
                   {isKo
-                    ? `현재: ${effectiveYear ? `${effectiveYear}년` : "모든 연도"} · ${scopedSpecies.length}종`
+                    ? `현재: ${effectiveYear ? `${effectiveYear}년` : "전체 기간"} · ${scopedSpecies.length}종`
                     : `Current: ${effectiveYear || "All Years"} · ${scopedSpecies.length} species`}
                 </small>
               </div>
@@ -1089,7 +1089,7 @@ export function LifeListSummary({
                   <span className="filter-picker-check" aria-hidden="true">
                     {!effectiveYear && <Check size={11} strokeWidth={3} />}
                   </span>
-                  <strong className="filter-picker-label">{L("모든 연도", "All Years")}</strong>
+                  <strong className="filter-picker-label">{L("전체 기간", "All Years")}</strong>
                   <small className="filter-picker-count">
                     {isKo ? `${activeSpecies.length}종` : `${activeSpecies.length} sp.`}
                   </small>

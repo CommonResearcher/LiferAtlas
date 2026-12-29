@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { Bird, Check, ChevronDown, ExternalLink, Search } from "lucide-react";
+import { Bird, ChevronDown, ExternalLink, Search } from "lucide-react";
 import extinctSpeciesCodes from "../data/guide-extinct-species.json";
 import { buildFamilyCatalog } from "../lib/species-lookup";
 import { useLang } from "../lib/i18n";
@@ -20,10 +20,10 @@ function RecentObservationDot({ label }: { label: string }) {
   return <span className="guide-recent-dot" role="img" aria-label={label} title={label} />;
 }
 
-function scrollCardToTop(scroller: HTMLElement, card: HTMLElement) {
+function scrollCardToTop(scroller: HTMLElement, card: HTMLElement, topOffset = 0) {
   const inset = Number.parseFloat(getComputedStyle(scroller).paddingTop);
   const target = Math.max(0, scroller.scrollTop + card.getBoundingClientRect().top
-    - scroller.getBoundingClientRect().top - scroller.clientTop - inset);
+    - scroller.getBoundingClientRect().top - scroller.clientTop - inset - topOffset);
   const extraSpace = Math.max(0, Math.ceil(target + scroller.clientHeight - scroller.scrollHeight));
   if (extraSpace) scroller.style.setProperty("--guide-scroll-space", `${extraSpace}px`);
   scroller.scrollTop = target;
@@ -68,7 +68,14 @@ function GuideSticker({ dict, code }: { dict: StickerDict | null; code: string }
 }
 
 type ExpandPhoto = (image: { name: string; src: string; original?: string }) => void;
-type SpeciesTraits = [number | null, number | null, number | null, string | null];
+type SpeciesTraits = [
+  mass: number | null,
+  wing: number | null,
+  food: string | null,
+  lifestyle: string | null,
+  habitat: string | null,
+  migration: string | null,
+];
 
 const habitatNames: Record<string, string> = {
   Forest: "산림",
@@ -82,6 +89,33 @@ const habitatNames: Record<string, string> = {
   Coastal: "해안",
   Riverine: "하천",
   Desert: "사막",
+};
+
+const foodLabels: Record<string, [string, string]> = {
+  "Aquatic predator": ["수생 동물", "Aquatic animals"],
+  Frugivore: ["과일", "Fruit"],
+  Granivore: ["씨앗·견과류", "Seeds and nuts"],
+  "Herbivore aquatic": ["수생 식물", "Aquatic plants"],
+  "Herbivore terrestrial": ["육상 식물", "Terrestrial plants"],
+  Invertivore: ["무척추동물", "Invertebrates"],
+  Nectarivore: ["꽃꿀", "Nectar"],
+  Omnivore: ["잡식", "Omnivorous"],
+  Scavenger: ["사체·먹이 찌꺼기", "Carrion and scraps"],
+  Vertivore: ["육상 척추동물", "Terrestrial vertebrates"],
+};
+
+const lifestyleLabels: Record<string, [string, string]> = {
+  Aerial: ["비행 중 먹이활동", "Forages in flight"],
+  Aquatic: ["물 위·물속에서 활동", "Active on or in water"],
+  Generalist: ["다양한 방식으로 활동", "Generalist"],
+  Insessorial: ["나뭇가지 등에 앉아 활동", "Perches above ground"],
+  Terrestrial: ["땅 위에서 활동", "Active on the ground"],
+};
+
+const migrationLabels: Record<string, [string, string]> = {
+  "1": ["정주", "Sedentary"],
+  "2": ["부분 이동", "Partially migratory"],
+  "3": ["장거리 이동", "Long-distance migrant"],
 };
 
 function GuideTraits({ code }: { code: string }) {
@@ -101,7 +135,14 @@ function GuideTraits({ code }: { code: string }) {
     ? L("종 정보 불러오는 중…", "Loading species traits…")
     : L("종 정보 없음", "Species traits unavailable")}</p>;
 
-  const [mass, wing, bill, habitat] = traits;
+  const [mass, wing, food, lifestyle, habitat, migration] = traits;
+  const traitLabel = (value: string | null, labels: Record<string, [string, string]>) => {
+    const label = value ? labels[value] : undefined;
+    return label ? L(...label) : undefined;
+  };
+  const foodLabel = traitLabel(food, foodLabels);
+  const lifestyleLabel = traitLabel(lifestyle, lifestyleLabels);
+  const migrationLabel = traitLabel(migration, migrationLabels);
   const measure = (value: number, unit: string) => `${value.toLocaleString(lang)} ${unit}`;
   const massLabel = mass === null ? null
     : mass >= 1000 ? `${(mass / 1000).toLocaleString(lang, { maximumFractionDigits: 1 })} kg`
@@ -111,8 +152,10 @@ function GuideTraits({ code }: { code: string }) {
       <dl>
         {massLabel && <div><dt>{L("평균 체중", "Mean body mass")}</dt><dd>{massLabel}</dd></div>}
         {wing !== null && <div><dt>{L("날개 길이", "Wing length")}</dt><dd>{measure(wing, "mm")}</dd></div>}
-        {bill !== null && <div><dt>{L("부리 길이", "Bill length")}</dt><dd>{measure(bill, "mm")}</dd></div>}
+        {foodLabel && <div><dt>{L("먹이", "Diet")}</dt><dd>{foodLabel}</dd></div>}
+        {lifestyleLabel && <div><dt>{L("활동 방식", "Lifestyle")}</dt><dd>{lifestyleLabel}</dd></div>}
         {habitat && <div><dt>{L("주요 서식지", "Primary habitat")}</dt><dd>{isKo ? habitatNames[habitat] ?? habitat : habitat}</dd></div>}
+        {migrationLabel && <div><dt>{L("이동 유형", "Migration")}</dt><dd>{migrationLabel}</dd></div>}
       </dl>
     </div>
   );
@@ -164,6 +207,7 @@ export default function LifeListGuide({ items, worldwideItems, country, mobileAp
   const [worldwide, setWorldwide] = useState(false);
   const [completeOnly, setCompleteOnly] = useState(false);
   const panel = useRef<HTMLElement>(null);
+  const controls = useRef<HTMLDivElement>(null);
   const activeCard = useRef<HTMLElement>(null);
   const activeSpeciesCard = useRef<HTMLLIElement>(null);
   const columns = useSyncExternalStore(subscribeToGuideWidth, guideColumns, () => 2);
@@ -243,8 +287,13 @@ export default function LifeListGuide({ items, worldwideItems, country, mobileAp
       return date && date > latest ? date : latest;
     }, "");
   if (sortOrder === "completion") {
-    livingFamilies.sort((a, b) =>
-      b.count * a.total - a.count * b.total || a.index - b.index);
+    livingFamilies.sort((a, b) => {
+      const remainingA = a.total - a.count;
+      const remainingB = b.total - b.count;
+      return remainingA - remainingB
+        || b.total - a.total
+        || a.index - b.index;
+    });
   } else if (sortOrder === "observation") {
     const dates = new Map(livingFamilies.map(family => [family.index, latestFirstSeen(family)]));
     livingFamilies.sort((a, b) =>
@@ -289,8 +338,9 @@ export default function LifeListGuide({ items, worldwideItems, country, mobileAp
   }, []);
 
   useLayoutEffect(() => {
-    if (openFamily == null || !activeCard.current || !panel.current) return;
-    return scrollCardToTop(panel.current, activeCard.current);
+    const scroller = panel.current?.parentElement;
+    if (openFamily == null || !activeCard.current || !scroller) return;
+    return scrollCardToTop(scroller, activeCard.current, controls.current?.offsetHeight ?? 0);
   }, [openFamily, columns]);
 
   useLayoutEffect(() => {
@@ -318,7 +368,7 @@ export default function LifeListGuide({ items, worldwideItems, country, mobileAp
           </button>
         </div>}
       </header>
-      {regionFamilies.length > 0 && <div className="guide-search-controls">
+      {regionFamilies.length > 0 && <div ref={controls} className="guide-search-controls">
         <label className="guide-search">
           <Search size={16} aria-hidden="true" />
           <input type="search" value={query}
@@ -449,9 +499,8 @@ export default function LifeListGuide({ items, worldwideItems, country, mobileAp
                       </span>
                       <span className="guide-family-progress">
                         {total > 0 ? <>
-                          <span>{count} / {total}{isKo ? "종" : ""}</span>
                           <progress aria-label={L(`${title} 관찰한 종`, `${title} species seen`)} value={count} max={total} />
-                          {complete && <Check size={15} role="img" aria-label={L("완료", "Complete")} />}
+                          <span>{count} / {total}</span>
                         </> : L("집계 제외", "Excluded from totals")}
                       </span>
                     </button>

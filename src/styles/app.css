@@ -44,6 +44,10 @@ main.app-shell {
   gap: 8px;
 }
 
+main.app-shell:has(> .lifelist-summary-section) {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
 main.app-shell-landing {
   height: auto;
   min-height: 100dvh;
@@ -521,7 +525,7 @@ select::picker-icon {
   display: flex;
   align-items: center;
   gap: 6px;
-  flex: none;
+  flex: 0 1 auto;
   min-width: 0;
 }
 
@@ -538,6 +542,12 @@ select::picker-icon {
   max-width: 150px;
   flex: 0 1 auto;
 }
+
+.toolbar-filter-country {
+  max-width: none;
+  min-width: 3.5em;
+}
+.toolbar-filter-year { flex: none; }
 
 .toolbar-filter-btn > span {
   display: block;
@@ -716,11 +726,12 @@ select::picker-icon {
 
 .summary-tabs {
   order: 2;
+  flex: none;
+  margin-inline-start: auto;
 }
 
 .toolbar-right-actions {
   order: 3;
-  margin-left: auto;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -1000,6 +1011,9 @@ select::picker-icon {
 
 .lifelist-summary-section {
   position: relative;
+  border-top: 0;
+  border-start-start-radius: 0;
+  border-start-end-radius: 0;
   display: flex;
   flex-direction: column;
   flex: 1;
@@ -3303,7 +3317,6 @@ dialog.bird-preview {
     padding: 5px 6px;
     gap: 4px;
     flex-wrap: nowrap;
-    overflow: hidden;
   }
 
   .toolbar-global-filters {
@@ -3321,11 +3334,6 @@ dialog.bird-preview {
     border-radius: 8px;
     font-size: 0.72rem;
     flex: 0 1 auto;
-  }
-
-  .toolbar-filter-country {
-    max-width: 54px;
-    min-width: 34px;
   }
 
   .toolbar-filter-year {
@@ -3396,11 +3404,7 @@ dialog.bird-preview {
     height: 14px;
   }
 
-  .toolbar-right-actions {
-    order: 3;
-    margin-left: auto;
-    gap: 3px;
-  }
+  .toolbar-right-actions { gap: 3px; }
 
   .tab-settings-btn {
     width: 28px;
@@ -3618,7 +3622,6 @@ dialog.bird-preview {
 @media (max-width: 480px) {
   .toolbar { flex-wrap: wrap; }
   .toolbar-global-filters { flex: 1 0 100%; gap: 5px; }
-  .toolbar-filter-country { max-width: 110px; }
   .toolbar .toolbar-filter-family { width: auto; padding: 0 6px; gap: 3px; }
   .toolbar .toolbar-filter-family span { display: block; }
   .toolbar-species-count { margin-left: auto; }
@@ -3628,7 +3631,6 @@ dialog.bird-preview {
 
 @media (max-width: 480px) {
   .planner-shell .toolbar-global-filters { gap: 3px; }
-  .planner-shell .toolbar-filter-country { min-width: 42px; max-width: 76px; }
   .planner-shell .toolbar .toolbar-filter-family {
     width: 28px;
     justify-content: center;
@@ -3646,15 +3648,21 @@ dialog.bird-preview {
 }
 
 /* Field guide */
+.lifelist-summary-section:has(> .guide-panel),
+.lifelist-summary-section > .guide-panel {
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+.lifelist-summary-section:has(> .guide-panel) { overflow: auto; }
 .guide-panel {
   --guide-panel-padding: clamp(10px, 2vw, 22px);
-  flex: 1;
+  flex: 1 0 auto;
   min-height: 0;
-  overflow: auto;
+  overflow: visible;
   padding: var(--guide-panel-padding);
   padding-block-end: calc(var(--guide-panel-padding) + var(--guide-scroll-space, 0px));
   background: var(--atlas-page);
-  border-top: 1px solid var(--atlas-line);
 }
 .guide-title {
   display: flex;
@@ -3698,10 +3706,15 @@ dialog.bird-preview {
   color: var(--atlas-accent-ink);
 }
 .guide-search-controls {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 1;
   display: flex;
   align-items: center;
   gap: clamp(4px, 1vw, 12px);
-  margin-bottom: 12px;
+  margin: 0 calc(-1 * var(--guide-panel-padding)) 8px;
+  padding: 6px var(--guide-panel-padding);
+  background: var(--atlas-page);
   font-size: .7rem;
 }
 .guide-search {
@@ -3818,8 +3831,11 @@ dialog.bird-preview {
 .guide-family[data-complete="true"] {
   --guide-progress-track: #d9ecdd;
   --guide-progress-fill: #347446;
+  border-color: #a9c9b0;
+  background: #eef7ef;
 }
-.guide-family[data-complete="true"] .guide-family-progress svg { color: #2a663b; }
+.guide-family[data-complete="true"] .guide-family-toggle:hover,
+.guide-family[data-complete="true"][data-open="true"] .guide-family-toggle { background: #e3f1e6; }
 .guide-family-toggle:focus-visible { outline: 2px solid var(--atlas-accent); outline-offset: -3px; }
 .guide-cover {
   min-height: 0;
@@ -3882,22 +3898,26 @@ dialog.bird-preview {
 }
 .guide-family-heading svg { width: 15px; flex: none; color: var(--atlas-muted); }
 .guide-family[data-open="true"] .guide-family-heading svg { transform: rotate(180deg); }
-.guide-family-progress { font-weight: 400; color: var(--atlas-muted); font-size: .75rem; font-variant-numeric: tabular-nums; }
+.guide-family-progress { gap: 4px; font-weight: 400; color: var(--atlas-muted); font-size: .75rem; font-variant-numeric: tabular-nums; }
+.guide-family-progress > span {
+  flex: 0 0 8ch;
+  text-align: end;
+  white-space: nowrap;
+}
 .guide-family-progress progress {
   flex: 1;
   width: 0;
-  height: 6px;
+  height: 8px;
   appearance: none;
   border: 0;
-  border-radius: 6px;
+  border-radius: 0;
   overflow: hidden;
   background: var(--guide-progress-track, #e0ecec);
   color: var(--guide-progress-fill, var(--atlas-accent));
 }
 .guide-family-progress progress::-webkit-progress-bar { background: var(--guide-progress-track, #e0ecec); }
-.guide-family-progress progress::-webkit-progress-value { background: var(--guide-progress-fill, var(--atlas-accent)); border-radius: 6px; }
-.guide-family-progress progress::-moz-progress-bar { background: var(--guide-progress-fill, var(--atlas-accent)); border-radius: 6px; }
-.guide-family-progress svg { color: var(--atlas-accent); }
+.guide-family-progress progress::-webkit-progress-value { background: var(--guide-progress-fill, var(--atlas-accent)); border-radius: 0; }
+.guide-family-progress progress::-moz-progress-bar { background: var(--guide-progress-fill, var(--atlas-accent)); border-radius: 0; }
 .guide-species-grid {
   --guide-scroll-space: 0px;
   flex: 1;
@@ -4066,6 +4086,7 @@ dialog.bird-preview {
 .guide-reference-details .guide-observation-link { align-self: flex-end; margin-top: auto; color: var(--atlas-ink); }
 .guide-traits dl { margin: 0 0 3px; }
 .guide-traits dl > div { justify-content: space-between; }
+.guide-traits dd { text-align: end; }
 .guide-trait-status { margin: 0; }
 @media (max-width: 420px) {
   .summary-tabs button[aria-pressed="false"] { flex-basis: 20px; width: 20px; }
