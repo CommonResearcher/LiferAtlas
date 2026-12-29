@@ -2,17 +2,13 @@ import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRe
 import {
   BookOpen,
   CalendarDays,
-  Check,
   ExternalLink,
   FileImage,
   Globe,
   List,
   Map as MapIcon,
-  Maximize2,
-  Minimize2,
   Search,
   Settings,
-  SlidersHorizontal,
   Trash2,
   Upload,
   X,
@@ -26,12 +22,12 @@ import {
   formatObservationDate,
   GuidePhoto,
   GuideRangeMap,
-  GuideSettingsIcon,
   GuideTraits,
   MerlinIcon,
+  RegionGlobeIcon,
+  SpeciesCountIcon,
   SpeciesStickerArt,
 } from "./species-detail-parts";
-import type { GbifMonthRange } from "../lib/gbif-range";
 import { speciesKey, type LifeListEntry, type StoredLifeList } from "../lib/life-list";
 import {
   buildNavHash,
@@ -92,9 +88,6 @@ function countryFlag(code: string): string {
   return String.fromCodePoint(0x1f1e6 + cc.charCodeAt(0) - 65, 0x1f1e6 + cc.charCodeAt(1) - 65);
 }
 
-const MONTH_NUMBERS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] as const;
-const MONTH_SHORT_EN = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"] as const;
-
 export function LifeListSummary({
   lifeList,
   fromPlanner,
@@ -114,22 +107,16 @@ export function LifeListSummary({
   const { fontScale, setFontScale } = useFontScale();
   const [initialNav] = useState<NavState>(() => loadInitialNavState());
   const [tab, setTab] = useState<NavTab>(initialNav.tab);
-  const [tabSettingsOpen, setTabSettingsOpen] = useState(false);
   const [appSettingsOpen, setAppSettingsOpen] = useState(false);
   const [regionModalOpen, setRegionModalOpen] = useState(false);
   const [regionQuery, setRegionQuery] = useState("");
   const [yearModalOpen, setYearModalOpen] = useState(false);
-  const [mapFullscreen, setMapFullscreen] = useState(false);
   const [dictionary, setDictionary] = useState<typeof import("../lib/species-lookup")>();
   const [mobileApp, setMobileApp] = useState(false);
   const [query, setQuery] = useState("");
   const [country, setCountry] = useState(initialNav.country);
   const [year, setYear] = useState(initialNav.year);
   const [stickerDict, setStickerDict] = useState<StickerDict | null>(null);
-  const [listSettingsOpen, setListSettingsOpen] = useState(false);
-  const [monthFilterEnabled, setMonthFilterEnabled] = useState(false);
-  const [rangeStartMonth, setRangeStartMonth] = useState(1);
-  const [rangeEndMonth, setRangeEndMonth] = useState(12);
   const [openListSpecies, setOpenListSpecies] = useState<string | null>(null);
   const [image, expand] = useState<{ name: string; src: string; original?: string; sticker?: boolean }>();
   const preview = useRef<HTMLDialogElement>(null);
@@ -150,9 +137,7 @@ export function LifeListSummary({
   }, []);
 
   useEffect(() => {
-    setTabSettingsOpen(false);
     setOpenListSpecies(null);
-    if (tab !== "map") setMapFullscreen(false);
   }, [tab]);
 
   useEffect(() => {
@@ -381,8 +366,6 @@ export function LifeListSummary({
       setTab(next.tab);
       setCountry(next.country);
       setYear(next.year);
-      setTabSettingsOpen(false);
-      setMapFullscreen(false);
       setAppSettingsOpen(false);
       if (preview.current?.open) preview.current.close();
       expand(undefined);
@@ -479,15 +462,7 @@ export function LifeListSummary({
     if (extraSpace) scroller.style.setProperty("--list-scroll-space", `${extraSpace}px`);
     scroller.scrollTop = target;
     return () => { scroller.style.removeProperty("--list-scroll-space"); };
-  }, [openListSpecies, listSettingsOpen]);
-
-  const activeMonthRange: GbifMonthRange | null = monthFilterEnabled
-    ? { start: rangeStartMonth, end: rangeEndMonth }
-    : null;
-  const formatMonthLabel = (m: number) => (isKo ? `${m}월` : MONTH_SHORT_EN[m - 1]);
-  const monthBadgeLabel = rangeStartMonth === rangeEndMonth
-    ? formatMonthLabel(rangeStartMonth)
-    : (isKo ? `${rangeStartMonth}~${rangeEndMonth}월` : `${MONTH_SHORT_EN[rangeStartMonth - 1]}–${MONTH_SHORT_EN[rangeEndMonth - 1]}`);
+  }, [openListSpecies]);
 
   useEffect(() => {
     if (tab !== "list" || listLimit >= taxonomicResults.length) return;
@@ -557,7 +532,12 @@ export function LifeListSummary({
 
   const activeCountryLabel = effectiveCountry
     ? (countryOptions.find(c => c.code === effectiveCountry)?.label ?? countryName(effectiveCountry, lang))
-    : L("전세계", "World");
+    : L("전 세계", "World");
+
+  const worldMatchesRegionQuery =
+    !regionQuery.trim() ||
+    "전세계".includes(regionQuery.replace(/\s+/g, "")) ||
+    "world".includes(regionQuery.trim().toLowerCase());
 
   const visibleCountryOptions = useMemo(() => {
     const q = regionQuery.trim().toLowerCase();
@@ -618,11 +598,13 @@ export function LifeListSummary({
                 type="button"
                 className="toolbar-filter-btn toolbar-filter-country"
                 aria-label={L("지역 선택", "Select region")}
+                aria-haspopup="dialog"
                 aria-expanded={regionModalOpen}
                 data-filtered={effectiveCountry ? "true" : undefined}
                 title={`${L("지역", "Region")}: ${activeCountryLabel}`}
                 onClick={() => setRegionModalOpen(true)}
               >
+                <RegionGlobeIcon />
                 <span>{activeCountryLabel}</span>
               </button>
             )}
@@ -631,15 +613,16 @@ export function LifeListSummary({
                 type="button"
                 className="toolbar-filter-btn toolbar-filter-year"
                 aria-label={L("연도 선택", "Select year")}
+                aria-haspopup="dialog"
                 aria-expanded={yearModalOpen}
                 data-filtered={effectiveYear ? "true" : undefined}
-                title={`${L("연도", "Year")}: ${effectiveYear || L("전체", "All")}`}
+                title={`${L("연도", "Year")}: ${effectiveYear || L("전체 기간", "All Years")}`}
                 onClick={() => setYearModalOpen(true)}
               >
                 <span className="year-label-full">
-                  {effectiveYear || L("전체", "All")}
+                  {effectiveYear || L("전체 기간", "All Years")}
                 </span>
-                <span className="year-label-short">{effectiveYear || L("전체", "All")}</span>
+                <span className="year-label-short">{effectiveYear || L("전체 기간", "All Years")}</span>
               </button>
             )}
             <FamilyFilter rows={yearSpecies} selectedFamilies={selectedFamilies}
@@ -647,40 +630,15 @@ export function LifeListSummary({
           </div>
 
           <div className="toolbar-right-actions">
-            <span className="toolbar-species-count" aria-live="polite">
+            <span
+              className="toolbar-species-count"
+              aria-live="polite"
+              aria-label={isKo ? `${scopedSpecies.length}종` : `${scopedSpecies.length} species`}
+              title={isKo ? `${scopedSpecies.length}종` : `${scopedSpecies.length} species`}
+            >
+              <SpeciesCountIcon />
               <strong>{scopedSpecies.length}</strong>
-              {isKo ? "종" : ""}
             </span>
-            {/* Per-tab settings toggle (Desktop: collapsible settings strip, Mobile: bottom-half live dock) */}
-            {tab !== "list" && (
-              <button
-                type="button"
-                className="tab-settings-btn"
-                aria-label={L("탭 설정", "View settings")}
-                title={L("탭 설정", "View settings")}
-                aria-expanded={tabSettingsOpen}
-                aria-pressed={tabSettingsOpen}
-                onClick={() => setTabSettingsOpen(v => !v)}
-              >
-                <SlidersHorizontal size={15} />
-                <span>{L("설정", "Options")}</span>
-              </button>
-            )}
-
-            {/* Mobile map fullscreen icon (only on map tab) */}
-            {tab === "map" && (
-              <button
-                type="button"
-                className="tab-icon-btn mobile-only-btn"
-                aria-label={mapFullscreen ? L("전체 화면 닫기", "Exit fullscreen") : L("전체 화면", "Fullscreen")}
-                title={mapFullscreen ? L("전체 화면 닫기", "Exit fullscreen") : L("전체 화면", "Fullscreen")}
-                aria-pressed={mapFullscreen}
-                onClick={() => setMapFullscreen(v => !v)}
-              >
-                {mapFullscreen ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
-              </button>
-            )}
-
           </div>
         </div>}
 
@@ -691,11 +649,6 @@ export function LifeListSummary({
               country={effectiveCountry}
               year={effectiveYear}
               mobileApp={mobileApp}
-              settingsOpen={tabSettingsOpen}
-              onToggleSettings={() => setTabSettingsOpen(v => !v)}
-              onCloseSettings={() => setTabSettingsOpen(false)}
-              fullscreen={mapFullscreen}
-              onFullscreenChange={setMapFullscreen}
             />
           </Suspense>
         ) : tab === "timeline" ? (
@@ -704,8 +657,6 @@ export function LifeListSummary({
             selectedYear={effectiveYear}
             weekStart={0}
             mobileApp={mobileApp}
-            settingsOpen={tabSettingsOpen}
-            onCloseSettings={() => setTabSettingsOpen(false)}
           />
         ) : tab === "guide" ? (
           <Suspense fallback={<p className="sticker-loading">{L("도감 준비 중…", "Loading field guide…")}</p>}>
@@ -728,8 +679,6 @@ export function LifeListSummary({
                 filterLabel={filterLabel}
                 mobileApp={mobileApp}
                 centerSubtitle="L I F E  L I S T"
-                settingsOpen={tabSettingsOpen}
-                onCloseSettings={() => setTabSettingsOpen(false)}
               />
             )}
           </div>
@@ -746,70 +695,7 @@ export function LifeListSummary({
                   onChange={e => setQuery(e.target.value)}
                 />
               </label>
-              {monthFilterEnabled && (
-                <button
-                  type="button"
-                  className="list-month-badge"
-                  aria-label={L(`분포 시기 ${monthBadgeLabel}, 설정 열기`, `Range period ${monthBadgeLabel}, open settings`)}
-                  onClick={() => setListSettingsOpen(v => !v)}
-                >
-                  {monthBadgeLabel}
-                </button>
-              )}
-              <button
-                type="button"
-                className="guide-settings-trigger"
-                aria-label={L("목록 설정", "List settings")}
-                title={L("목록 설정", "List settings")}
-                aria-expanded={listSettingsOpen}
-                aria-pressed={listSettingsOpen}
-                onClick={() => setListSettingsOpen(v => !v)}
-              >
-                <GuideSettingsIcon />
-              </button>
             </div>
-
-            {listSettingsOpen && (
-              <div className="list-settings-bar" role="group" aria-label={L("목록 설정", "List settings")}>
-                <label className="guide-settings-option">
-                  <input
-                    type="checkbox"
-                    checked={monthFilterEnabled}
-                    onChange={e => setMonthFilterEnabled(e.target.checked)}
-                  />
-                  <span>{L("분포 시기", "Range period")}</span>
-                </label>
-                <div className="list-month-range">
-                  <select
-                    className="list-month-select"
-                    aria-label={L("시작 월", "Start month")}
-                    value={rangeStartMonth}
-                    onChange={e => {
-                      setRangeStartMonth(Number(e.target.value));
-                      setMonthFilterEnabled(true);
-                    }}
-                  >
-                    {MONTH_NUMBERS.map(m => (
-                      <option key={m} value={m}>{formatMonthLabel(m)}</option>
-                    ))}
-                  </select>
-                  <span className="list-month-tilde" aria-hidden="true">~</span>
-                  <select
-                    className="list-month-select"
-                    aria-label={L("종료 월", "End month")}
-                    value={rangeEndMonth}
-                    onChange={e => {
-                      setRangeEndMonth(Number(e.target.value));
-                      setMonthFilterEnabled(true);
-                    }}
-                  >
-                    {MONTH_NUMBERS.map(m => (
-                      <option key={m} value={m}>{formatMonthLabel(m)}</option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-            )}
 
             {term && (
               <p className="guide-match-count" role="status">
@@ -961,7 +847,6 @@ export function LifeListSummary({
                               <GuideRangeMap
                                 name={row.displayName}
                                 scientific={row.scientific}
-                                monthRange={activeMonthRange}
                               />
                             </div>
                           </div>
@@ -1109,21 +994,22 @@ export function LifeListSummary({
 
             {countryOptions.length > 6 && (
               <div className="filter-picker-search">
-                <input
-                  type="search"
-                  aria-label={L("지역 검색", "Search region")}
-                  placeholder={L("국가 이름 또는 코드 검색", "Search country name or code")}
-                  value={regionQuery}
-                  onChange={e => setRegionQuery(e.target.value)}
-                />
+                <label className="guide-search">
+                  <Search size={15} aria-hidden="true" />
+                  <input
+                    type="search"
+                    aria-label={L("지역 검색", "Search region")}
+                    placeholder={L("국가 이름 또는 코드 검색", "Search country name or code")}
+                    value={regionQuery}
+                    onChange={e => setRegionQuery(e.target.value)}
+                  />
+                </label>
               </div>
             )}
 
             <div className="filter-picker-scroll">
               <div className="filter-picker-grid" role="radiogroup" aria-label={L("지역 목록", "Region list")}>
-                {(!regionQuery.trim() ||
-                  "전세계".includes(regionQuery.trim()) ||
-                  "world".includes(regionQuery.trim().toLowerCase())) && (
+                {worldMatchesRegionQuery && (
                   <button
                     type="button"
                     role="radio"
@@ -1134,13 +1020,10 @@ export function LifeListSummary({
                       setRegionModalOpen(false);
                     }}
                   >
-                    <span className="filter-picker-check" aria-hidden="true">
-                      {!effectiveCountry && <Check size={11} strokeWidth={3} />}
-                    </span>
                     <span className="filter-picker-badge" aria-hidden="true">
                       <Globe size={18} />
                     </span>
-                    <strong className="filter-picker-label">{L("전세계", "World")}</strong>
+                    <strong className="filter-picker-label">{L("전 세계", "World")}</strong>
                     <small className="filter-picker-count">
                       {isKo
                         ? `${worldSpecies.length}종 · ${countryOptions.length}개국`
@@ -1164,9 +1047,6 @@ export function LifeListSummary({
                         setRegionModalOpen(false);
                       }}
                     >
-                      <span className="filter-picker-check" aria-hidden="true">
-                        {selected && <Check size={11} strokeWidth={3} />}
-                      </span>
                       <span className="filter-picker-badge" aria-hidden="true">
                         {flag || opt.code}
                       </span>
@@ -1180,8 +1060,7 @@ export function LifeListSummary({
 
                 {regionQuery.trim() &&
                   visibleCountryOptions.length === 0 &&
-                  !"전세계".includes(regionQuery.trim()) &&
-                  !"world".includes(regionQuery.trim().toLowerCase()) && (
+                  !worldMatchesRegionQuery && (
                     <p className="map-family-empty">{L("일치하는 지역이 없습니다.", "No matching regions.")}</p>
                   )}
               </div>
@@ -1233,9 +1112,6 @@ export function LifeListSummary({
                     setYearModalOpen(false);
                   }}
                 >
-                  <span className="filter-picker-check" aria-hidden="true">
-                    {!effectiveYear && <Check size={11} strokeWidth={3} />}
-                  </span>
                   <strong className="filter-picker-label">{L("전체 기간", "All Years")}</strong>
                   <small className="filter-picker-count">
                     {isKo ? `${activeSpecies.length}종` : `${activeSpecies.length} sp.`}
@@ -1256,9 +1132,6 @@ export function LifeListSummary({
                         setYearModalOpen(false);
                       }}
                     >
-                      <span className="filter-picker-check" aria-hidden="true">
-                        {selected && <Check size={11} strokeWidth={3} />}
-                      </span>
                       <strong className="filter-picker-label">{isKo ? `${y}년` : y}</strong>
                       <small className="filter-picker-count">{isKo ? `${cnt}종` : `${cnt} sp.`}</small>
                     </button>
