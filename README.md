@@ -36,6 +36,7 @@ npm run build
 - 스티커: [Bird Album](https://birdalbum.com/) / [huashu-bird-sticker](https://github.com/alchaincyf/huashu-bird-sticker) ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/))
 - 지도 타일: Esri, [OpenStreetMap contributors](https://www.openstreetmap.org/copyright)
 - 조류 사진: Wikipedia / Wikimedia Commons (각 문서의 CC 라이선스를 따름)
+- 관찰 분포 지도: [GBIF](https://www.gbif.org/) (Maps API / Species API)
 - 본 프로젝트는 eBird / Cornell Lab of Ornithology와 무관한 비영리·비공식 도구입니다.
 
 ## 도감의 지역 기준

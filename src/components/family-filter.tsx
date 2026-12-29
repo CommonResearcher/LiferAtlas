@@ -150,16 +150,18 @@ export function FamilyFilter({ rows, selectedFamilies, setSelectedFamilies, coun
   };
 
 
-  const label = isFamilyFiltered
+  const hasPartialSelection = checkedFamilyCount < familyOptions.length;
+  const label = hasPartialSelection
     ? (isKo ? `${checkedFamilyCount}과 선택` : `${checkedFamilyCount} families`)
     : L("모든 과", "All Families");
   return <>
     <button type="button" className="toolbar-filter-btn toolbar-filter-family"
       aria-label={L("과 필터", "Filter Families")} aria-haspopup="dialog"
-      aria-expanded={familyModalOpen} data-filtered={isFamilyFiltered}
+      aria-expanded={familyModalOpen} data-filtered={hasPartialSelection}
       title={label} onClick={() => setFamilyModalOpen(true)}>
       <Filter size={14} />
-      <span>{label}</span>
+      <span className="toolbar-family-label">{label}</span>
+      {hasPartialSelection && <span className="toolbar-family-count" aria-hidden="true">{checkedFamilyCount}</span>}
     </button>
     <dialog
       ref={familyDialogRef}

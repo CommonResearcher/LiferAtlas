@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Bird, Download, Film, Share2, Shuffle, Sparkles, Square, X } from "lucide-react";
+import { Bird, Download, Film, Share2, Shuffle, Square, X } from "lucide-react";
 import { useBirdPreview } from "./bird-preview";
 import {
   getCachedSizeDict,
@@ -9,7 +9,7 @@ import {
   speciesSizeCm,
   type SizeDict,
 } from "../lib/species-sizes";
-import { loadBoolPref, loadNumberPref, loadPref, savePref } from "../lib/prefs";
+import { loadNumberPref, loadPref, savePref } from "../lib/prefs";
 import { containRect, loadCorsStickerImage } from "../lib/sticker-loader";
 import {
   canExportVideo,
@@ -723,7 +723,6 @@ function packRectStickers(
   };
 }
 
-const INITIAL_LIMIT = 240;
 const STAGE_SCALE = 2;
 
 type SavedPosterExport = {
@@ -929,15 +928,13 @@ export function BirdStickerPoster({
       (v): v is PosterRatioId => typeof v === "string" && v in POSTER_RATIOS,
     ),
   );
-  const [showAll, setShowAll] = useState(() => loadBoolPref("poster.showAll", false));
 
   useEffect(() => {
     savePref("poster.seed", seed);
     savePref("poster.sizeWeight", sizeWeight);
     savePref("poster.sizePlacement", sizePlacement);
     savePref("poster.ratio", ratio);
-    savePref("poster.showAll", showAll);
-  }, [seed, sizeWeight, sizePlacement, ratio, showAll]);
+  }, [seed, sizeWeight, sizePlacement, ratio]);
   const [saving, setSaving] = useState(false);
   const [videoState, setVideoState] = useState<VideoExportState | null>(null);
   const [videoModalOpen, setVideoModalOpen] = useState(false);
@@ -1048,26 +1045,21 @@ export function BirdStickerPoster({
     return list;
   }, [dict, sizes, items]);
 
-  const visible = useMemo(
-    () => (showAll ? matched : matched.slice(0, INITIAL_LIMIT)),
-    [matched, showAll],
-  );
-
-  const visibleSig = useMemo(
+  const layoutSignature = useMemo(
     () =>
-      `${seed}|${sizeWeight}|${sizePlacement}|${ratio}|${showAll}|${visible.map(v => v.species.key ?? v.species.name).join(",")}`,
-    [seed, sizeWeight, sizePlacement, ratio, showAll, visible],
+      `${seed}|${sizeWeight}|${sizePlacement}|${ratio}|${matched.map(v => v.species.key ?? v.species.name).join(",")}`,
+    [seed, sizeWeight, sizePlacement, ratio, matched],
   );
 
   useEffect(() => {
     setCustomPositions(null);
     setDraggingKey(null);
     setDragGhost(null);
-  }, [visibleSig]);
+  }, [layoutSignature]);
 
   const packed = useMemo(
-    () => packRectStickers(visible, spec, seed, sizeWeight, sizePlacement, maskVersion),
-    [visible, spec, seed, sizeWeight, sizePlacement, maskVersion],
+    () => packRectStickers(matched, spec, seed, sizeWeight, sizePlacement, maskVersion),
+    [matched, spec, seed, sizeWeight, sizePlacement, maskVersion],
   );
 
   const displayStickers = useMemo(() => {
@@ -1341,7 +1333,7 @@ export function BirdStickerPoster({
         packed.height,
         packed.centerX,
         packed.centerY,
-        visible.length,
+        matched.length,
         centerSubtitle,
         period ? `${filterLabel} · ${period}` : filterLabel,
       );
@@ -1771,7 +1763,7 @@ export function BirdStickerPoster({
               />
 
               <div className="sticker-center" style={{ left: packed.centerX, top: packed.centerY }}>
-                <div className="sticker-center-num">{visible.length}</div>
+                <div className="sticker-center-num">{matched.length}</div>
                 <div className="sticker-center-sub">{centerSubtitle.replaceAll(" ", "")}</div>
                 <div className="sticker-center-trip">{period ? `${filterLabel} · ${period}` : filterLabel}</div>
               </div>
@@ -1915,18 +1907,7 @@ export function BirdStickerPoster({
                 {L("영상 저장", "Save Video")}
               </button>
             )}
-            {matched.length > INITIAL_LIMIT && (
-              <button type="button" disabled={Boolean(videoState)} onClick={() => setShowAll(v => !v)}>
-                <Sparkles size={14} />
-                {showAll
-                  ? isKo
-                    ? `${INITIAL_LIMIT}종만`
-                    : `Top ${INITIAL_LIMIT}`
-                  : isKo
-                    ? `전체 ${matched.length}종`
-                    : `All ${matched.length}`}
-              </button>
-            )}
+
           </div>
 
           {!draggingKey && preview}

@@ -401,7 +401,7 @@ export function LifeListSummary({
                 country: fromHash.country ?? "",
                 year: fromHash.year ?? "",
               }
-            : { tab: "list", country: "", year: "" };
+            : { tab: "guide", country: "", year: "" };
       navRef.current = next;
       setTab(next.tab);
       setCountry(next.country);
@@ -611,7 +611,7 @@ export function LifeListSummary({
       )}
 
       <section className="lifelist-summary-section">
-        <div className="toolbar">
+        {tab !== "guide" && <div className="toolbar">
           <div className="toolbar-global-filters" role="region" aria-label={L("지역·연도·과 필터", "Region, year and family filters")}>
             {countryOptions.length > 0 && (
               <button
@@ -626,56 +626,33 @@ export function LifeListSummary({
                 <span>{activeCountryLabel}</span>
               </button>
             )}
-            {tab !== "guide" && yearOptions.length > 0 && (
+            {yearOptions.length > 0 && (
               <button
                 type="button"
                 className="toolbar-filter-btn toolbar-filter-year"
                 aria-label={L("연도 선택", "Select year")}
                 aria-expanded={yearModalOpen}
                 data-filtered={effectiveYear ? "true" : undefined}
-                title={`${L("연도", "Year")}: ${effectiveYear ? (isKo ? `${effectiveYear}년` : effectiveYear) : L("전체 기간", "All Years")}`}
+                title={`${L("연도", "Year")}: ${effectiveYear || L("전체", "All")}`}
                 onClick={() => setYearModalOpen(true)}
               >
                 <span className="year-label-full">
-                  {effectiveYear ? (isKo ? `${effectiveYear}년` : effectiveYear) : L("전체 기간", "All Years")}
+                  {effectiveYear || L("전체", "All")}
                 </span>
-                <span className="year-label-short">{effectiveYear || L("전체 기간", "All Years")}</span>
+                <span className="year-label-short">{effectiveYear || L("전체", "All")}</span>
               </button>
             )}
-            {tab !== "guide" && <FamilyFilter rows={yearSpecies} selectedFamilies={selectedFamilies}
-              setSelectedFamilies={setSelectedFamilies} count={scopedSpecies.length} />}
+            <FamilyFilter rows={yearSpecies} selectedFamilies={selectedFamilies}
+              setSelectedFamilies={setSelectedFamilies} count={scopedSpecies.length} />
             <span className="toolbar-species-count" aria-live="polite">
               <strong>{scopedSpecies.length}</strong>
               {isKo ? "종" : ""}
             </span>
           </div>
 
-          <div className="zoom summary-tabs" role="tablist" aria-label={L("보기 방식", "View mode")}>
-            <button type="button" role="tab" aria-label={L("목록", "List")} aria-selected={tab === "list"} aria-pressed={tab === "list"} onClick={() => handleTabChange("list")}>
-              <List size={15} />
-              <span>{L("목록", "List")}</span>
-            </button>
-            <button type="button" role="tab" aria-label={L("도감", "Field guide")} aria-selected={tab === "guide"} aria-pressed={tab === "guide"} onClick={() => handleTabChange("guide")}>
-              <BookOpen size={15} />
-              <span>{L("도감", "Guide")}</span>
-            </button>
-            <button type="button" role="tab" aria-label={L("포스터", "Poster")} aria-selected={tab === "stickers"} aria-pressed={tab === "stickers"} onClick={() => handleTabChange("stickers")}>
-              <FileImage size={15} />
-              <span>{L("포스터", "Poster")}</span>
-            </button>
-            <button type="button" role="tab" aria-label={L("지도", "Map")} aria-selected={tab === "map"} aria-pressed={tab === "map"} onClick={() => handleTabChange("map")}>
-              <MapIcon size={15} />
-              <span>{L("지도", "Map")}</span>
-            </button>
-            <button type="button" role="tab" aria-label={L("타임라인", "Timeline")} aria-selected={tab === "timeline"} aria-pressed={tab === "timeline"} onClick={() => handleTabChange("timeline")}>
-              <CalendarDays size={15} />
-              <span>{L("타임라인", "Timeline")}</span>
-            </button>
-          </div>
-
           <div className="toolbar-right-actions">
             {/* Per-tab settings toggle (Desktop: collapsible settings strip, Mobile: bottom-half live dock) */}
-            {tab !== "guide" && <button
+            <button
               type="button"
               className="tab-settings-btn"
               aria-label={L("탭 설정", "View settings")}
@@ -686,7 +663,7 @@ export function LifeListSummary({
             >
               <SlidersHorizontal size={15} />
               <span>{L("설정", "Options")}</span>
-            </button>}
+            </button>
 
             {/* Mobile map fullscreen icon (only on map tab) */}
             {tab === "map" && (
@@ -702,19 +679,8 @@ export function LifeListSummary({
               </button>
             )}
 
-            {/* Global app settings (gear icon: language, upload file, clear data, credits) */}
-            <button
-              type="button"
-              className="tab-icon-btn app-settings-btn"
-              aria-label={L("전역 설정", "Settings")}
-              title={L("전역 설정", "Settings")}
-              aria-expanded={appSettingsOpen}
-              onClick={() => setAppSettingsOpen(true)}
-            >
-              <Settings size={16} />
-            </button>
           </div>
-        </div>
+        </div>}
 
         {tab === "map" ? (
           <Suspense fallback={<p className="sticker-loading">{L("지도 준비 중…", "Loading map…")}</p>}>
@@ -742,7 +708,9 @@ export function LifeListSummary({
         ) : tab === "guide" ? (
           <Suspense fallback={<p className="sticker-loading">{L("도감 준비 중…", "Loading field guide…")}</p>}>
             <LifeListGuide items={activeSpecies} worldwideItems={worldSpecies} country={effectiveCountry}
-              mobileApp={mobileApp} expandPhoto={expand} />
+              mobileApp={mobileApp} expandPhoto={expand}
+              onOpenRegion={countryOptions.length > 0 ? () => setRegionModalOpen(true) : undefined}
+              regionPickerOpen={regionModalOpen} />
           </Suspense>
         ) : tab === "stickers" ? (
           <div className="bird-panel">
@@ -925,6 +893,42 @@ export function LifeListSummary({
           </div>
         )}
       </section>
+
+      <div className="summary-bottom-nav">
+        <div className="summary-tabs" role="tablist" aria-label={L("보기 방식", "View mode")}>
+          <button type="button" role="tab" aria-label={L("도감", "Field guide")} aria-selected={tab === "guide"} aria-pressed={tab === "guide"} onClick={() => handleTabChange("guide")}>
+            <BookOpen size={15} />
+            <span>{L("도감", "Guide")}</span>
+          </button>
+          <button type="button" role="tab" aria-label={L("목록", "List")} aria-selected={tab === "list"} aria-pressed={tab === "list"} onClick={() => handleTabChange("list")}>
+            <List size={15} />
+            <span>{L("목록", "List")}</span>
+          </button>
+          <button type="button" role="tab" aria-label={L("포스터", "Poster")} aria-selected={tab === "stickers"} aria-pressed={tab === "stickers"} onClick={() => handleTabChange("stickers")}>
+            <FileImage size={15} />
+            <span>{L("포스터", "Poster")}</span>
+          </button>
+          <button type="button" role="tab" aria-label={L("지도", "Map")} aria-selected={tab === "map"} aria-pressed={tab === "map"} onClick={() => handleTabChange("map")}>
+            <MapIcon size={15} />
+            <span>{L("지도", "Map")}</span>
+          </button>
+          <button type="button" role="tab" aria-label={L("타임라인", "Timeline")} aria-selected={tab === "timeline"} aria-pressed={tab === "timeline"} onClick={() => handleTabChange("timeline")}>
+            <CalendarDays size={15} />
+            <span>{L("타임라인", "Timeline")}</span>
+          </button>
+        </div>
+        <button
+          type="button"
+          className="summary-app-settings"
+          aria-label={L("전역 설정", "Settings")}
+          title={L("전역 설정", "Settings")}
+          aria-expanded={appSettingsOpen}
+          onClick={() => setAppSettingsOpen(true)}
+        >
+          <Settings size={16} />
+          <span>{L("설정", "Settings")}</span>
+        </button>
+      </div>
 
       {/* Region Picker Modal Dialog */}
       <dialog
