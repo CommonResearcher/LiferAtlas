@@ -3,7 +3,7 @@ import { Bird, ChevronDown, ExternalLink, Search } from "lucide-react";
 import extinctSpeciesCodes from "../data/guide-extinct-species.json";
 import { buildFamilyCatalog } from "../lib/species-lookup";
 import { useFontScale } from "../lib/font-scale";
-import { gbifBasemapTileUrl, gbifDensityTileUrl, gbifSpeciesUrl, loadGbifTaxonKey } from "../lib/gbif-range";
+import { gbifBasemapTileUrl, gbifDensityTileUrl, loadGbifTaxonKey } from "../lib/gbif-range";
 import { useLang } from "../lib/i18n";
 import { countryName } from "../lib/region-coords";
 import { loadBirdPhoto } from "./bird-board";
@@ -115,9 +115,9 @@ const lifestyleLabels: Record<string, [string, string]> = {
 };
 
 const migrationLabels: Record<string, [string, string]> = {
-  "1": ["정주", "Sedentary"],
-  "2": ["부분 이동", "Partially migratory"],
-  "3": ["장거리 이동", "Long-distance migrant"],
+  "1": ["텃새", "Sedentary"],
+  "2": ["부분철새", "Partially migratory"],
+  "3": ["장거리철새", "Long-distance migrant"],
 };
 
 function GuideTraits({ code }: { code: string }) {
@@ -145,7 +145,8 @@ function GuideTraits({ code }: { code: string }) {
   const foodLabel = traitLabel(food, foodLabels);
   const lifestyleLabel = traitLabel(lifestyle, lifestyleLabels);
   const migrationLabel = traitLabel(migration, migrationLabels);
-  const measure = (value: number, unit: string) => `${value.toLocaleString(lang)} ${unit}`;
+  const wingLabel = wing === null ? null
+    : `${(wing / 10).toLocaleString(lang, { maximumFractionDigits: 1 })} cm`;
   const massLabel = mass === null ? null
     : mass >= 1000 ? `${(mass / 1000).toLocaleString(lang, { maximumFractionDigits: 1 })} kg`
       : `${Math.round(mass).toLocaleString(lang)} g`;
@@ -153,7 +154,7 @@ function GuideTraits({ code }: { code: string }) {
     <div className="guide-traits">
       <dl>
         {massLabel && <div><dt>{L("평균 체중", "Mean body mass")}</dt><dd>{massLabel}</dd></div>}
-        {wing !== null && <div><dt>{L("날개 길이", "Wing length")}</dt><dd>{measure(wing, "mm")}</dd></div>}
+        {wingLabel && <div><dt>{L("날개 길이", "Wing length")}</dt><dd>{wingLabel}</dd></div>}
         {foodLabel && <div><dt>{L("먹이", "Diet")}</dt><dd>{foodLabel}</dd></div>}
         {lifestyleLabel && <div><dt>{L("활동 방식", "Lifestyle")}</dt><dd>{lifestyleLabel}</dd></div>}
         {habitat && <div><dt>{L("주요 서식지", "Primary habitat")}</dt><dd>{isKo ? habitatNames[habitat] ?? habitat : habitat}</dd></div>}
@@ -191,6 +192,49 @@ function GuidePhoto({ name, english, scientific, expandPhoto }: {
   );
 }
 
+function EbirdIcon() {
+  return (
+    <svg viewBox="0 0 48 28" aria-hidden="true">
+      <rect x=".75" y=".75" width="46.5" height="26.5" rx="6.5" fill="#fff" stroke="#d7dfe6" strokeWidth="1.5" />
+      <text x="24" y="18.6" textAnchor="middle" fontFamily="Source Sans 3, Arial, sans-serif" fontWeight="700" fontSize="14.5" letterSpacing="-0.4">
+        <tspan fill="#388e47">e</tspan>
+        <tspan fill="#231f20">Bird</tspan>
+      </text>
+    </svg>
+  );
+}
+
+function MerlinIcon() {
+  return (
+    <svg viewBox="0 0 100 100" aria-hidden="true">
+      <rect x="2" y="2" width="96" height="96" rx="22" fill="#fff" stroke="#d7dfe6" strokeWidth="3.5" />
+      <polygon points="28,31 54,31 44,44" fill="#f7cf00" />
+      <path d="M68 41 L82 32.5 L72 44 Z" fill="#c91f25" />
+      <polygon points="81,31.5 94,35 81,35.5" fill="#231f20" />
+      <path
+        d="M7 29.5 L64 29.5 C67.5 26.8 72 26 76.5 27.4 L82.5 31.5 L67 41.5 C65 43.2 65 46 65 50 L65 76 C50 76 43 66 43 53 L43 42 C43 35.5 47 32 53 32 L12 32 C9 32 7.5 31 7 29.5 Z"
+        fill="#231f20"
+      />
+      <path d="M70 27.3 C74.8 25.8 79.6 27.5 82.8 31.3 L74.5 31.3 Z" fill="#c91f25" />
+      <path d="M48 40 C48 38.5 49.5 38 51 39 L60 45.5 L60 55 L49.5 48 C48.3 47.2 48 46 48 44.5 Z" fill="#fff" />
+      <path d="M82 31.8 L66.8 41.6 C65.4 42.6 65 44.5 65 47" fill="none" stroke="#fff" strokeWidth="2.6" strokeLinecap="round" />
+      <path d="M65 37 L72.5 32.5" stroke="#fff" strokeWidth="2.4" strokeLinecap="round" />
+      <circle cx="76.5" cy="31.5" r="1.6" fill="#fff" />
+    </svg>
+  );
+}
+
+function GuideSettingsIcon() {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <path
+        fill="currentColor"
+        d="M19.43 12.98c.04-.32.07-.64.07-.98s-.03-.66-.07-.98l2.11-1.65a.5.5 0 0 0 .12-.64l-2-3.46a.5.5 0 0 0-.61-.22l-2.49 1a7.3 7.3 0 0 0-1.69-.98l-.38-2.65A.49.49 0 0 0 14 2h-4a.49.49 0 0 0-.49.42l-.38 2.65c-.61.25-1.17.59-1.69.98l-2.49-1a.49.49 0 0 0-.61.22l-2 3.46a.49.49 0 0 0 .12.64l2.11 1.65c-.04.32-.07.65-.07.98s.03.66.07.98l-2.11 1.65a.5.5 0 0 0-.12.64l2 3.46c.12.22.39.3.61.22l2.49-1c.52.4 1.08.73 1.69.98l.38 2.65c.03.24.24.42.49.42h4c.25 0 .46-.18.49-.42l.38-2.65c.61-.25 1.17-.59 1.69-.98l2.49 1c.23.09.49 0 .61-.22l2-3.46a.49.49 0 0 0-.12-.64l-2.11-1.65zM12 15.5A3.5 3.5 0 1 1 12 8.5a3.5 3.5 0 0 1 0 7z"
+      />
+    </svg>
+  );
+}
+
 function GuideRangeMap({ name, scientific }: { name: string; scientific?: string }) {
   const { L } = useLang();
   const [taxonKey, setTaxonKey] = useState<number | null>();
@@ -212,15 +256,6 @@ function GuideRangeMap({ name, scientific }: { name: string; scientific?: string
 
   return (
     <figure className="guide-range-map">
-      <figcaption className="guide-range-map-head">
-        <span>{L("관찰 분포", "Distribution")}</span>
-        {typeof taxonKey === "number" && (
-          <a className="guide-observation-link" href={gbifSpeciesUrl(taxonKey)} target="_blank" rel="noopener noreferrer">
-            <span>GBIF</span>
-            <ExternalLink size={11} aria-hidden="true" />
-          </a>
-        )}
-      </figcaption>
       <div className="guide-range-map-frame">
         {typeof taxonKey === "number" && !basemapFailed ? (
           <>
@@ -275,8 +310,10 @@ export default function LifeListGuide({ items, worldwideItems, country, mobileAp
   const [groupUnseen, setGroupUnseen] = useState(false);
   const [worldwide, setWorldwide] = useState(false);
   const [completeOnly, setCompleteOnly] = useState(false);
+  const [guideSettingsOpen, setGuideSettingsOpen] = useState(false);
   const panel = useRef<HTMLElement>(null);
   const controls = useRef<HTMLDivElement>(null);
+  const settingsRef = useRef<HTMLDivElement>(null);
   const activeCard = useRef<HTMLElement>(null);
   const activeSpeciesCard = useRef<HTMLLIElement>(null);
   const columns = useSyncExternalStore(subscribeToGuideWidth, guideColumns, () => 2);
@@ -349,6 +386,7 @@ export default function LifeListGuide({ items, worldwideItems, country, mobileAp
     family.matches.some(species => extinctSpecies.has(species.code)));
   const expandedFamily = openFamily === undefined && searchTerm && visibleFamilies.length === 1
     ? visibleFamilies[0].index : openFamily;
+  const hasOpenSpecies = Boolean(openSpecies && expandedFamily != null);
   const livingFamilies = visibleFamilies.filter(family => family.total > 0);
   const hasLivingFamilies = livingFamilies.length > 0;
   const latestFirstSeen = (family: (typeof livingFamilies)[number]) =>
@@ -407,18 +445,37 @@ export default function LifeListGuide({ items, worldwideItems, country, mobileAp
     return () => { active = false; };
   }, []);
 
-  useLayoutEffect(() => {
-    const scroller = panel.current?.parentElement;
-    if (openFamily == null || !activeCard.current || !scroller) return;
-    return scrollCardToTop(scroller, activeCard.current, controls.current?.offsetHeight ?? 0);
-  }, [openFamily, columns]);
+  useEffect(() => {
+    if (!guideSettingsOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (!settingsRef.current?.contains(event.target as Node)) setGuideSettingsOpen(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setGuideSettingsOpen(false);
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [guideSettingsOpen]);
 
   useLayoutEffect(() => {
-    const card = activeSpeciesCard.current;
+    const scroller = panel.current?.parentElement;
+    const card = openSpecies ? activeSpeciesCard.current : null;
     const grid = card?.parentElement;
-    if (!card || !grid) return;
-    return scrollCardToTop(grid, card);
-  }, [expandedFamily, openSpecies, columns]);
+    if (card && grid) {
+      const cleanGrid = scrollCardToTop(grid, card);
+      const cleanOuter = scroller ? scrollCardToTop(scroller, card) : undefined;
+      return () => {
+        cleanGrid();
+        cleanOuter?.();
+      };
+    }
+    if (openFamily == null || !activeCard.current || !scroller) return;
+    return scrollCardToTop(scroller, activeCard.current, controls.current?.offsetHeight ?? 0);
+  }, [expandedFamily, openFamily, openSpecies, columns]);
 
   useLayoutEffect(() => {
     const root = panel.current;
@@ -460,7 +517,7 @@ export default function LifeListGuide({ items, worldwideItems, country, mobileAp
     : L("전 세계 도감", "Worldwide field guide");
 
   return (
-    <section ref={panel} className="guide-panel" aria-label={L("도감", "Field guide")}>
+    <section ref={panel} className="guide-panel" data-species-open={hasOpenSpecies || undefined} aria-label={L("도감", "Field guide")}>
       <header className="guide-title">
         <h2>{onOpenRegion ? <button type="button" className="guide-region-trigger"
           aria-haspopup="dialog" aria-expanded={regionPickerOpen}
@@ -468,17 +525,24 @@ export default function LifeListGuide({ items, worldwideItems, country, mobileAp
           <span>{heading}</span><ChevronDown aria-hidden="true" />
         </button> : heading}</h2>
         {totals.species > 0 && <div className="guide-totals" aria-live="polite">
-          <span aria-label={L(`관찰 ${totals.seen} / ${totals.species} 종`, `Seen ${totals.seen} of ${totals.species} species`)}>
-            <strong>{totals.seen} / {totals.species}{isKo ? " 종" : " species"}</strong>
+          <span className="guide-total-row"
+            aria-label={L(`관찰 ${totals.seen} / ${totals.species} 종`, `Seen ${totals.seen} of ${totals.species} species`)}>
+            <strong className="guide-total-num">{totals.seen}</strong>
+            <span className="guide-total-sep" aria-hidden="true">/</span>
+            <strong className="guide-total-den">{totals.species}</strong>
+            <span className="guide-total-unit">{isKo ? "종" : "species"}</span>
           </span>
-          <button type="button" className="guide-complete-filter" aria-pressed={completeOnly}
+          <button type="button" className="guide-total-row guide-complete-filter" aria-pressed={completeOnly}
             aria-label={L(`완성 ${totals.completed} / ${totals.families} 과`, `Completed ${totals.completed} of ${totals.families} families`)}
             onClick={() => {
               setCompleteOnly(only => !only);
               setOpenFamily(null);
               setOpenSpecies(null);
             }}>
-            <strong>{totals.completed} / {totals.families}{isKo ? " 과" : " families"}</strong>
+            <strong className="guide-total-num">{totals.completed}</strong>
+            <span className="guide-total-sep" aria-hidden="true">/</span>
+            <strong className="guide-total-den">{totals.families}</strong>
+            <span className="guide-total-unit">{isKo ? "과" : "families"}</span>
           </button>
         </div>}
       </header>
@@ -494,39 +558,47 @@ export default function LifeListGuide({ items, worldwideItems, country, mobileAp
               setOpenSpecies(null);
             }} />
         </label>
-        <div className="guide-control-group" role="group" aria-label={L("과 정렬", "Sort families")}>
+        <select className="guide-sort-select" value={sortOrder}
+          aria-label={L("과 정렬", "Sort families")}
+          onChange={event => {
+            setSortOrder(event.target.value as (typeof sortOrders)[number]);
+            setOpenFamily(undefined);
+            setOpenSpecies(null);
+          }}>
           {sortOrders.map(order => (
-            <button key={order} type="button" aria-pressed={sortOrder === order}
-              onClick={() => {
-                setSortOrder(order);
-                setOpenFamily(undefined);
-                setOpenSpecies(null);
-              }}>
-              {sortLabels[order]}
-            </button>
+            <option key={order} value={order}>{sortLabels[order]}</option>
           ))}
-        </div>
-        <div className="guide-control-group guide-unseen-toggle">
-          <button type="button" aria-pressed={groupUnseen}
-            aria-label={L("미관찰 과를 아래에 따로 표시", "Group unseen families at the bottom")}
-            onClick={() => {
-              setGroupUnseen(grouped => !grouped);
-              setOpenFamily(undefined);
-              setOpenSpecies(null);
-            }}>
-            {L("미관찰", "Unseen")}
+        </select>
+        <div ref={settingsRef} className="guide-settings">
+          <button type="button" className="guide-settings-trigger"
+            aria-haspopup="true" aria-expanded={guideSettingsOpen}
+            aria-label={L("도감 보기 설정", "Field guide display settings")}
+            title={L("도감 보기 설정", "Field guide display settings")}
+            onClick={() => setGuideSettingsOpen(open => !open)}>
+            <GuideSettingsIcon />
           </button>
+          {guideSettingsOpen && (
+            <div className="guide-settings-menu" role="group"
+              aria-label={L("도감 보기 설정", "Field guide display settings")}>
+              <label className="guide-settings-option">
+                <input type="checkbox" checked={groupUnseen} onChange={event => {
+                  setGroupUnseen(event.target.checked);
+                  setOpenFamily(undefined);
+                  setOpenSpecies(null);
+                }} />
+                <span>{L("미관찰종 따로 보기", "Separate unseen families")}</span>
+              </label>
+              <label className="guide-settings-option" data-disabled={!country || undefined}>
+                <input type="checkbox" checked={!country || worldwide} disabled={!country} onChange={event => {
+                  setWorldwide(event.target.checked);
+                  setOpenFamily(undefined);
+                  setOpenSpecies(null);
+                }} />
+                <span>{L("전세계 관찰 기준", "Worldwide observations")}</span>
+              </label>
+            </div>
+          )}
         </div>
-        {country && <div className="guide-control-group guide-worldwide">
-          <button type="button" aria-pressed={worldwide}
-            onClick={() => {
-              setWorldwide(checked => !checked);
-              setOpenFamily(undefined);
-              setOpenSpecies(null);
-            }}>
-            {L("전세계", "Worldwide")}
-          </button>
-        </div>}
       </div>}
       {regionFamilies.length > 0 && filtering && <p className="guide-match-count" role="status">
         {hasExtinctMatches
@@ -594,6 +666,7 @@ export default function LifeListGuide({ items, worldwideItems, country, mobileAp
                 }
                 return (
                   <article key={family.index} className="guide-family" data-open={open} data-complete={complete}
+                    data-species-open={(open && Boolean(openSpecies)) || undefined}
                     style={open ? { gridColumn: `span ${expandedColumns}` } : undefined}
                     ref={open ? activeCard : undefined}>
                     <button type="button" className="guide-family-toggle" aria-expanded={open}
@@ -723,10 +796,11 @@ export default function LifeListGuide({ items, worldwideItems, country, mobileAp
                               <GuidePhoto name={name} english={species.english} scientific={species.scientific} expandPhoto={expandPhoto} />
                               <div className="guide-observation guide-reference-details">
                                 <GuideTraits code={species.code} />
-                                {speciesUrl && <a className="guide-observation-link" href={speciesUrl}
-                                  target={mobileApp ? undefined : "_blank"} rel="noopener noreferrer">
-                                  <span>{mobileApp ? L("멀린 종 페이지", "Merlin species page") : L("eBird 종 페이지", "eBird species page")}</span>
-                                  <ExternalLink size={13} aria-hidden="true" />
+                                {speciesUrl && <a className="guide-species-brand-link" href={speciesUrl}
+                                  target={mobileApp ? undefined : "_blank"} rel="noopener noreferrer"
+                                  aria-label={mobileApp ? L("멀린 종 페이지", "Merlin species page") : L("eBird 종 페이지", "eBird species page")}
+                                  title={mobileApp ? L("멀린 종 페이지", "Merlin species page") : L("eBird 종 페이지", "eBird species page")}>
+                                  {mobileApp ? <MerlinIcon /> : <EbirdIcon />}
                                 </a>}
                               </div>
                             </div>}

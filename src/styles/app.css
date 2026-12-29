@@ -1,6 +1,8 @@
 @import "tailwindcss";
 
 :root {
+  --atlas-font: "Source Sans 3", "Apple SD Gothic Neo", "Noto Sans KR", "Noto Sans CJK KR", "Malgun Gothic", sans-serif;
+  --font-sans: var(--atlas-font);
   --atlas-page: #f3f5f7;
   --atlas-ink: #182a37;
   --atlas-muted: #4d606e;
@@ -26,7 +28,7 @@ body {
   padding: 0;
   background: var(--atlas-page);
   color: var(--atlas-ink);
-  font-family: "Source Sans 3", "Apple SD Gothic Neo", "Noto Sans KR", "Noto Sans CJK KR", "Malgun Gothic", sans-serif;
+  font-family: var(--atlas-font);
   letter-spacing: 0;
   -webkit-text-size-adjust: 100%;
 }
@@ -64,6 +66,14 @@ dialog {
   border-radius: 16px;
   overflow: hidden;
   box-shadow: 0 2px 6px #20304008;
+}
+
+button,
+input,
+select,
+textarea,
+dialog {
+  font-family: var(--atlas-font);
 }
 
 button,
@@ -2722,6 +2732,10 @@ dialog.bird-preview {
   inset: 0;
 }
 
+.lifelist-map-stage .leaflet-container {
+  font-family: var(--atlas-font);
+}
+
 .lifelist-map-stage[data-map-style="soft"] .leaflet-tile-pane {
   filter: saturate(0.42) brightness(1.06) contrast(0.92);
 }
@@ -3598,14 +3612,14 @@ dialog.bird-preview {
   border-radius: 0;
   box-shadow: none;
 }
-.lifelist-summary-section:has(> .guide-panel) { overflow: auto; }
+.lifelist-summary-section:has(> .guide-panel) { overflow-x: hidden; overflow-y: auto; }
 .guide-panel {
   --guide-panel-padding: clamp(10px, 2vw, 22px);
   flex: 1 0 auto;
   min-height: 0;
-  overflow: visible;
-  padding: var(--guide-panel-padding);
-  padding-block-end: calc(var(--guide-panel-padding) + var(--guide-scroll-space, 0px));
+  overflow-x: clip;
+  overflow-y: visible;
+  padding: var(--guide-panel-padding) 0 calc(var(--guide-panel-padding) + var(--guide-scroll-space, 0px));
   background: #fff;
 }
 .guide-title {
@@ -3615,6 +3629,7 @@ dialog.bird-preview {
   gap: 6px 12px;
   flex-wrap: wrap;
   margin-bottom: 12px;
+  padding-inline: var(--guide-panel-padding);
 }
 .guide-title h2 {
   margin: 0;
@@ -3635,19 +3650,39 @@ dialog.bird-preview {
 }
 .guide-region-trigger svg { width: .8em; height: .8em; color: var(--atlas-muted); }
 .guide-totals {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 3px;
+  display: grid;
+  grid-template-columns: auto auto auto auto;
+  row-gap: 3px;
+  column-gap: 4px;
   margin-inline-start: auto;
   color: var(--atlas-muted);
   font-size: .75rem;
   font-variant-numeric: tabular-nums;
 }
-.guide-totals span { white-space: nowrap; }
-.guide-totals strong { color: var(--atlas-ink); font-weight: 400; }
-.guide-complete-filter {
+.guide-total-row {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: subgrid;
+  align-items: baseline;
+  gap: 0 4px;
   white-space: nowrap;
+}
+.guide-total-num,
+.guide-total-den {
+  color: var(--atlas-ink);
+  font-weight: 400;
+  text-align: end;
+}
+.guide-total-sep {
+  color: var(--atlas-muted);
+  text-align: center;
+}
+.guide-total-unit {
+  color: var(--atlas-ink);
+  text-align: end;
+}
+.guide-complete-filter {
+  width: 100%;
   padding: 0;
   border: 0;
   border-radius: 2px;
@@ -3663,25 +3698,26 @@ dialog.bird-preview {
 .guide-search-controls {
   position: sticky;
   inset-block-start: 0;
-  z-index: 1;
+  z-index: 5;
   display: flex;
   align-items: center;
-  gap: clamp(4px, 1vw, 12px);
-  margin: 0 calc(-1 * var(--guide-panel-padding)) 8px;
+  gap: 8px;
+  margin: 0 0 8px;
   padding: 6px var(--guide-panel-padding);
   background: #fff;
-  font-size: .7rem;
+  font-size: .75rem;
 }
 .guide-search {
   display: flex;
   flex: 1 1 0;
   align-items: center;
-  gap: clamp(2px, 1vw, 8px);
-  min-width: 38px;
-  max-width: 420px;
-  padding: 0 clamp(3px, 1vw, 10px);
-  border: 1px solid var(--atlas-line);
-  border-radius: 8px;
+  gap: 6px;
+  min-width: 80px;
+  max-width: 460px;
+  height: 36px;
+  padding: 0 10px;
+  border: 1px solid #c7ccd1;
+  border-radius: 2px;
   background: #fff;
   color: var(--atlas-muted);
 }
@@ -3689,77 +3725,145 @@ dialog.bird-preview {
 .guide-search input {
   width: 100%;
   min-width: 0;
-  padding: 8px 0;
+  height: 100%;
+  padding: 0;
   border: 0;
   background: transparent;
   color: var(--atlas-ink);
   font: inherit;
 }
-.guide-search:focus-within { outline: 2px solid var(--atlas-accent); }
-.guide-search input:focus { outline: none; }
-.guide-control-group {
-  display: inline-flex;
-  min-width: 0;
-  white-space: nowrap;
-  gap: 3px;
+.guide-search:focus-within {
+  border-color: var(--atlas-accent);
+  outline: 1px solid var(--atlas-accent);
 }
-.guide-control-group button {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  padding: 4px clamp(3px, 1vw, 10px);
-  border: 0;
+.guide-search input:focus { outline: none; }
+.guide-sort-select {
+  flex: none;
+  width: auto;
+  height: 36px;
+  padding: 0 28px 0 10px;
+  border: 1px solid #c7ccd1;
   border-radius: 2px;
-  background: transparent;
-  color: var(--atlas-muted);
+  background-color: #fff;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath fill='%23182a37' d='M0 0h10L5 6z'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+  background-size: 9px 5px;
+  color: var(--atlas-ink);
   font: inherit;
 }
-.guide-control-group button:hover { background: var(--atlas-surface); }
-.guide-control-group button[aria-pressed="true"] {
-  box-shadow: inset 0 -2px var(--atlas-accent);
+.guide-sort-select:focus-visible {
+  border-color: var(--atlas-accent);
+  outline: 1px solid var(--atlas-accent);
+}
+.guide-settings {
+  position: relative;
+  flex: none;
+  margin-inline-start: auto;
+}
+.guide-settings-trigger {
+  width: 32px;
+  height: 32px;
+  padding: 4px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--atlas-accent);
+}
+.guide-settings-trigger svg {
+  width: 21px;
+  height: 21px;
+}
+.guide-settings-trigger:hover:enabled {
+  filter: none;
   color: var(--atlas-accent-ink);
 }
-.guide-control-group button:focus-visible { outline: 2px solid var(--atlas-accent); }
-.guide-unseen-toggle,
-.guide-worldwide { flex: none; }
-.guide-unseen-toggle { margin-inline-start: auto; }
-@media (max-width: 640px) {
-  .guide-search input[type="search"] { font-size: inherit !important; }
+.guide-settings-trigger:focus-visible {
+  outline: 2px solid var(--atlas-accent);
+  outline-offset: 1px;
 }
-.guide-match-count { margin: 0 0 12px; color: var(--atlas-muted); font-size: .75rem; }
+.guide-settings-menu {
+  position: absolute;
+  inset-block-start: calc(100% + 6px);
+  inset-inline-end: 0;
+  z-index: 20;
+  display: grid;
+  gap: 10px;
+  min-width: 176px;
+  padding: 12px 14px;
+  border: 1px solid var(--atlas-line);
+  border-radius: 4px;
+  background: #fff;
+  box-shadow: 0 8px 24px rgb(16 35 52 / 14%);
+}
+.guide-settings-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--atlas-ink);
+  font-size: .8rem;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.guide-settings-option[data-disabled="true"] {
+  opacity: .5;
+  cursor: default;
+}
+.guide-settings-option input[type="checkbox"] {
+  width: 15px;
+  height: 15px;
+  flex: none;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--atlas-accent);
+  cursor: pointer;
+}
+.guide-settings-option input[type="checkbox"]:disabled {
+  cursor: default;
+}
+@media (max-width: 640px) {
+  .guide-search input[type="search"],
+  .guide-sort-select { font-size: inherit !important; }
+}
+.guide-match-count { margin: 0 0 12px; padding-inline: var(--guide-panel-padding); color: var(--atlas-muted); font-size: .75rem; }
+.guide-panel > p { padding-inline: var(--guide-panel-padding); }
 .guide-family-section + .guide-family-section { margin-top: 22px; }
 .guide-family-section h3 {
   margin: 0 0 10px;
+  padding-inline: var(--guide-panel-padding);
   font-weight: 400;
   color: var(--atlas-muted);
   font-size: .875rem;
 }
 .guide-family-section[data-section="unseen"] {
-  padding: clamp(8px, 1.5vw, 16px);
+  padding: clamp(8px, 1.5vw, 16px) 0 0;
   border-top: 2px solid #a0b4be;
-  border-radius: 8px;
+  border-radius: 0;
   background: #e8eef2;
 }
 .guide-family-section[data-section="unseen"] h3 { color: #253e4e; }
-.guide-family-section[data-section="unseen"] .guide-family { border-style: dashed; }
 .guide-grid {
-  --guide-gap: clamp(4px, .65vw, 8px);
+  --guide-gap: 0px;
   display: grid;
   grid-auto-rows: clamp(160px, 25vw, 198px);
-  gap: var(--guide-gap);
+  gap: 0;
+  margin-inline-end: -1px;
+  border-top: 1px solid var(--atlas-line);
 }
 .guide-family {
   min-width: 0;
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  border: 1px solid var(--atlas-line);
-  border-radius: 8px;
+  border: 0;
+  border-inline-end: 1px solid var(--atlas-line);
+  border-bottom: 1px solid var(--atlas-line);
+  border-radius: 0;
   background: #fff;
 }
 .guide-family[data-open="true"] {
   grid-row: span 4;
-  border-color: var(--atlas-accent-border);
+  box-shadow: inset 0 0 0 1px var(--atlas-accent-border);
 }
 .guide-family-toggle {
   width: 100%;
@@ -3780,13 +3884,12 @@ dialog.bird-preview {
 .guide-family[data-open="true"] .guide-family-toggle {
   flex: none;
   grid-template-rows: auto auto;
-  background: var(--atlas-accent-wash);
+  background: #fff;
 }
 .guide-family-toggle:hover { background: var(--atlas-accent-wash); }
 .guide-family[data-complete="true"] {
   --guide-progress-track: #d9ecdd;
   --guide-progress-fill: #347446;
-  border-color: #a9c9b0;
   background: #eef7ef;
 }
 .guide-family[data-complete="true"] .guide-family-toggle:hover,
@@ -3898,13 +4001,15 @@ dialog.bird-preview {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   align-content: start;
-  gap: 6px;
+  gap: 0;
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior-x: none;
-  margin: 0;
-  padding: 8px;
-  padding-block-end: calc(8px + var(--guide-scroll-space, 0px));
+  margin: 0 -1px 0 0;
+  padding: 0;
+  padding-block-end: var(--guide-scroll-space, 0px);
+  border-top: 1px solid var(--atlas-line);
+  background: #fff;
   list-style: none;
 }
 .guide-species {
@@ -3913,13 +4018,14 @@ dialog.bird-preview {
   align-items: start;
   min-width: 0;
   gap: 8px;
-  padding: 5px 4px 7px;
-  border: 1px solid var(--atlas-line);
-  border-radius: 8px;
-  background: var(--atlas-surface);
+  padding: 8px 6px 10px;
+  border: 0;
+  border-inline-end: 1px solid var(--atlas-line);
+  border-bottom: 1px solid var(--atlas-line);
+  border-radius: 0;
+  background: #fff;
   text-align: center;
 }
-.guide-species[data-seen="false"] { border-style: dashed; background: var(--atlas-surface); }
 .guide-species[data-expanded="true"] {
   grid-column: 1 / -1;
   grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
@@ -3928,9 +4034,10 @@ dialog.bird-preview {
   column-gap: var(--guide-detail-column-gap);
   grid-template-rows: minmax(var(--guide-detail-image-size), auto) minmax(var(--guide-detail-image-size), auto);
   align-items: center;
-  padding: 8px;
-  border-color: var(--atlas-accent-border);
-  background: var(--atlas-accent-wash);
+  padding: 12px 10px;
+  border-inline-end: 0;
+  border-bottom: 1px solid var(--atlas-line);
+  background: #fff;
 }
 .guide-species-card, .guide-observation-name {
   display: grid;
@@ -3949,10 +4056,19 @@ dialog.bird-preview {
   min-width: 0;
   padding: 0;
   border: 0;
-  background: transparent;
+  border-radius: 0;
+  background: #fff;
   cursor: pointer;
 }
-.guide-species-button:hover, .guide-species-button:focus-visible { background: var(--atlas-accent-soft); }
+.guide-species-button:hover:enabled {
+  background: #fff;
+  filter: none;
+}
+.guide-species-button:focus-visible {
+  background: #fff;
+  outline: 2px solid var(--atlas-accent);
+  outline-offset: -2px;
+}
 .guide-species[data-expanded="true"] .guide-species-card { align-self: stretch; }
 .guide-species[data-expanded="true"] .guide-species-art { height: 100%; }
 .guide-species-art img { width: 100%; height: 100%; min-height: 0; object-fit: contain; }
@@ -4036,7 +4152,7 @@ dialog.bird-preview {
   align-self: stretch;
   margin: 0;
   overflow: hidden;
-  border-radius: 6px;
+  border-radius: 2px;
   background: rgb(255 255 255 / 55%);
   color: var(--atlas-muted);
   font-size: .6875rem;
@@ -4065,41 +4181,53 @@ dialog.bird-preview {
   flex-direction: column;
   gap: 6px;
 }
-.guide-reference-details .guide-observation-link { align-self: flex-end; margin-top: auto; color: var(--atlas-ink); }
+.guide-reference-details .guide-species-brand-link {
+  align-self: flex-end;
+  margin-top: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: auto;
+  height: 28px;
+  border-radius: 6px;
+  transition: transform .12s ease, opacity .12s ease;
+}
+.guide-reference-details .guide-species-brand-link:hover {
+  transform: scale(1.06);
+  opacity: .9;
+}
+.guide-reference-details .guide-species-brand-link:focus-visible {
+  outline: 2px solid var(--atlas-accent);
+  outline-offset: 2px;
+}
+.guide-reference-details .guide-species-brand-link svg {
+  height: 28px;
+  width: auto;
+  display: block;
+}
+.guide-panel[data-species-open="true"] .guide-search-controls {
+  position: static;
+}
+@media (max-width: 699px) {
+  .guide-family[data-open="true"][data-species-open="true"] {
+    grid-row: span 5;
+  }
+}
 .guide-traits dl { margin: 0 0 3px; }
 .guide-traits dl > div { justify-content: space-between; }
 .guide-traits dd { text-align: end; }
 .guide-trait-status { margin: 0; }
 .guide-range-map {
   grid-column: 1 / -1;
-  display: grid;
-  gap: 4px;
   min-width: 0;
   margin: 0;
 }
-.guide-range-map-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  color: var(--atlas-muted);
-  font-size: .6875rem;
-  line-height: 1.2;
-}
-.guide-range-map-head .guide-observation-link {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  color: var(--atlas-muted);
-  text-decoration: none;
-}
-.guide-range-map-head .guide-observation-link:hover { color: var(--atlas-ink); }
 .guide-range-map-frame {
   position: relative;
   width: 100%;
   aspect-ratio: 2 / 1;
   overflow: hidden;
-  border-radius: 6px;
+  border-radius: 2px;
   background: #dce4eb;
 }
 .guide-range-map-layer {
