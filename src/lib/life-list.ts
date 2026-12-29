@@ -12,6 +12,8 @@ export type LifeListEntry = {
   lat?: number;
   lon?: number;
   order?: number;
+  observationCount?: number;
+  countryObservationCount?: number;
 };
 
 export type StoredLifeList = {
@@ -186,6 +188,15 @@ export function parseEbirdLifeListCsv(text: string): {
   const nameSet = new Set<string>();
   const entriesByUnit = new Map<string, { entry: LifeListEntry; sortKey: string; cc: string }>();
   const entriesByUnitCountry = new Map<string, { unit: string; cc: string; entry: LifeListEntry; sortKey: string }>();
+  const checklistsByUnit = new Map<string, Set<string>>();
+  const countChecklist = (key: string, checklist: string) => {
+    let checklists = checklistsByUnit.get(key);
+    if (!checklists) {
+      checklists = new Set();
+      checklistsByUnit.set(key, checklists);
+    }
+    checklists.add(checklist);
+  };
   const locCoords = new Map<string, { lat: number; lon: number }>();
 
   const countryOfSp = (sp: string) => {
@@ -230,6 +241,11 @@ export function parseEbirdLifeListCsv(text: string): {
     const locId = locIdIdx >= 0 ? (r[locIdIdx] ?? "").trim().slice(0, 24) : "";
     const subId = subIdIdx >= 0 ? (r[subIdIdx] ?? "").trim().slice(0, 24) : "";
     const coords = latIdx >= 0 && lonIdx >= 0 ? parseCoordPair(r[latIdx], r[lonIdx]) : undefined;
+    if (isFullExport) {
+      const checklist = subId || `row-${i}`;
+      countChecklist(unit, checklist);
+      if (cc) countChecklist(`${unit}|${cc}`, checklist);
+    }
     if (coords && locId && !locCoords.has(locId)) locCoords.set(locId, coords);
 
     const entry: LifeListEntry = {
@@ -275,6 +291,11 @@ export function parseEbirdLifeListCsv(text: string): {
 
   if (isFullExport) {
     collected.sort((a, b) => b.sortKey.localeCompare(a.sortKey));
+    for (const [unit, item] of entriesByUnit) {
+      item.entry.observationCount = checklistsByUnit.get(unit)?.size;
+      item.entry.countryObservationCount = item.cc
+        ? checklistsByUnit.get(`${unit}|${item.cc}`)?.size : undefined;
+    }
     collected.forEach((item, idx) => {
       item.entry.order = idx + 1;
       backfillCoords(item.entry);
@@ -284,6 +305,7 @@ export function parseEbirdLifeListCsv(text: string): {
     for (const item of entriesByUnitCountry.values()) {
       const world = entriesByUnit.get(item.unit);
       if (world && world.cc === item.cc) continue;
+      item.entry.observationCount = checklistsByUnit.get(`${item.unit}|${item.cc}`)?.size;
       backfillCoords(item.entry);
       const bucket = extraByCountry.get(item.cc) ?? [];
       bucket.push({ entry: item.entry, sortKey: item.sortKey });
