@@ -50,7 +50,9 @@ npm run build
 
 ### 도감 종 상세 데이터
 
-종의 평균 체중, 날개 길이, 부리 윗면 길이(culmen), 주요 서식지는 [AVONET (Tobias et al., 2022)](https://doi.org/10.1111/ele.13898)의 BirdLife 종별 데이터(CC BY 4.0)에서 가져옵니다. 앱의 eBird 종 코드에 연결된 학명이 정확히 일치하는 값만 `scripts/species-traits.py`로 추출해 `src/data/species-traits.json`에 저장합니다. AVONET에서 추정치로 표시한 측정값은 제외합니다.
+종의 평균 체중, 날개 길이, 부리 윗면 길이(culmen), 주요 서식지는 [AVONET (Tobias et al., 2022)](https://doi.org/10.1111/ele.13898)의 BirdLife 종별 데이터(CC BY 4.0)에서 가져옵니다. 앱의 eBird 종 코드에서 현재 학명을 우선 사용하고, 일치하는 항목이 없으면 동일 종으로 확인된 이전 학명만 사용합니다. `scripts/species-traits.py`로 추출해 `src/data/species-traits.json`에 저장합니다. AVONET에서 추정치로 표시한 측정값은 제외합니다.
+
+이전 학명은 [GBIF 분류표](https://www.gbif.org/dataset/d7dddbf4-2cf0-4f39-9b2a-bb099caae36c), [Clements 분류 개정 내역](https://www.birds.cornell.edu/clementschecklist/updates-and-corrections-october-2026-page-2/), [Avibase 분류 비교](https://avibase.bsc-eoc.org/compare.jsp?lang=EN&source1=avilist&source2=avilist&version1=AVILIST2025&version2=AVILIST2026) 등에서 같은 종으로 확인한 쌍만 스크립트에 기록합니다.
 
 관찰 횟수는 전체 eBird 관찰 기록에서 해당 종을 기록한 체크리스트 수입니다. 체크리스트 ID가 없는 기록은 행 단위로 집계합니다. 예전에 가져온 전체 기록은 ZIP 또는 CSV를 다시 불러와야 횟수가 표시됩니다.
 

@@ -20,6 +20,56 @@ columns = [
 ]
 
 
+# Verified one-to-one name changes. Keep the current scientific name as the
+# key so a future change to the index cannot inherit an outdated match by code.
+verified_aliases = {
+    "Cyanocorax caeruleus": "Cyanocorax coeruleus",
+    "Euplectes anomalus": "Brachycope anomala",
+    "Euthlypis lachrymosa": "Basileuterus lachrymosus",
+    "Fringillaria affinis": "Emberiza affinis",
+    "Fringillaria cabanisi": "Emberiza cabanisi",
+    "Fringillaria capensis": "Emberiza capensis",
+    "Fringillaria flaviventris": "Emberiza flaviventris",
+    "Fringillaria goslingi": "Emberiza goslingi",
+    "Fringillaria impetuani": "Emberiza impetuani",
+    "Fringillaria poliopleura": "Emberiza poliopleura",
+    "Fringillaria sahari": "Emberiza sahari",
+    "Fringillaria socotrana": "Emberiza socotrana",
+    "Fringillaria striolata": "Emberiza striolata",
+    "Fringillaria tahapisi": "Emberiza tahapisi",
+    "Icterus bullockii": "Icterus bullockiorum",
+    "Melophus bruniceps": "Emberiza bruniceps",
+    "Melophus lathami": "Emberiza lathami",
+    "Melophus melanocephalus": "Emberiza melanocephala",
+    "Muscicapa flavirostris": "Humblotia flavirostris",
+    "Nannus hiemalis": "Troglodytes hiemalis",
+    "Nannus pacificus": "Troglodytes pacificus",
+    "Nannus troglodytes": "Troglodytes troglodytes",
+    "Oressochen jubatus": "Neochen jubata",
+    "Oressochen melanopterus": "Chloephaga melanoptera",
+    "Pinarostola cinerea": "Pycnopygius cinereus",
+    "Pinarostola ixoides": "Pycnopygius ixoides",
+    "Poospizopsis hypochondria": "Poospizopsis hypocondria",
+    "Protopelma chrysolophum": "Neopelma chrysolophum",
+    "Schoeniclus aureolus": "Emberiza aureola",
+    "Schoeniclus chrysophrys": "Emberiza chrysophrys",
+    "Schoeniclus elegans": "Emberiza elegans",
+    "Schoeniclus pallasi": "Emberiza pallasi",
+    "Schoeniclus personatus": "Emberiza personata",
+    "Schoeniclus pusillus": "Emberiza pusilla",
+    "Schoeniclus rusticus": "Emberiza rustica",
+    "Schoeniclus rutilus": "Emberiza rutila",
+    "Schoeniclus schoeniclus": "Emberiza schoeniclus",
+    "Schoeniclus siemsseni": "Emberiza siemsseni",
+    "Schoeniclus spodocephalus": "Emberiza spodocephala",
+    "Schoeniclus sulphuratus": "Emberiza sulphurata",
+    "Schoeniclus tristrami": "Emberiza tristrami",
+    "Schoeniclus variabilis": "Emberiza variabilis",
+    "Schoeniclus yessoensis": "Emberiza yessoensis",
+    "Sylviorthorhynchus desmursii": "Sylviorthorhynchus desmurii",
+    "Troglodytes browni": "Thryorchilus browni",
+}
+
 def measured_value(value, inferred):
     if inferred or value in ("", "NA"):
         return None
@@ -42,7 +92,10 @@ traits = {}
 for code, aliases in index.items():
     if len(aliases) < 2:
         continue
-    values = by_name.get(aliases[1].strip().casefold())
+    current_name = aliases[1].strip()
+    values = by_name.get(current_name.casefold())
+    if values is None and current_name in verified_aliases:
+        values = by_name.get(verified_aliases[current_name].casefold())
     if values is not None:
         traits[code] = values
 
