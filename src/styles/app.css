@@ -3652,6 +3652,7 @@ dialog.bird-preview {
   margin: 0;
   color: #163042;
   font-size: 1rem;
+  font-weight: 400;
 }
 .guide-totals {
   display: flex;
@@ -3665,7 +3666,7 @@ dialog.bird-preview {
   font-variant-numeric: tabular-nums;
 }
 .guide-totals span { white-space: nowrap; }
-.guide-totals strong { color: #163042; }
+.guide-totals strong { color: #163042; font-weight: 400; }
 .guide-complete-filter {
   gap: 4px;
   white-space: nowrap;
@@ -3738,13 +3739,12 @@ dialog.bird-preview {
 .guide-control-group button[aria-pressed="true"] {
   background: #d9efeb;
   color: #13554c;
-  font-weight: 600;
+  font-weight: 400;
 }
 .guide-control-group button:focus-visible { outline: 2px solid #087e72; }
-.guide-worldwide {
-  flex: none;
-  margin-inline-start: auto;
-}
+.guide-unseen-toggle,
+.guide-worldwide { flex: none; }
+.guide-unseen-toggle { margin-inline-start: auto; }
 @media (max-width: 640px) {
   .guide-search input[type="search"] { font-size: inherit !important; }
 }
@@ -3752,6 +3752,7 @@ dialog.bird-preview {
 .guide-family-section + .guide-family-section { margin-top: 22px; }
 .guide-family-section h3 {
   margin: 0 0 10px;
+  font-weight: 400;
   color: #42616d;
   font-size: .875rem;
 }
@@ -3761,10 +3762,7 @@ dialog.bird-preview {
   border-radius: 8px;
   background: #e8eef2;
 }
-.guide-family-section[data-section="unseen"] h3 {
-  color: #253e4e;
-  font-weight: 700;
-}
+.guide-family-section[data-section="unseen"] h3 { color: #253e4e; }
 .guide-family-section[data-section="unseen"] .guide-family { border-style: dashed; }
 .guide-grid {
   --guide-gap: clamp(8px, 1.4vw, 16px);
@@ -3859,16 +3857,30 @@ dialog.bird-preview {
   align-items: center;
   gap: 7px;
 }
-.guide-family-heading strong {
+.guide-family-names {
+  display: grid;
   flex: 1;
   min-width: 0;
+  gap: 2px;
+}
+.guide-family-heading strong {
+  font-weight: 400;
   font-size: clamp(.80rem, 2.7vw, 1rem);
   line-height: 1.2;
   overflow-wrap: anywhere;
 }
+.guide-family-english {
+  overflow: hidden;
+  color: #506772;
+  font-size: .65rem;
+  font-weight: 400;
+  line-height: 1.2;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .guide-family-heading svg { width: 15px; flex: none; color: #587078; }
 .guide-family[data-open="true"] .guide-family-heading svg { transform: rotate(180deg); }
-.guide-family-progress { color: #42616d; font-size: .75rem; font-variant-numeric: tabular-nums; }
+.guide-family-progress { font-weight: 400; color: #42616d; font-size: .75rem; font-variant-numeric: tabular-nums; }
 .guide-family-progress progress {
   flex: 1;
   width: 0;
@@ -3949,8 +3961,12 @@ dialog.bird-preview {
 .guide-species[data-expanded="true"] .guide-species-card { align-self: stretch; }
 .guide-species[data-expanded="true"] .guide-species-art { height: 100%; }
 .guide-species-art img { width: 100%; height: 100%; min-height: 0; object-fit: contain; }
-.guide-species[data-seen="false"] .guide-species-art { filter: brightness(0); opacity: .22; }
-.guide-species strong { color: #163042; font-size: .75rem; line-height: 1.2; overflow-wrap: anywhere; }
+.guide-cover-sticker[data-seen="false"],
+.guide-species[data-seen="false"] .guide-species-art {
+  filter: brightness(0);
+  opacity: .22;
+}
+.guide-species strong { font-weight: 400; color: #163042; font-size: .75rem; line-height: 1.2; overflow-wrap: anywhere; }
 .guide-species-taxonomy { color: #506772; font-size: .6875rem; line-height: 1.25; overflow-wrap: anywhere; }
 .guide-species-taxonomy > * { display: block; }
 .guide-observation {
@@ -3985,13 +4001,22 @@ dialog.bird-preview {
 .guide-observation dt { flex: none; font-size: .6875rem; white-space: nowrap; }
 .guide-observation dd { min-width: 0; margin: 0; color: #163042; }
 .guide-observation-location dd { flex: 1; }
-.guide-observation-location dd, .guide-observation-location dd a {
-  display: block;
+.guide-observation-location dd,
+.guide-observation-location .guide-observation-link span {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.guide-observation a { color: #087e72; text-decoration: underline; text-underline-offset: 2px; }
+.guide-observation .guide-observation-link {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 3px;
+  max-width: 100%;
+  color: inherit;
+  font-weight: inherit;
+  text-decoration: none;
+}
+.guide-observation-link svg { flex: none; align-self: center; }
 .guide-reference-row {
   grid-column: 1 / -1;
   align-self: stretch;
@@ -4036,11 +4061,10 @@ dialog.bird-preview {
   flex-direction: column;
   gap: 6px;
 }
-.guide-reference-details .guide-observation-link { align-self: flex-end; margin-top: auto; }
+.guide-reference-details .guide-observation-link { align-self: flex-end; margin-top: auto; color: #163042; }
 .guide-traits dl { margin: 0 0 3px; }
 .guide-traits dl > div { justify-content: space-between; }
 .guide-trait-status { margin: 0; }
-.guide-observation-link svg { display: inline-block; vertical-align: text-bottom; }
 .guide-family[data-complete="true"] .guide-species {
   border-color: #e2cca0;
   background: #fff8e7;
@@ -4050,7 +4074,6 @@ dialog.bird-preview {
   background: #faedc8;
 }
 .guide-family[data-complete="true"] .guide-species-button:is(:hover, :focus-visible) { background: #f4e4b9; }
-.guide-family[data-complete="true"] .guide-observation a { color: #795310; }
 
 @media (max-width: 420px) {
   .summary-tabs button[aria-pressed="false"] { flex-basis: 20px; width: 20px; }

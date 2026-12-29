@@ -10,7 +10,6 @@ import type { SummarySpecies } from "./lifelist-summary";
 
 const catalog = buildFamilyCatalog();
 const extinctSpecies = new Set(extinctSpeciesCodes);
-const observationFilters = ["seen", "unseen"] as const;
 const sortOrders = ["taxonomy", "completion", "observation"] as const;
 
 function normalizeSearch(value: string) {
@@ -41,6 +40,21 @@ function guideColumns() {
 function subscribeToGuideWidth(update: () => void) {
   window.addEventListener("resize", update);
   return () => window.removeEventListener("resize", update);
+}
+
+function pickCoverSpecies<T extends { code: string }>(species: T[], slots: number, dict: StickerDict | null) {
+  if (!slots) return [];
+  const illustrated = dict ? species.filter(bird => Object.hasOwn(dict.byCode, bird.code)) : [];
+  if (illustrated.length < slots) {
+    const fallback = species.filter(bird => !dict || !Object.hasOwn(dict.byCode, bird.code));
+    return [...illustrated, ...fallback.slice(0, slots - illustrated.length)];
+  }
+
+  // Spread the picks across each group so adjacent species do not dominate the cover.
+  return slots === 1 ? illustrated.slice(0, 1) : Array.from(
+    { length: slots },
+    (_, index) => illustrated[Math.round(index * (illustrated.length - 1) / (slots - 1))],
+  );
 }
 
 function GuideSticker({ dict, code }: { dict: StickerDict | null; code: string }) {
@@ -132,10 +146,11 @@ function GuidePhoto({ name, english, scientific, expandPhoto }: {
   );
 }
 
-export default function LifeListGuide({ items, worldwideItems, country, expandPhoto }: {
+export default function LifeListGuide({ items, worldwideItems, country, mobileApp, expandPhoto }: {
   items: SummarySpecies[];
   worldwideItems: SummarySpecies[];
   country: string;
+  mobileApp: boolean;
   expandPhoto: ExpandPhoto;
 }) {
   const { L, lang, isKo } = useLang();
@@ -144,8 +159,8 @@ export default function LifeListGuide({ items, worldwideItems, country, expandPh
   const [openFamily, setOpenFamily] = useState<number | null>();
   const [openSpecies, setOpenSpecies] = useState<string | null>(null);
   const [query, setQuery] = useState("");
-  const [observation, setObservation] = useState<"all" | (typeof observationFilters)[number]>("all");
   const [sortOrder, setSortOrder] = useState<(typeof sortOrders)[number]>("taxonomy");
+  const [groupUnseen, setGroupUnseen] = useState(false);
   const [worldwide, setWorldwide] = useState(false);
   const [completeOnly, setCompleteOnly] = useState(false);
   const panel = useRef<HTMLElement>(null);
@@ -207,42 +222,45 @@ export default function LifeListGuide({ items, worldwideItems, country, expandPh
   }), { seen: 0, species: 0, completed: 0, families: 0 });
   const percent = new Intl.NumberFormat(lang, { style: "percent", maximumFractionDigits: 1 });
   const searchTerm = normalizeSearch(query);
-  const filtering = Boolean(searchTerm) || observation !== "all";
+  const filtering = Boolean(searchTerm);
   const visibleFamilies = useMemo(() => regionFamilies.flatMap(family => {
     if (completeOnly && !family.complete) return [];
-    const matches = filtering ? family.species.filter(species => {
-      if (observation !== "all" && seen.has(species.code) !== (observation === "seen")) return false;
-      return !searchTerm || [species.korean, species.english, species.scientific]
-        .some(name => name && normalizeSearch(name).includes(searchTerm));
-    }) : family.species;
+    const matches = filtering ? family.species.filter(species =>
+      [species.korean, species.english, species.scientific]
+        .some(name => name && normalizeSearch(name).includes(searchTerm)),
+    ) : family.species;
     return matches.length ? [{ ...family, matches }] : [];
-  }), [regionFamilies, completeOnly, filtering, observation, searchTerm, seen]);
+  }), [regionFamilies, completeOnly, filtering, searchTerm]);
   const matchCount = visibleFamilies.reduce((count, family) =>
     count + family.matches.filter(species => !extinctSpecies.has(species.code)).length, 0);
   const hasExtinctMatches = filtering && visibleFamilies.some(family =>
     family.matches.some(species => extinctSpecies.has(species.code)));
   const expandedFamily = openFamily === undefined && searchTerm && visibleFamilies.length === 1
     ? visibleFamilies[0].index : openFamily;
-  const seenFamilies = visibleFamilies.filter(family => family.count > 0);
-  const latestFirstSeen = (family: (typeof seenFamilies)[number]) =>
+  const livingFamilies = visibleFamilies.filter(family => family.total > 0);
+  const latestFirstSeen = (family: (typeof livingFamilies)[number]) =>
     family.species.reduce((latest, species) => {
       const date = extinctSpecies.has(species.code) ? undefined : seen.get(species.code)?.date;
       return date && date > latest ? date : latest;
     }, "");
   if (sortOrder === "completion") {
-    seenFamilies.sort((a, b) =>
+    livingFamilies.sort((a, b) =>
       b.count * a.total - a.count * b.total || a.index - b.index);
   } else if (sortOrder === "observation") {
-    const dates = new Map(seenFamilies.map(family => [family.index, latestFirstSeen(family)]));
-    seenFamilies.sort((a, b) =>
-      (dates.get(b.index) ?? "").localeCompare(dates.get(a.index) ?? "") || a.index - b.index);
+    const dates = new Map(livingFamilies.map(family => [family.index, latestFirstSeen(family)]));
+    livingFamilies.sort((a, b) =>
+      (dates.get(b.index) ?? "").localeCompare(dates.get(a.index) ?? "")
+      || Number(b.count > 0) - Number(a.count > 0) || a.index - b.index);
   }
   const sections = [
-    { key: "seen", families: seenFamilies },
+    {
+      key: "families",
+      families: groupUnseen ? livingFamilies.filter(family => family.count > 0) : livingFamilies,
+    },
     {
       key: "unseen",
       heading: L("아직 관찰하지 않은 과", "Families not yet seen"),
-      families: visibleFamilies.filter(family => family.count === 0 && family.total > 0),
+      families: groupUnseen ? livingFamilies.filter(family => family.count === 0) : [],
     },
     {
       key: "extinct",
@@ -254,10 +272,6 @@ export default function LifeListGuide({ items, worldwideItems, country, expandPh
     taxonomy: L("과 순서", "Taxonomy"),
     completion: L("완성도 순", "Completion"),
     observation: L("관찰 순", "Recent"),
-  };
-  const filterLabels = {
-    seen: L("관찰", "Seen"),
-    unseen: L("미관찰", "Unseen"),
   };
 
   useEffect(() => {
@@ -298,7 +312,6 @@ export default function LifeListGuide({ items, worldwideItems, country, expandPh
           <button type="button" className="guide-complete-filter" aria-pressed={completeOnly}
             onClick={() => {
               setCompleteOnly(only => !only);
-              if (!completeOnly && observation === "unseen") setObservation("all");
               setOpenFamily(null);
               setOpenSpecies(null);
             }}>
@@ -330,21 +343,18 @@ export default function LifeListGuide({ items, worldwideItems, country, expandPh
             </button>
           ))}
         </div>
-        <div className="guide-control-group" role="group" aria-label={L("관찰 상태", "Observation status")}>
-          {observationFilters.map(filter => (
-            <button key={filter} type="button" aria-pressed={observation === filter}
-              onClick={() => {
-                const next = observation === filter ? "all" : filter;
-                setObservation(next);
-                if (next === "unseen") setCompleteOnly(false);
-                setOpenFamily(undefined);
-                setOpenSpecies(null);
-              }}>
-              {filterLabels[filter]}
-            </button>
-          ))}
+        <div className="guide-control-group guide-unseen-toggle">
+          <button type="button" aria-pressed={groupUnseen}
+            aria-label={L("미관찰 과를 아래에 따로 표시", "Group unseen families at the bottom")}
+            onClick={() => {
+              setGroupUnseen(grouped => !grouped);
+              setOpenFamily(undefined);
+              setOpenSpecies(null);
+            }}>
+            {L("미관찰", "Unseen")}
+          </button>
         </div>
-        <div className="guide-control-group guide-worldwide">
+        {country && <div className="guide-control-group guide-worldwide">
           <button type="button" aria-pressed={worldwide}
             onClick={() => {
               setWorldwide(checked => !checked);
@@ -353,7 +363,7 @@ export default function LifeListGuide({ items, worldwideItems, country, expandPh
             }}>
             {L("전세계", "Worldwide")}
           </button>
-        </div>
+        </div>}
       </div>}
       {regionFamilies.length > 0 && filtering && <p className="guide-match-count" role="status">
         {hasExtinctMatches
@@ -387,16 +397,20 @@ export default function LifeListGuide({ items, worldwideItems, country, expandPh
                 const open = expandedFamily === family.index;
                 const title = (isKo && family.korean) || family.english;
                 const { count, total, complete } = family;
-                const stickerSpecies = dict
-                  ? family.matches.filter(species => Object.hasOwn(dict.byCode, species.code))
-                  : [];
-                // Spread the previews across the family instead of using adjacent species.
-                const coverLimit = Math.min(7, 3 + Math.max(0, Math.ceil(Math.log2(family.species.length / 6))));
-                const coverCount = Math.min(coverLimit, stickerSpecies.length);
-                const covers = coverCount < 2 ? stickerSpecies.slice(0, coverCount) : Array.from(
-                  { length: coverCount },
-                  (_, i) => stickerSpecies[Math.round(i * (stickerSpecies.length - 1) / (coverCount - 1))],
-                );
+                const coverPool = total > 0
+                  ? family.species.filter(species => !extinctSpecies.has(species.code))
+                  : family.species;
+                const coverLimit = Math.min(7, 3 + Math.max(0, Math.ceil(Math.log2(coverPool.length / 6))));
+                const coverCount = Math.min(coverLimit, coverPool.length);
+                const proportionalSeen = total > 0 ? Math.round(coverCount * count / total) : 0;
+                const seenSlots = count > 0 && !complete
+                  ? Math.min(coverCount - 1, Math.max(1, proportionalSeen)) : proportionalSeen;
+                const covers = open ? [] : [
+                  ...pickCoverSpecies(coverPool.filter(species => total > 0 && seen.has(species.code)), seenSlots, dict)
+                    .map(species => ({ code: species.code, observed: true })),
+                  ...pickCoverSpecies(coverPool.filter(species => total === 0 || !seen.has(species.code)), coverCount - seenSlots, dict)
+                    .map(species => ({ code: species.code, observed: false })),
+                ];
                 const detailId = "guide-family-" + family.index;
                 const details = open ? [...family.matches] : [];
                 const activeIndex = details.findIndex(species => species.code === openSpecies && seen.has(species.code));
@@ -416,18 +430,22 @@ export default function LifeListGuide({ items, worldwideItems, country, expandPh
                       }}>
                       {!open && <span className="guide-cover" aria-hidden="true"
                         style={{ gridTemplateColumns: `repeat(${Math.max(1, coverCount)}, minmax(0, 1fr))` }}>
-                        {covers.length ? covers.map(species => (
-                          <span key={species.code} className="guide-cover-sticker">
-                            <GuideSticker dict={dict} code={species.code} />
+                        {covers.map(({ code, observed }) => (
+                          <span key={code} className="guide-cover-sticker" data-seen={observed}>
+                            <GuideSticker dict={dict} code={code} />
                           </span>
-                        )) : <Bird />}
+                        ))}
                       </span>}
                       <span className="guide-family-heading">
-                        <strong>
-                          {family.species.some(species => recentSpecies.has(species.code)) &&
-                            <RecentObservationDot label={L("최근 30일 내 처음 관찰한 종이 있는 과", "Family with a species first seen in the last 30 days")} />}
-                          {title}
-                        </strong>
+                        <span className="guide-family-names">
+                          <strong>
+                            {family.species.some(species => recentSpecies.has(species.code)) &&
+                              <RecentObservationDot label={L("최근 30일 내 처음 관찰한 종이 있는 과", "Family with a species first seen in the last 30 days")} />}
+                            {title}
+                          </strong>
+                          {isKo && family.korean && family.english !== title &&
+                            <span className="guide-family-english" lang="en" title={family.english}>{family.english}</span>}
+                        </span>
                         <ChevronDown aria-hidden="true" />
                       </span>
                       <span className="guide-family-progress">
@@ -488,7 +506,9 @@ export default function LifeListGuide({ items, worldwideItems, country, expandPh
                                 <div className="guide-observation-date-count">
                                   <dt>{L("관찰 일자 :", "Observation date:")}</dt>
                                   <dd>{firstChecklist
-                                    ? <a href={firstChecklist} target="_blank" rel="noopener noreferrer">{displayDate(record.date)}</a>
+                                    ? <a className="guide-observation-link" href={firstChecklist} target="_blank" rel="noopener noreferrer">
+                                      <span>{displayDate(record.date)}</span><ExternalLink size={13} aria-hidden="true" />
+                                    </a>
                                     : displayDate(record.date)}</dd>
                                   <dt>{L("관찰 횟수", "Sightings")}</dt>
                                   <dd>{record.observationCount === undefined
@@ -498,7 +518,9 @@ export default function LifeListGuide({ items, worldwideItems, country, expandPh
                                 <div className="guide-observation-location">
                                   <dt>{L("관찰 장소 :", "Location:")}</dt>
                                   <dd title={place}>{place && locationUrl
-                                    ? <a href={locationUrl} target="_blank" rel="noopener noreferrer">{place}</a>
+                                    ? <a className="guide-observation-link" href={locationUrl} target="_blank" rel="noopener noreferrer">
+                                      <span>{place}</span><ExternalLink size={13} aria-hidden="true" />
+                                    </a>
                                     : place || L("기록 없음", "Unavailable")}</dd>
                                 </div>
                               </dl>
@@ -507,10 +529,11 @@ export default function LifeListGuide({ items, worldwideItems, country, expandPh
                               <GuidePhoto name={name} english={species.english} scientific={species.scientific} expandPhoto={expandPhoto} />
                               <div className="guide-observation guide-reference-details">
                                 <GuideTraits code={species.code} />
-                                <a className="guide-observation-link" href={`https://ebird.org/species/${encodeURIComponent(species.code)}`}
-                                  target="_blank" rel="noopener noreferrer">
-                                  {L("eBird 종 페이지", "eBird species page")} <ExternalLink size={13} aria-hidden="true" />
-                                </a>
+                                {record?.url && <a className="guide-observation-link" href={record.url}
+                                  target={mobileApp ? undefined : "_blank"} rel="noopener noreferrer">
+                                  <span>{mobileApp ? L("멀린 종 페이지", "Merlin species page") : L("eBird 종 페이지", "eBird species page")}</span>
+                                  <ExternalLink size={13} aria-hidden="true" />
+                                </a>}
                               </div>
                             </div>}
                           </li>
