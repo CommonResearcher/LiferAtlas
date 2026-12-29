@@ -87,15 +87,17 @@ function GuideTraits({ code }: { code: string }) {
 
   const [mass, wing, bill, habitat] = traits;
   const measure = (value: number, unit: string) => `${value.toLocaleString(lang)} ${unit}`;
+  const massLabel = mass === null ? null
+    : mass >= 1000 ? `${(mass / 1000).toLocaleString(lang, { maximumFractionDigits: 1 })} kg`
+      : `${Math.round(mass).toLocaleString(lang)} g`;
   return (
     <div className="guide-traits">
       <dl>
-        {mass !== null && <div><dt>{L("평균 체중", "Mean body mass")}</dt><dd>{measure(mass, "g")}</dd></div>}
+        {massLabel && <div><dt>{L("평균 체중", "Mean body mass")}</dt><dd>{massLabel}</dd></div>}
         {wing !== null && <div><dt>{L("날개 길이", "Wing length")}</dt><dd>{measure(wing, "mm")}</dd></div>}
         {bill !== null && <div><dt>{L("부리 길이", "Bill length")}</dt><dd>{measure(bill, "mm")}</dd></div>}
         {habitat && <div><dt>{L("주요 서식지", "Primary habitat")}</dt><dd>{isKo ? habitatNames[habitat] ?? habitat : habitat}</dd></div>}
       </dl>
-      <a className="guide-trait-source" href="https://doi.org/10.1111/ele.13898" target="_blank" rel="noopener noreferrer">AVONET</a>
     </div>
   );
 }
@@ -128,8 +130,9 @@ function GuidePhoto({ name, english, scientific, expandPhoto }: {
   );
 }
 
-export default function LifeListGuide({ items, country, expandPhoto }: {
+export default function LifeListGuide({ items, worldwideItems, country, expandPhoto }: {
   items: SummarySpecies[];
+  worldwideItems: SummarySpecies[];
   country: string;
   expandPhoto: ExpandPhoto;
 }) {
@@ -141,6 +144,7 @@ export default function LifeListGuide({ items, country, expandPhoto }: {
   const [query, setQuery] = useState("");
   const [observation, setObservation] = useState<"all" | (typeof observationFilters)[number]>("all");
   const [sortOrder, setSortOrder] = useState<(typeof sortOrders)[number]>("taxonomy");
+  const [worldwide, setWorldwide] = useState(false);
   const [completeOnly, setCompleteOnly] = useState(false);
   const panel = useRef<HTMLElement>(null);
   const activeCard = useRef<HTMLElement>(null);
@@ -157,7 +161,10 @@ export default function LifeListGuide({ items, country, expandPhoto }: {
   };
   const checklistUrl = (subId?: string) => subId && /^S[0-9]+$/i.test(subId)
     ? "https://ebird.org/checklist/" + subId : undefined;
-  const seen = useMemo(() => new Map(items.flatMap(item => item.code ? [[item.code, item] as const] : [])), [items]);
+  const observationItems = worldwide ? worldwideItems : items;
+  const seen = useMemo(() => new Map(
+    observationItems.flatMap(item => item.code ? [[item.code, item] as const] : []),
+  ), [observationItems]);
   const now = new Date();
   const today = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
   const recentStart = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate() - 29);
@@ -173,13 +180,18 @@ export default function LifeListGuide({ items, country, expandPhoto }: {
   const region = country ? regionLists?.[country] : undefined;
   const regionFamilies = useMemo(() => {
     if (country && region === undefined) return [];
-    const regionalCodes = country ? new Set([...(region ?? "").split(" "), ...seen.keys()]) : null;
+    const regionalCodes = country ? new Set((region ?? "").split(" ")) : null;
+    if (regionalCodes) {
+      for (const item of items) {
+        if (item.code) regionalCodes.add(item.code);
+      }
+    }
 
     return catalog.flatMap(family => {
       const species = regionalCodes ? family.species.filter(bird => regionalCodes.has(bird.code)) : family.species;
       return species.length ? [{ ...family, species, count: species.filter(bird => seen.has(bird.code)).length }] : [];
     });
-  }, [country, region, seen]);
+  }, [country, items, region, seen]);
 
   const totals = regionFamilies.reduce((summary, family) => ({
     seen: summary.seen + family.count,
@@ -317,6 +329,16 @@ export default function LifeListGuide({ items, country, expandPhoto }: {
             </button>
           ))}
         </div>
+        <div className="guide-control-group guide-worldwide">
+          <button type="button" aria-pressed={worldwide}
+            onClick={() => {
+              setWorldwide(checked => !checked);
+              setOpenFamily(undefined);
+              setOpenSpecies(null);
+            }}>
+            {L("전세계", "Worldwide")}
+          </button>
+        </div>
       </div>}
       {regionFamilies.length > 0 && filtering && <p className="guide-match-count" role="status">
         {L(`${matchCount.toLocaleString(lang)}종 일치`, `${matchCount.toLocaleString(lang)} matching species`)}
@@ -406,6 +428,7 @@ export default function LifeListGuide({ items, country, expandPhoto }: {
                         const name = (isKo && species.korean) || species.english;
                         const recordId = "guide-record-" + species.code;
                         const sticker = <GuideSticker dict={dict} code={species.code} />;
+                        const firstYear = record?.date?.match(/^(\d{4})-/)?.[1];
                         const place = record?.loc || record?.countryLabel;
                         const locationUrl = record?.locId && /^L[0-9]+$/i.test(record.locId)
                           ? "https://ebird.org/hotspot/" + record.locId : undefined;
@@ -436,20 +459,25 @@ export default function LifeListGuide({ items, country, expandPhoto }: {
                               {!expanded && names}
                             </div>
                             {expanded && record && <div id={recordId} className="guide-observation">
-                              <div className="guide-observation-name">{names}</div>
+                              <div className="guide-observation-heading">
+                                <div className="guide-observation-name">{names}</div>
+                                {firstYear && <span className="guide-first-year"
+                                  aria-label={L(`최초 관찰 연도 ${firstYear}년`, `First seen in ${firstYear}`)}
+                                  title={L("최초 관찰 연도", "First observed year")}>{firstYear}</span>}
+                              </div>
                               <dl>
                                 <div className="guide-observation-date-count">
-                                  <dt>{L("관찰 일자", "Observation date")}</dt>
+                                  <dt>{L("관찰 일자 :", "Observation date:")}</dt>
                                   <dd>{firstChecklist
                                     ? <a href={firstChecklist} target="_blank" rel="noopener noreferrer">{displayDate(record.date)}</a>
                                     : displayDate(record.date)}</dd>
                                   <dt>{L("관찰 횟수", "Sightings")}</dt>
                                   <dd>{record.observationCount === undefined
                                     ? <span title={L("전체 eBird 관찰 기록 ZIP 또는 CSV를 다시 불러오면 집계됩니다.", "Reimport your full eBird observation ZIP or CSV to count sightings.")}>—</span>
-                                    : L(`${record.observationCount.toLocaleString(lang)}회`, record.observationCount.toLocaleString(lang))}</dd>
+                                    : record.observationCount.toLocaleString(lang)}</dd>
                                 </div>
                                 <div className="guide-observation-location">
-                                  <dt>{L("관찰 장소", "Location")} :</dt>
+                                  <dt>{L("관찰 장소 :", "Location:")}</dt>
                                   <dd title={place}>{place && locationUrl
                                     ? <a href={locationUrl} target="_blank" rel="noopener noreferrer">{place}</a>
                                     : place || L("기록 없음", "Unavailable")}</dd>

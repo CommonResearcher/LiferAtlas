@@ -741,7 +741,7 @@ export function LifeListSummary({
           />
         ) : tab === "guide" ? (
           <Suspense fallback={<p className="sticker-loading">{L("도감 준비 중…", "Loading field guide…")}</p>}>
-            <LifeListGuide items={activeSpecies} country={effectiveCountry} expandPhoto={expand} />
+            <LifeListGuide items={activeSpecies} worldwideItems={worldSpecies} country={effectiveCountry} expandPhoto={expand} />
           </Suspense>
         ) : tab === "stickers" ? (
           <div className="bird-panel">
