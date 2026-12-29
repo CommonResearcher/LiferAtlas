@@ -180,14 +180,8 @@ export function PlannerView() {
     };
   }, []);
 
-  return <main className="wrap app-shell" onDragOver={e => e.preventDefault()} onDrop={e => e.preventDefault()}>
-    {list ? <>
-      <div className="planner-source">
-        <strong>{list.sourceName}</strong>
-        <button type="button" onClick={() => window.close()}>{L("탭 닫기", "Close tab")}</button>
-      </div>
-      <LifeListSummary lifeList={list} fromPlanner />
-    </> : <section className="boot-card" role="status">
+  return <main className="wrap app-shell planner-shell" onDragOver={e => e.preventDefault()} onDrop={e => e.preventDefault()}>
+    {list ? <LifeListSummary lifeList={list} fromPlanner /> : <section className="boot-card" role="status">
       {failed ? L("여행 플래너에서 eBird 요약을 다시 열어 주세요.", "Reopen the eBird summary from the trip planner.")
         : L("플래너에서 기록을 받는 중…", "Loading from the trip planner…")}
     </section>}

@@ -651,7 +651,7 @@ export function LifeListSummary({
           </div>
 
           <div className="zoom summary-tabs" role="tablist" aria-label={L("보기 방식", "View mode")}>
-            <button type="button" role="tab" aria-selected={tab === "list"} aria-pressed={tab === "list"} onClick={() => handleTabChange("list")}>
+            <button type="button" role="tab" aria-label={L("목록", "List")} aria-selected={tab === "list"} aria-pressed={tab === "list"} onClick={() => handleTabChange("list")}>
               <List size={15} />
               <span>{L("목록", "List")}</span>
             </button>
@@ -659,15 +659,15 @@ export function LifeListSummary({
               <BookOpen size={15} />
               <span>{L("도감", "Guide")}</span>
             </button>
-            <button type="button" role="tab" aria-selected={tab === "stickers"} aria-pressed={tab === "stickers"} onClick={() => handleTabChange("stickers")}>
+            <button type="button" role="tab" aria-label={L("포스터", "Poster")} aria-selected={tab === "stickers"} aria-pressed={tab === "stickers"} onClick={() => handleTabChange("stickers")}>
               <FileImage size={15} />
               <span>{L("포스터", "Poster")}</span>
             </button>
-            <button type="button" role="tab" aria-selected={tab === "map"} aria-pressed={tab === "map"} onClick={() => handleTabChange("map")}>
+            <button type="button" role="tab" aria-label={L("지도", "Map")} aria-selected={tab === "map"} aria-pressed={tab === "map"} onClick={() => handleTabChange("map")}>
               <MapIcon size={15} />
               <span>{L("지도", "Map")}</span>
             </button>
-            <button type="button" role="tab" aria-selected={tab === "timeline"} aria-pressed={tab === "timeline"} onClick={() => handleTabChange("timeline")}>
+            <button type="button" role="tab" aria-label={L("타임라인", "Timeline")} aria-selected={tab === "timeline"} aria-pressed={tab === "timeline"} onClick={() => handleTabChange("timeline")}>
               <CalendarDays size={15} />
               <span>{L("타임라인", "Timeline")}</span>
             </button>

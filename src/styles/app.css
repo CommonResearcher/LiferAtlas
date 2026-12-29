@@ -3592,9 +3592,12 @@ dialog.bird-preview {
   }
 }
 
-.planner-source { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:8px 0; font-size:.9rem; }
-.planner-source strong { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.planner-source button { flex:none; }
+.planner-shell .toolbar {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+}
+.planner-shell .toolbar-global-filters { flex: 0 1 auto; }
+.planner-shell .toolbar-species-count { margin-inline-start: 0; }
 
 @media (max-width: 480px) {
   .toolbar { flex-wrap: wrap; }
@@ -3605,6 +3608,25 @@ dialog.bird-preview {
   .toolbar-species-count { margin-left: auto; }
   .year-label-full { display: block !important; }
   .year-label-short { display: none !important; }
+}
+
+@media (max-width: 480px) {
+  .planner-shell .toolbar-global-filters { gap: 3px; }
+  .planner-shell .toolbar-filter-country { min-width: 42px; max-width: 76px; }
+  .planner-shell .toolbar .toolbar-filter-family {
+    width: 28px;
+    justify-content: center;
+    padding-inline: 0;
+  }
+  .planner-shell .toolbar .toolbar-filter-family span,
+  .planner-shell .year-label-full,
+  .planner-shell .summary-tabs button span { display: none !important; }
+  .planner-shell .year-label-short { display: block !important; }
+  .planner-shell .summary-tabs button {
+    flex: 0 0 24px;
+    width: 24px;
+    padding: 0;
+  }
 }
 
 /* Field guide */
