@@ -74,12 +74,44 @@ export function loadGbifTaxonKey(scientific?: string): Promise<number | null> {
   return promise;
 }
 
+export type GbifMonthRange = { start: number; end: number };
+
 export function gbifBasemapTileUrl(x: 0 | 1): string {
-  return `https://tile.gbif.org/4326/omt/0/${x}/0@2x.png?style=gbif-geyser`;
+  return `https://tile.gbif.org/4326/omt/0/${x}/0@1x.png?style=gbif-geyser`;
 }
 
-export function gbifDensityTileUrl(taxonKey: number, x: 0 | 1): string {
-  return `https://api.gbif.org/v2/map/occurrence/density/0/${x}/0@2x.png?srs=EPSG:4326&taxonKey=${taxonKey}&bin=hex&hexPerTile=60&style=classic.poly`;
+function buildMonthParams(monthRange?: GbifMonthRange | null): string | null {
+  if (!monthRange) return null;
+  const start = Math.trunc(monthRange.start);
+  const end = Math.trunc(monthRange.end);
+  if (start < 1 || start > 12 || end < 1 || end > 12) return null;
+  if (start === 1 && end === 12) return null;
+  if (start === end) return `month=${start}`;
+  if (start < end) return `month=${start},${end}`;
+  const months: number[] = [];
+  for (let m = start; m <= 12; m++) months.push(m);
+  for (let m = 1; m <= end; m++) months.push(m);
+  return months.map(m => `month=${m}`).join("&");
+}
+
+export function isGbifMonthFiltered(monthRange?: GbifMonthRange | null): boolean {
+  return buildMonthParams(monthRange) !== null;
+}
+
+export function gbifDensityTileUrl(taxonKey: number, x: 0 | 1, monthRange?: GbifMonthRange | null): string {
+  const monthParams = buildMonthParams(monthRange);
+  if (!monthParams) {
+    return `https://api.gbif.org/v2/map/occurrence/density/0/${x}/0@1x.png?srs=EPSG:4326&taxonKey=${taxonKey}&bin=hex&hexPerTile=60&style=classic.poly`;
+  }
+  return `https://api.gbif.org/v2/map/occurrence/adhoc/0/${x}/0@1x.png?srs=EPSG:4326&taxonKey=${taxonKey}&bin=hex&hexPerTile=18&style=classic.poly&${monthParams}`;
+}
+
+export function gbifMonthlyTileUrl(taxonKey: number, x: 0 | 1 | 2 | 3, y: 0 | 1, monthRange: GbifMonthRange): string {
+  const monthParams = buildMonthParams(monthRange);
+  if (!monthParams) {
+    return `https://api.gbif.org/v2/map/occurrence/density/0/${Math.floor(x / 2)}/0@1x.png?srs=EPSG:4326&taxonKey=${taxonKey}&bin=hex&hexPerTile=60&style=classic.poly`;
+  }
+  return `https://api.gbif.org/v2/map/occurrence/adhoc/1/${x}/${y}@1x.png?srs=EPSG:4326&taxonKey=${taxonKey}&bin=hex&hexPerTile=30&style=classic.poly&${monthParams}`;
 }
 
 export function gbifSpeciesUrl(taxonKey: number): string {

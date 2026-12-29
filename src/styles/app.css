@@ -3,6 +3,7 @@
 :root {
   --atlas-font: "Source Sans 3", "Apple SD Gothic Neo", "Noto Sans KR", "Noto Sans CJK KR", "Malgun Gothic", sans-serif;
   --font-sans: var(--atlas-font);
+  --atlas-top-header-height: 68px;
   --atlas-page: #f3f5f7;
   --atlas-ink: #182a37;
   --atlas-muted: #4d606e;
@@ -48,6 +49,7 @@ main.app-shell {
 
 main.app-shell:has(> .lifelist-summary-section) {
   padding-top: env(safe-area-inset-top, 0px);
+  padding-bottom: 0;
   gap: 0;
 }
 
@@ -523,35 +525,71 @@ select::picker-icon {
 
 /* Summary toolbar & tabs */
 .toolbar {
-  padding: 7px 12px;
+  min-height: var(--atlas-top-header-height);
+  padding: 8px 12px;
   flex: none;
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 8px 10px;
+  background: #405a73;
+  color: #fff;
+  border-bottom: 1px solid #32485d;
 }
 
 .toolbar-global-filters {
   order: 1;
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 0;
   flex: 0 1 auto;
   min-width: 0;
 }
 
 .toolbar-filter-btn {
-  min-height: 34px;
-  padding: 4px 11px;
-  border-radius: 9px;
-  background: var(--atlas-surface);
-  border: 1px solid var(--atlas-line);
+  position: relative;
+  min-height: 38px;
+  padding: 0 13px;
+  border-radius: 0;
+  background: #fff;
+  border: 1px solid #cfd5db;
   color: var(--atlas-ink);
-  font-size: 0.8125rem;
-  font-weight: 600;
+  font-size: 0.9375rem;
+  font-weight: 400;
   min-width: 0;
-  max-width: 150px;
+  max-width: 170px;
   flex: 0 1 auto;
+}
+
+.toolbar-global-filters > .toolbar-filter-btn + .toolbar-filter-btn {
+  margin-inline-start: -1px;
+}
+
+.toolbar-global-filters > button:first-of-type {
+  border-radius: 3px 0 0 3px;
+}
+
+.toolbar-global-filters > button:last-of-type {
+  border-radius: 0 3px 3px 0;
+}
+
+.toolbar-global-filters > button:first-of-type:last-of-type {
+  border-radius: 3px;
+}
+
+@media (hover: hover) {
+  .toolbar-filter-btn:hover:enabled {
+    background: #f5f8fa;
+    border-color: #b7c4cf;
+    z-index: 1;
+    filter: none;
+  }
+}
+
+.toolbar-filter-btn:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 1px;
+  z-index: 3;
 }
 
 .toolbar-filter-country {
@@ -569,9 +607,18 @@ select::picker-icon {
 }
 
 .toolbar-filter-btn[data-filtered="true"] {
-  background: var(--atlas-accent-wash);
-  border-color: var(--atlas-accent-border);
+  background: #fff;
+  border-color: var(--atlas-accent);
   color: var(--atlas-accent);
+  z-index: 2;
+}
+
+@media (hover: hover) {
+  .toolbar-filter-btn[data-filtered="true"]:hover:enabled {
+    background: #f2f7fb;
+    border-color: var(--atlas-accent);
+    filter: none;
+  }
 }
 
 .year-label-short {
@@ -581,15 +628,15 @@ select::picker-icon {
 .toolbar-species-count {
   display: inline-flex;
   align-items: center;
-  gap: 2px;
-  padding: 4px 9px;
+  gap: 4px;
+  padding: 4px 0;
   min-height: 34px;
-  border-radius: 9px;
-  background: var(--atlas-accent-wash);
-  border: 1px solid var(--atlas-accent-line);
-  color: var(--atlas-accent-ink);
-  font-size: 0.8125rem;
-  font-weight: 600;
+  border-radius: 2px;
+  background: transparent;
+  border: 0;
+  color: #fff;
+  font-size: 0.75rem;
+  font-weight: 400;
   white-space: nowrap;
   flex: none;
   line-height: 1.2;
@@ -597,9 +644,9 @@ select::picker-icon {
 }
 
 .toolbar-species-count strong {
-  font-size: 0.875rem;
-  font-weight: 800;
-  color: var(--atlas-accent-ink);
+  font-size: inherit;
+  font-weight: 400;
+  color: #fff;
 }
 
 /* Region & Year Picker Modal Dialogs */
@@ -746,21 +793,43 @@ select::picker-icon {
 
 .tab-settings-btn {
   min-height: 34px;
-  padding: 4px 11px;
+  padding: 4px 10px;
   gap: 5px;
-  border-radius: 9px;
-  background: var(--atlas-surface);
-  border: 1px solid var(--atlas-line);
-  color: #365263;
+  border-radius: 2px;
+  background: rgb(255 255 255 / 12%);
+  border: 1px solid rgb(255 255 255 / 34%);
+  color: #fff;
   font-size: 0.8125rem;
-  font-weight: 600;
+  font-weight: 400;
   flex: none;
 }
 
+@media (hover: hover) {
+  .tab-settings-btn:hover:enabled {
+    background: rgb(255 255 255 / 22%);
+    border-color: rgb(255 255 255 / 52%);
+    filter: none;
+  }
+}
+
 .tab-settings-btn[aria-pressed="true"] {
-  background: var(--atlas-accent-soft);
-  border-color: var(--atlas-accent-border);
-  color: var(--atlas-accent);
+  background: #fff;
+  border-color: #fff;
+  color: #2f465c;
+}
+
+@media (hover: hover) {
+  .tab-settings-btn[aria-pressed="true"]:hover:enabled {
+    background: #eef4f9;
+    border-color: #eef4f9;
+    filter: none;
+  }
+}
+
+.tab-settings-btn:focus-visible,
+.toolbar .tab-icon-btn:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 1px;
 }
 
 .bird-tools-search-count {
@@ -804,6 +873,27 @@ select::picker-icon {
   background: var(--atlas-accent);
   border-color: transparent;
   color: white;
+}
+
+.toolbar .tab-icon-btn {
+  border-radius: 2px;
+  background: rgb(255 255 255 / 12%);
+  border: 1px solid rgb(255 255 255 / 34%);
+  color: #fff;
+}
+
+@media (hover: hover) {
+  .toolbar .tab-icon-btn:hover:enabled {
+    background: rgb(255 255 255 / 22%);
+    border-color: rgb(255 255 255 / 52%);
+    filter: none;
+  }
+}
+
+.toolbar .tab-icon-btn[aria-pressed="true"] {
+  background: #fff;
+  border-color: #fff;
+  color: #2f465c;
 }
 
 .mobile-only-btn {
@@ -1029,11 +1119,11 @@ select::picker-icon {
 
 .summary-bottom-nav {
   display: flex;
-  align-self: center;
   flex: none;
-  width: min(100%, 720px);
-  padding-block: 4px;
-  border-top: 1px solid var(--atlas-line);
+  width: 100%;
+  padding: 4px max(0px, calc((100% - 720px) / 2)) max(4px, env(safe-area-inset-bottom));
+  border-top: 1px solid #1f1a16;
+  background: #2d2620;
 }
 .summary-tabs {
   display: grid;
@@ -1049,12 +1139,19 @@ select::picker-icon {
   gap: 5px;
   padding: 4px;
   border: 0;
+  border-radius: 4px;
   background: transparent;
-  color: var(--atlas-muted);
+  color: rgb(255 255 255 / 68%);
+}
+.summary-tabs button:hover:enabled,
+.summary-app-settings:hover:enabled {
+  filter: none;
+  background: rgb(255 255 255 / 8%);
+  color: #fff;
 }
 .summary-tabs button[aria-selected="true"] {
-  background: var(--atlas-accent-wash);
-  color: var(--atlas-accent-ink);
+  background: rgb(255 255 255 / 14%);
+  color: #fff;
 }
 @media (max-width: 640px) {
   .summary-tabs button,
@@ -1071,7 +1168,8 @@ select::picker-icon {
   min-height: 0;
   display: flex;
   flex-direction: column;
-  border-top: 1px solid var(--atlas-line);
+  border-top: 0;
+  background: #fff;
 }
 
 .bird-tools,
@@ -1083,9 +1181,9 @@ select::picker-icon {
 
 .bird-tools {
   flex-wrap: wrap;
-  padding: 10px 16px;
-  border-bottom: 1px solid #ebf0f3;
-  background: var(--atlas-surface);
+  padding: 10px 14px;
+  border-bottom: 1px solid #e5e3de;
+  background: #faf9f7;
 }
 
 .bird-tools b {
@@ -1100,8 +1198,116 @@ select::picker-icon {
   flex: 1 1 160px;
   max-width: 300px;
   min-width: 0;
+  height: 36px;
   margin: 0;
+  border: 1px solid #c7ccd1;
+  border-radius: 2px;
+  background: #fff;
   font-size: 0.875rem;
+}
+
+.list-content-header {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px clamp(10px, 2vw, 22px);
+  border-bottom: 1px solid #e5e3de;
+  background: #faf9f7;
+  font-size: .75rem;
+}
+.list-content-header .guide-search { max-width: 460px; }
+.list-content-header .guide-settings-trigger { margin-inline-start: auto; flex: none; }
+.list-month-badge {
+  flex: none;
+  margin-inline-start: auto;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid #b8c7d4;
+  border-radius: 2px;
+  background: #eef4f9;
+  color: #2f465c;
+  font-size: .72rem;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+.list-month-badge + .guide-settings-trigger { margin-inline-start: 0; }
+.list-settings-bar {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 9px clamp(10px, 2vw, 22px);
+  border-bottom: 1px solid #e5e3de;
+  background: #faf9f7;
+  font-size: .8rem;
+}
+.list-month-range {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.list-month-select {
+  width: auto;
+  height: 30px;
+  padding: 0 24px 0 8px;
+  border: 1px solid #c7ccd1;
+  border-radius: 2px;
+  background-color: #fff;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath fill='%23182a37' d='M0 0h10L5 6z'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 8px center;
+  background-size: 9px 5px;
+  color: var(--atlas-ink);
+  font: inherit;
+  font-size: .78rem;
+  line-height: 28px;
+}
+.list-month-select:focus-visible {
+  border-color: var(--atlas-accent);
+  outline: 1px solid var(--atlas-accent);
+}
+.list-month-tilde { color: var(--atlas-muted); }
+
+.list-species-summary {
+  cursor: pointer;
+}
+.list-species-summary .species-main strong {
+  font-weight: 400;
+  color: var(--atlas-ink);
+  font-size: .875rem;
+  line-height: 1.25;
+}
+.list-species-summary:focus-visible {
+  outline: 2px solid var(--atlas-accent);
+  outline-offset: -2px;
+}
+.list-species-sticker {
+  flex: 0 0 80px;
+  width: 80px;
+  height: 80px;
+  display: grid;
+  place-items: center;
+  padding: 6px;
+  color: var(--atlas-accent-muted);
+}
+.list-species-sticker img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.list-species-sticker svg {
+  width: 32px;
+  height: 32px;
+}
+.family-group .bird-row[data-expanded="true"] {
+  grid-column: 1 / -1;
+  border-right: 0;
+}
+.list-species-detail {
+  width: 100%;
+  border-bottom: 0;
 }
 
 .bird-list {
@@ -1110,6 +1316,10 @@ select::picker-icon {
   overflow: auto;
   overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
+  padding-block-end: var(--list-scroll-space, 0px);
+}
+.bird-panel[data-species-open="true"] .family-header {
+  position: static;
 }
 
 .bird-list > p {
@@ -1157,7 +1367,7 @@ select::picker-icon {
 
 .family-title strong {
   font-size: 0.84375rem;
-  font-weight: 700;
+  font-weight: 400;
   color: var(--atlas-accent-ink);
 }
 
@@ -1170,7 +1380,7 @@ select::picker-icon {
 .family-count {
   flex: none;
   font-size: 0.75rem;
-  font-weight: 600;
+  font-weight: 400;
   color: var(--atlas-muted);
   font-variant-numeric: tabular-nums;
 }
@@ -1361,7 +1571,7 @@ select::picker-icon {
 
 .lifelist-first-seen time {
   font-variant-numeric: tabular-nums;
-  font-weight: 600;
+  font-weight: 400;
   color: var(--atlas-accent);
   white-space: nowrap;
 }
@@ -2308,10 +2518,10 @@ dialog.bird-preview {
 .toolbar-filter-family svg { flex: none; }
 .toolbar-filter-family > .toolbar-family-count { display: none; }
 @media (max-width: 960px) {
-  .toolbar .toolbar-filter-family { min-width: 30px; padding: 0 5px; gap: 3px; }
+  .toolbar .toolbar-filter-family { min-width: 36px; padding: 0 10px; gap: 4px; }
   .toolbar-filter-family > .toolbar-family-label { display: none; }
   .toolbar-filter-family > .toolbar-family-count { display: block; }
-  .toolbar-filter-family[data-filtered="true"] { background: var(--atlas-accent-ink); color: white; }
+  .toolbar-filter-family[data-filtered="true"] { background: #fff; border-color: var(--atlas-accent); color: var(--atlas-accent); z-index: 2; }
 }
 
 .settings-family-trigger {
@@ -3349,9 +3559,16 @@ dialog.bird-preview {
 
   /* Mobile single-row toolbar */
   .toolbar {
-    padding: 5px 6px;
-    gap: 4px;
+    min-height: var(--atlas-top-header-height);
+    padding: 6px 8px;
+    gap: 5px;
     flex-wrap: nowrap;
+  }
+
+  .list-species-sticker {
+    flex: 0 0 68px;
+    width: 68px;
+    height: 68px;
   }
 
   .toolbar-global-filters {
@@ -3360,21 +3577,20 @@ dialog.bird-preview {
     align-items: center;
     flex: 0 1 auto;
     min-width: 0;
-    gap: 3px;
+    gap: 0;
   }
 
   .toolbar-filter-btn {
-    min-height: 30px;
-    padding: 3px 6px;
-    border-radius: 8px;
-    font-size: 0.72rem;
+    min-height: 36px;
+    padding: 0 11px;
+    font-size: 0.875rem;
     flex: 0 1 auto;
   }
 
   .toolbar-filter-year {
     flex: none;
     max-width: none;
-    padding: 0 5px;
+    padding: 0 11px;
   }
 
   .year-label-full {
@@ -3385,26 +3601,13 @@ dialog.bird-preview {
     display: block !important;
   }
 
-  .toolbar-species-count {
-    min-height: 30px;
-    line-height: 1.2;
-    padding: 3px 5px;
-    border-radius: 8px;
-    font-size: 0.6875rem;
-    gap: 1px;
-  }
-
-  .toolbar-species-count strong {
-    font-size: 0.75rem;
-  }
-
-  .toolbar-right-actions { gap: 3px; }
+  .toolbar-right-actions { gap: 6px; }
 
   .tab-settings-btn {
     width: 28px;
     height: 30px;
     padding: 0;
-    border-radius: 8px;
+    border-radius: 2px;
   }
 
   .tab-settings-btn span {
@@ -3414,7 +3617,7 @@ dialog.bird-preview {
   .toolbar-right-actions .tab-icon-btn {
     width: 28px;
     height: 30px;
-    border-radius: 8px;
+    border-radius: 2px;
   }
 
   .toolbar-right-actions svg {
@@ -3619,7 +3822,7 @@ dialog.bird-preview {
   min-height: 0;
   overflow-x: clip;
   overflow-y: visible;
-  padding: var(--guide-panel-padding) 0 calc(var(--guide-panel-padding) + var(--guide-scroll-space, 0px));
+  padding: 0 0 calc(var(--guide-panel-padding) + var(--guide-scroll-space, 0px));
   background: #fff;
 }
 .guide-title {
@@ -3628,12 +3831,15 @@ dialog.bird-preview {
   justify-content: space-between;
   gap: 6px 12px;
   flex-wrap: wrap;
-  margin-bottom: 12px;
-  padding-inline: var(--guide-panel-padding);
+  min-height: var(--atlas-top-header-height);
+  margin-bottom: 0;
+  padding: 10px var(--guide-panel-padding);
+  background: #405a73;
+  color: #fff;
 }
 .guide-title h2 {
   margin: 0;
-  color: var(--atlas-ink);
+  color: #fff;
   font-size: clamp(1.25rem, 3.2vw, 1.45rem);
   font-weight: 400;
   line-height: 1.2;
@@ -3648,14 +3854,14 @@ dialog.bird-preview {
   white-space: normal;
   text-align: start;
 }
-.guide-region-trigger svg { width: .8em; height: .8em; color: var(--atlas-muted); }
+.guide-region-trigger svg { width: .8em; height: .8em; color: rgb(255 255 255 / 78%); }
 .guide-totals {
   display: grid;
   grid-template-columns: auto auto auto auto;
   row-gap: 3px;
   column-gap: 4px;
   margin-inline-start: auto;
-  color: var(--atlas-muted);
+  color: rgb(255 255 255 / 78%);
   font-size: .75rem;
   font-variant-numeric: tabular-nums;
 }
@@ -3669,16 +3875,16 @@ dialog.bird-preview {
 }
 .guide-total-num,
 .guide-total-den {
-  color: var(--atlas-ink);
+  color: #fff;
   font-weight: 400;
   text-align: end;
 }
 .guide-total-sep {
-  color: var(--atlas-muted);
+  color: rgb(255 255 255 / 62%);
   text-align: center;
 }
 .guide-total-unit {
-  color: var(--atlas-ink);
+  color: #fff;
   text-align: end;
 }
 .guide-complete-filter {
@@ -3690,10 +3896,10 @@ dialog.bird-preview {
   color: inherit;
   font: inherit;
 }
-.guide-complete-filter:hover { background: var(--atlas-surface); }
+.guide-complete-filter:hover { background: rgb(255 255 255 / 12%); }
 .guide-complete-filter[aria-pressed="true"] {
-  box-shadow: inset 0 -2px var(--atlas-accent);
-  color: var(--atlas-accent-ink);
+  box-shadow: inset 0 -2px #fff;
+  color: #fff;
 }
 .guide-search-controls {
   position: sticky;
@@ -3702,9 +3908,10 @@ dialog.bird-preview {
   display: flex;
   align-items: center;
   gap: 8px;
-  margin: 0 0 8px;
-  padding: 6px var(--guide-panel-padding);
-  background: #fff;
+  margin: 0;
+  padding: 10px var(--guide-panel-padding);
+  border-bottom: 1px solid #e5e3de;
+  background: #faf9f7;
   font-size: .75rem;
 }
 .guide-search {
@@ -3731,6 +3938,7 @@ dialog.bird-preview {
   background: transparent;
   color: var(--atlas-ink);
   font: inherit;
+  line-height: 34px;
 }
 .guide-search:focus-within {
   border-color: var(--atlas-accent);
@@ -3751,6 +3959,7 @@ dialog.bird-preview {
   background-size: 9px 5px;
   color: var(--atlas-ink);
   font: inherit;
+  line-height: 34px;
 }
 .guide-sort-select:focus-visible {
   border-color: var(--atlas-accent);
@@ -3768,7 +3977,7 @@ dialog.bird-preview {
   border: 0;
   border-radius: 4px;
   background: transparent;
-  color: var(--atlas-accent);
+  color: #405a73;
 }
 .guide-settings-trigger svg {
   width: 21px;
@@ -3776,7 +3985,7 @@ dialog.bird-preview {
 }
 .guide-settings-trigger:hover:enabled {
   filter: none;
-  color: var(--atlas-accent-ink);
+  color: #2f465c;
 }
 .guide-settings-trigger:focus-visible {
   outline: 2px solid var(--atlas-accent);
@@ -3823,9 +4032,17 @@ dialog.bird-preview {
 }
 @media (max-width: 640px) {
   .guide-search input[type="search"],
-  .guide-sort-select { font-size: inherit !important; }
+  .guide-sort-select,
+  .list-month-select { font-size: inherit !important; }
 }
-.guide-match-count { margin: 0 0 12px; padding-inline: var(--guide-panel-padding); color: var(--atlas-muted); font-size: .75rem; }
+.guide-match-count {
+  margin: 0;
+  padding: 6px var(--guide-panel-padding) 8px;
+  border-bottom: 1px solid #e5e3de;
+  background: #faf9f7;
+  color: var(--atlas-muted);
+  font-size: .75rem;
+}
 .guide-panel > p { padding-inline: var(--guide-panel-padding); }
 .guide-family-section + .guide-family-section { margin-top: 22px; }
 .guide-family-section h3 {
@@ -3848,6 +4065,8 @@ dialog.bird-preview {
   grid-auto-rows: clamp(160px, 25vw, 198px);
   gap: 0;
   margin-inline-end: -1px;
+}
+.guide-family-section h3 + .guide-grid {
   border-top: 1px solid var(--atlas-line);
 }
 .guide-family {
@@ -3884,15 +4103,14 @@ dialog.bird-preview {
 .guide-family[data-open="true"] .guide-family-toggle {
   flex: none;
   grid-template-rows: auto auto;
-  background: #fff;
+  background: var(--atlas-accent-wash);
 }
-.guide-family-toggle:hover { background: var(--atlas-accent-wash); }
+.guide-family-toggle:hover:enabled { filter: none; }
 .guide-family[data-complete="true"] {
   --guide-progress-track: #d9ecdd;
   --guide-progress-fill: #347446;
   background: #eef7ef;
 }
-.guide-family[data-complete="true"] .guide-family-toggle:hover,
 .guide-family[data-complete="true"][data-open="true"] .guide-family-toggle { background: #e3f1e6; }
 .guide-family-toggle:focus-visible { outline: 2px solid var(--atlas-accent); outline-offset: -3px; }
 .guide-cover {
@@ -4235,6 +4453,10 @@ dialog.bird-preview {
   inset: 0;
   display: grid;
   grid-template-columns: repeat(2, 50%);
+}
+.guide-range-map-layer-z1 {
+  grid-template-columns: repeat(4, 25%);
+  grid-template-rows: repeat(2, 50%);
 }
 .guide-range-map-layer img {
   display: block;

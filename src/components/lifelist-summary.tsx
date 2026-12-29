@@ -10,6 +10,7 @@ import {
   Map as MapIcon,
   Maximize2,
   Minimize2,
+  Search,
   Settings,
   SlidersHorizontal,
   Trash2,
@@ -17,9 +18,20 @@ import {
   X,
 } from "lucide-react";
 import { FamilyFilter, familyKey } from "./family-filter";
-import { BirdThumb } from "./bird-board";
-import { BirdStickerPoster, BirdStickerThumb, type StickerSpecies } from "./bird-stickers";
+import { BirdStickerPoster, loadStickerDict, type StickerDict, type StickerSpecies } from "./bird-stickers";
 import { LifeListTimeline } from "./lifelist-timeline";
+import {
+  checklistUrl,
+  EbirdIcon,
+  formatObservationDate,
+  GuidePhoto,
+  GuideRangeMap,
+  GuideSettingsIcon,
+  GuideTraits,
+  MerlinIcon,
+  SpeciesStickerArt,
+} from "./species-detail-parts";
+import type { GbifMonthRange } from "../lib/gbif-range";
 import { speciesKey, type LifeListEntry, type StoredLifeList } from "../lib/life-list";
 import {
   buildNavHash,
@@ -80,61 +92,8 @@ function countryFlag(code: string): string {
   return String.fromCodePoint(0x1f1e6 + cc.charCodeAt(0) - 65, 0x1f1e6 + cc.charCodeAt(1) - 65);
 }
 
-function SpeciesMedia({ name, children }: { name: string; children: [React.ReactNode, React.ReactNode] }) {
-  const { isKo } = useLang();
-  const [photo, setPhoto] = useState(false);
-  const start = useRef<{ x: number; y: number; id: number } | null>(null);
-  const suppress = useRef(false);
-  const label = name + (photo ? (isKo ? " 스티커 보기" : " sticker") : isKo ? " 사진 보기" : " photo");
-  return (
-    <div
-      className="species-images"
-      data-photo={photo}
-      onDragStart={e => e.preventDefault()}
-      onPointerDown={e => {
-        if (!e.isPrimary || e.button !== 0) return;
-        suppress.current = false;
-        start.current = { x: e.clientX, y: e.clientY, id: e.pointerId };
-      }}
-      onPointerCancel={() => {
-        start.current = null;
-      }}
-      onPointerUp={e => {
-        const origin = start.current;
-        if (!origin || origin.id !== e.pointerId) return;
-        start.current = null;
-        const dx = Math.abs(e.clientX - origin.x);
-        const dy = Math.abs(e.clientY - origin.y);
-        if (dx > dy && dx >= Math.min(28, e.currentTarget.clientWidth * 0.28)) {
-          suppress.current = true;
-          setPhoto(e.clientX < origin.x);
-        }
-      }}
-      onClickCapture={e => {
-        if (suppress.current && e.detail) {
-          e.preventDefault();
-          e.stopPropagation();
-        }
-        suppress.current = false;
-      }}
-    >
-      <div className="species-slides">
-        <div inert={photo}>{children[0]}</div>
-        <div inert={!photo}>{photo && children[1]}</div>
-      </div>
-      <button
-        type="button"
-        className="species-dots"
-        aria-label={label}
-        title={label}
-        onClick={() => setPhoto(v => !v)}
-      >
-        <span />
-        <span />
-      </button>
-    </div>
-  );
-}
+const MONTH_NUMBERS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] as const;
+const MONTH_SHORT_EN = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"] as const;
 
 export function LifeListSummary({
   lifeList,
@@ -166,6 +125,12 @@ export function LifeListSummary({
   const [query, setQuery] = useState("");
   const [country, setCountry] = useState(initialNav.country);
   const [year, setYear] = useState(initialNav.year);
+  const [stickerDict, setStickerDict] = useState<StickerDict | null>(null);
+  const [listSettingsOpen, setListSettingsOpen] = useState(false);
+  const [monthFilterEnabled, setMonthFilterEnabled] = useState(false);
+  const [rangeStartMonth, setRangeStartMonth] = useState(1);
+  const [rangeEndMonth, setRangeEndMonth] = useState(12);
+  const [openListSpecies, setOpenListSpecies] = useState<string | null>(null);
   const [image, expand] = useState<{ name: string; src: string; original?: string; sticker?: boolean }>();
   const preview = useRef<HTMLDialogElement>(null);
   const appSettingsRef = useRef<HTMLDialogElement>(null);
@@ -186,8 +151,18 @@ export function LifeListSummary({
 
   useEffect(() => {
     setTabSettingsOpen(false);
+    setOpenListSpecies(null);
     if (tab !== "map") setMapFullscreen(false);
   }, [tab]);
+
+  useEffect(() => {
+    if (tab !== "list" || stickerDict) return;
+    let active = true;
+    void loadStickerDict().then(next => {
+      if (active && next) setStickerDict(next);
+    });
+    return () => { active = false; };
+  }, [tab, stickerDict]);
 
   useLayoutEffect(() => {
     if (image) preview.current?.showModal();
@@ -484,10 +459,35 @@ export function LifeListSummary({
 
   const [listLimit, setListLimit] = useState(120);
   const listSentinelRef = useRef<HTMLDivElement>(null);
+  const birdListRef = useRef<HTMLDivElement>(null);
+  const activeListRowRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     setListLimit(120);
   }, [effectiveCountry, effectiveYear, selectedFamilies, query, lifeList.updatedAt, lifeList.sourceName]);
+
+  useEffect(() => {
+    setOpenListSpecies(null);
+  }, [effectiveCountry, effectiveYear, selectedFamilies]);
+
+  useLayoutEffect(() => {
+    const scroller = birdListRef.current;
+    const row = openListSpecies ? activeListRowRef.current : null;
+    if (!scroller || !row) return;
+    const target = Math.max(0, scroller.scrollTop + row.getBoundingClientRect().top - scroller.getBoundingClientRect().top - scroller.clientTop);
+    const extraSpace = Math.max(0, Math.ceil(target + scroller.clientHeight - scroller.scrollHeight));
+    if (extraSpace) scroller.style.setProperty("--list-scroll-space", `${extraSpace}px`);
+    scroller.scrollTop = target;
+    return () => { scroller.style.removeProperty("--list-scroll-space"); };
+  }, [openListSpecies, listSettingsOpen]);
+
+  const activeMonthRange: GbifMonthRange | null = monthFilterEnabled
+    ? { start: rangeStartMonth, end: rangeEndMonth }
+    : null;
+  const formatMonthLabel = (m: number) => (isKo ? `${m}월` : MONTH_SHORT_EN[m - 1]);
+  const monthBadgeLabel = rangeStartMonth === rangeEndMonth
+    ? formatMonthLabel(rangeStartMonth)
+    : (isKo ? `${rangeStartMonth}~${rangeEndMonth}월` : `${MONTH_SHORT_EN[rangeStartMonth - 1]}–${MONTH_SHORT_EN[rangeEndMonth - 1]}`);
 
   useEffect(() => {
     if (tab !== "list" || listLimit >= taxonomicResults.length) return;
@@ -644,26 +644,28 @@ export function LifeListSummary({
             )}
             <FamilyFilter rows={yearSpecies} selectedFamilies={selectedFamilies}
               setSelectedFamilies={setSelectedFamilies} count={scopedSpecies.length} />
+          </div>
+
+          <div className="toolbar-right-actions">
             <span className="toolbar-species-count" aria-live="polite">
               <strong>{scopedSpecies.length}</strong>
               {isKo ? "종" : ""}
             </span>
-          </div>
-
-          <div className="toolbar-right-actions">
             {/* Per-tab settings toggle (Desktop: collapsible settings strip, Mobile: bottom-half live dock) */}
-            <button
-              type="button"
-              className="tab-settings-btn"
-              aria-label={L("탭 설정", "View settings")}
-              title={L("탭 설정", "View settings")}
-              aria-expanded={tabSettingsOpen}
-              aria-pressed={tabSettingsOpen}
-              onClick={() => setTabSettingsOpen(v => !v)}
-            >
-              <SlidersHorizontal size={15} />
-              <span>{L("설정", "Options")}</span>
-            </button>
+            {tab !== "list" && (
+              <button
+                type="button"
+                className="tab-settings-btn"
+                aria-label={L("탭 설정", "View settings")}
+                title={L("탭 설정", "View settings")}
+                aria-expanded={tabSettingsOpen}
+                aria-pressed={tabSettingsOpen}
+                onClick={() => setTabSettingsOpen(v => !v)}
+              >
+                <SlidersHorizontal size={15} />
+                <span>{L("설정", "Options")}</span>
+              </button>
+            )}
 
             {/* Mobile map fullscreen icon (only on map tab) */}
             {tab === "map" && (
@@ -732,26 +734,90 @@ export function LifeListSummary({
             )}
           </div>
         ) : (
-          <div className="bird-panel">
-            {tabSettingsOpen && (
-              <div className="bird-tools bird-tools-desktop">
+          <div className="bird-panel" data-species-open={openListSpecies ? "true" : undefined}>
+            <div className="list-content-header">
+              <label className="guide-search">
+                <Search size={15} aria-hidden="true" />
                 <input
-                  className="bird-tools-search"
                   aria-label={L("종 검색", "Search species")}
                   type="search"
-                  placeholder={L("종명, 과명, 국가, 장소 검색", "Search species, family, country, location")}
+                  placeholder={L("한국어명, 영문명, 학명, 장소 검색", "Search species, family, country, location")}
                   value={query}
                   onChange={e => setQuery(e.target.value)}
                 />
-                {term && (
-                  <span className="bird-tools-search-count">
-                    {isKo ? `검색 결과 ${taxonomicResults.length}종` : `${taxonomicResults.length} results`}
-                  </span>
-                )}
+              </label>
+              {monthFilterEnabled && (
+                <button
+                  type="button"
+                  className="list-month-badge"
+                  aria-label={L(`분포 시기 ${monthBadgeLabel}, 설정 열기`, `Range period ${monthBadgeLabel}, open settings`)}
+                  onClick={() => setListSettingsOpen(v => !v)}
+                >
+                  {monthBadgeLabel}
+                </button>
+              )}
+              <button
+                type="button"
+                className="guide-settings-trigger"
+                aria-label={L("목록 설정", "List settings")}
+                title={L("목록 설정", "List settings")}
+                aria-expanded={listSettingsOpen}
+                aria-pressed={listSettingsOpen}
+                onClick={() => setListSettingsOpen(v => !v)}
+              >
+                <GuideSettingsIcon />
+              </button>
+            </div>
+
+            {listSettingsOpen && (
+              <div className="list-settings-bar" role="group" aria-label={L("목록 설정", "List settings")}>
+                <label className="guide-settings-option">
+                  <input
+                    type="checkbox"
+                    checked={monthFilterEnabled}
+                    onChange={e => setMonthFilterEnabled(e.target.checked)}
+                  />
+                  <span>{L("분포 시기", "Range period")}</span>
+                </label>
+                <div className="list-month-range">
+                  <select
+                    className="list-month-select"
+                    aria-label={L("시작 월", "Start month")}
+                    value={rangeStartMonth}
+                    onChange={e => {
+                      setRangeStartMonth(Number(e.target.value));
+                      setMonthFilterEnabled(true);
+                    }}
+                  >
+                    {MONTH_NUMBERS.map(m => (
+                      <option key={m} value={m}>{formatMonthLabel(m)}</option>
+                    ))}
+                  </select>
+                  <span className="list-month-tilde" aria-hidden="true">~</span>
+                  <select
+                    className="list-month-select"
+                    aria-label={L("종료 월", "End month")}
+                    value={rangeEndMonth}
+                    onChange={e => {
+                      setRangeEndMonth(Number(e.target.value));
+                      setMonthFilterEnabled(true);
+                    }}
+                  >
+                    {MONTH_NUMBERS.map(m => (
+                      <option key={m} value={m}>{formatMonthLabel(m)}</option>
+                    ))}
+                  </select>
+                </div>
               </div>
             )}
 
-            <div className="bird-list">
+            {term && (
+              <p className="guide-match-count" role="status">
+                {isKo ? `검색 결과 ${taxonomicResults.length}종` : `${taxonomicResults.length} results`}
+              </p>
+            )}
+
+            <div ref={birdListRef} className="bird-list">
               {!filtered.length ? (
                 <p>{L("조건에 맞는 관찰 종이 없습니다.", "No matching species found.")}</p>
               ) : (
@@ -783,77 +849,183 @@ export function LifeListSummary({
                         </span>
                       </div>
                     )}
-                    {group.rows.map(row => (
-                      <div className="bird-row" key={row.key}>
-                        <div className="species-name">
-                          <SpeciesMedia name={row.displayName}>
-                            <BirdStickerThumb
-                              code={row.code}
-                              name={row.displayName}
-                              expand={src => expand({ name: row.displayName, src, sticker: true })}
-                            />
-                            <BirdThumb
-                              expand={expand}
-                              name={row.displayName}
-                              scientific={row.scientific}
-                              english={row.english}
-                            />
-                          </SpeciesMedia>
-                          <div className="species-body">
-                            <div className="species-main">
-                              <strong>
-                                {row.url ? (
-                                  <a
-                                    href={row.url}
-                                    target={mobileApp ? undefined : "_blank"}
-                                    rel="noopener noreferrer"
-                                    title={
-                                      row.displayName +
-                                      (mobileApp
-                                        ? L(" · Merlin 앱에서 열기", " · Open in Merlin")
-                                        : L(" · eBird 새 창에서 열기", " · Open on eBird"))
-                                    }
-                                  >
-                                    {row.displayName}
-                                  </a>
-                                ) : (
-                                  <span title={row.displayName}>{row.displayName}</span>
-                                )}
-                                {row.subEnglish && (
-                                  <span lang="en" className="block text-xs font-normal text-slate-700">
-                                    {row.subEnglish}
-                                  </span>
-                                )}
-                                {row.scientific && (
-                                  <i className="block text-xs font-normal text-slate-500">{row.scientific}</i>
-                                )}
-                              </strong>
-                              {(row.date || row.loc || row.countryLabel) && (
-                                <div className="lifelist-first-seen">
-                                  {row.date && <time>{row.date}</time>}
-                                  {(row.countryLabel || row.loc) && (
-                                    <span title={[row.countryLabel, row.loc].filter(Boolean).join(" · ")}>
-                                      {row.loc || row.countryLabel}
-                                    </span>
+                    {group.rows.map(row => {
+                      const expanded = openListSpecies === row.key;
+                      if (expanded) {
+                        const firstYear = row.date?.match(/^(\d{4})-/)?.[1];
+                        const place = row.loc || row.countryLabel;
+                        const locationUrl = row.locId && /^L[0-9]+$/i.test(row.locId)
+                          ? "https://ebird.org/hotspot/" + row.locId : undefined;
+                        const firstChecklist = checklistUrl(row.subId);
+                        const detailId = `list-detail-${row.key}`;
+                        const names = (
+                          <>
+                            <strong>{row.displayName}</strong>
+                            {(row.subEnglish || row.scientific) && (
+                              <span className="guide-species-taxonomy">
+                                {row.subEnglish && <span lang="en">{row.subEnglish}</span>}
+                                {row.scientific && <i>{row.scientific}</i>}
+                              </span>
+                            )}
+                          </>
+                        );
+                        return (
+                          <div ref={activeListRowRef} className="bird-row" key={row.key} data-expanded="true">
+                            <div className="guide-species list-species-detail" data-seen="true" data-expanded="true">
+                              <div className="guide-species-card">
+                                <button
+                                  type="button"
+                                  className="guide-species-art guide-species-button"
+                                  aria-label={L(`${row.displayName} 닫기`, `Close ${row.displayName}`)}
+                                  aria-expanded={true}
+                                  aria-controls={detailId}
+                                  onClick={() => setOpenListSpecies(null)}
+                                >
+                                  <SpeciesStickerArt dict={stickerDict} code={row.code} />
+                                </button>
+                              </div>
+                              <div id={detailId} className="guide-observation">
+                                <div className="guide-observation-heading">
+                                  <div className="guide-observation-name">{names}</div>
+                                  {(firstYear || row.observationCount !== undefined) && (
+                                    <div className="guide-observation-meta">
+                                      {firstYear && (
+                                        <span
+                                          className="guide-first-year"
+                                          aria-label={L(`최초 관찰 연도 ${firstYear}년`, `First seen in ${firstYear}`)}
+                                          title={L("최초 관찰 연도", "First observed year")}
+                                        >
+                                          {firstYear}
+                                        </span>
+                                      )}
+                                      {row.observationCount !== undefined && (
+                                        <span
+                                          className="guide-sighting-count"
+                                          aria-label={L(`관찰 횟수 ${row.observationCount.toLocaleString(lang)}회`, `Sightings: ${row.observationCount.toLocaleString(lang)}`)}
+                                          title={L("관찰 횟수", "Sightings")}
+                                        >
+                                          {isKo ? `${row.observationCount.toLocaleString(lang)}회` : `${row.observationCount.toLocaleString(lang)}×`}
+                                        </span>
+                                      )}
+                                    </div>
                                   )}
-                                  {row.subId && (
+                                </div>
+                                <dl>
+                                  <div className="guide-observation-date">
+                                    <dt>{L("관찰 일자 :", "Observation date:")}</dt>
+                                    <dd>
+                                      {firstChecklist ? (
+                                        <a className="guide-observation-link" href={firstChecklist} target="_blank" rel="noopener noreferrer">
+                                          <span>{formatObservationDate(row.date, lang, L("기록 없음", "Unavailable"))}</span>
+                                          <ExternalLink size={13} aria-hidden="true" />
+                                        </a>
+                                      ) : formatObservationDate(row.date, lang, L("기록 없음", "Unavailable"))}
+                                    </dd>
+                                  </div>
+                                  <div className="guide-observation-location">
+                                    <dt>{L("관찰 장소 :", "Location:")}</dt>
+                                    <dd title={place}>
+                                      {place && locationUrl ? (
+                                        <a className="guide-observation-link" href={locationUrl} target="_blank" rel="noopener noreferrer">
+                                          <span>{place}</span>
+                                          <ExternalLink size={13} aria-hidden="true" />
+                                        </a>
+                                      ) : place || L("기록 없음", "Unavailable")}
+                                    </dd>
+                                  </div>
+                                </dl>
+                              </div>
+                              <div className="guide-reference-row">
+                                <GuidePhoto
+                                  name={row.displayName}
+                                  english={row.english || row.rawName}
+                                  scientific={row.scientific}
+                                  expandPhoto={expand}
+                                />
+                                <div className="guide-observation guide-reference-details">
+                                  <GuideTraits code={row.code} />
+                                  {row.url && (
                                     <a
-                                      href={`https://ebird.org/checklist/${row.subId}`}
-                                      target="_blank"
+                                      className="guide-species-brand-link"
+                                      href={row.url}
+                                      target={mobileApp ? undefined : "_blank"}
                                       rel="noopener noreferrer"
-                                      aria-label={`${row.displayName} ${L("eBird 체크리스트", "eBird checklist")}`}
-                                      title={L("eBird 체크리스트 열기", "Open eBird checklist")}
+                                      aria-label={mobileApp ? L("멀린 종 페이지", "Merlin species page") : L("eBird 종 페이지", "eBird species page")}
+                                      title={mobileApp ? L("멀린 종 페이지", "Merlin species page") : L("eBird 종 페이지", "eBird species page")}
                                     >
-                                      <ExternalLink size={12} />
+                                      {mobileApp ? <MerlinIcon /> : <EbirdIcon />}
                                     </a>
                                   )}
                                 </div>
-                              )}
+                              </div>
+                              <GuideRangeMap
+                                name={row.displayName}
+                                scientific={row.scientific}
+                                monthRange={activeMonthRange}
+                              />
+                            </div>
+                          </div>
+                        );
+                      }
+                      return (
+                        <div className="bird-row" key={row.key}>
+                          <div
+                            className="species-name list-species-summary"
+                            role="button"
+                            tabIndex={0}
+                            aria-expanded={false}
+                            onClick={() => setOpenListSpecies(row.key)}
+                            onKeyDown={e => {
+                              if (e.key === "Enter" || e.key === " ") {
+                                e.preventDefault();
+                                setOpenListSpecies(row.key);
+                              }
+                            }}
+                          >
+                            <span className="list-species-sticker" aria-hidden="true">
+                              <SpeciesStickerArt dict={stickerDict} code={row.code} />
+                            </span>
+                            <div className="species-body">
+                              <div className="species-main">
+                                <strong>
+                                  <span title={row.displayName}>{row.displayName}</span>
+                                  {row.subEnglish && (
+                                    <span lang="en" className="block text-xs font-normal text-slate-700">
+                                      {row.subEnglish}
+                                    </span>
+                                  )}
+                                  {row.scientific && (
+                                    <i className="block text-xs font-normal text-slate-500">{row.scientific}</i>
+                                  )}
+                                </strong>
+                                {(row.date || row.loc || row.countryLabel) && (
+                                  <div className="lifelist-first-seen">
+                                    {row.date && <time>{row.date}</time>}
+                                    {(row.countryLabel || row.loc) && (
+                                      <span title={[row.countryLabel, row.loc].filter(Boolean).join(" · ")}>
+                                        {row.loc || row.countryLabel}
+                                      </span>
+                                    )}
+                                    {row.subId && (
+                                      <a
+                                        href={`https://ebird.org/checklist/${row.subId}`}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        aria-label={`${row.displayName} ${L("eBird 체크리스트", "eBird checklist")}`}
+                                        title={L("eBird 체크리스트 열기", "Open eBird checklist")}
+                                        onClick={e => e.stopPropagation()}
+                                      >
+                                        <ExternalLink size={12} />
+                                      </a>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
                             </div>
                           </div>
                         </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 ))
               )}
@@ -861,35 +1033,6 @@ export function LifeListSummary({
                 <div ref={listSentinelRef} style={{ height: 1 }} aria-hidden="true" />
               )}
             </div>
-
-            {/* Mobile bottom-half live settings dock for List tab */}
-            {tabSettingsOpen && (
-              <div className="mobile-bottom-sheet" role="region" aria-label={L("목록 설정", "List options")}>
-                <header>
-                  <strong>{L("목록 설정", "List Options")}</strong>
-                  <button type="button" className="plain" aria-label={L("닫기", "Close")} onClick={() => setTabSettingsOpen(false)}>
-                    <X size={16} />
-                  </button>
-                </header>
-                <div className="mobile-bottom-sheet-body">
-                  <label className="settings-field">
-                    <span>{L("종 검색", "Search")}</span>
-                    <input
-                      aria-label={L("목록 설정 종 검색", "Search species")}
-                      type="search"
-                      placeholder={L("종명, 과명, 국가, 장소 검색", "Search species, family, country, location")}
-                      value={query}
-                      onChange={e => setQuery(e.target.value)}
-                    />
-                  </label>
-                  {term && (
-                    <small className="bird-tools-search-count">
-                      {isKo ? `검색 결과 ${taxonomicResults.length}종` : `${taxonomicResults.length} results`}
-                    </small>
-                  )}
-                </div>
-              </div>
-            )}
           </div>
         )}
       </section>
