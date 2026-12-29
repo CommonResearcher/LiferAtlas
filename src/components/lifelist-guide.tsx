@@ -220,7 +220,6 @@ export default function LifeListGuide({ items, worldwideItems, country, mobileAp
     completed: summary.completed + Number(family.complete),
     families: summary.families + Number(family.total > 0),
   }), { seen: 0, species: 0, completed: 0, families: 0 });
-  const percent = new Intl.NumberFormat(lang, { style: "percent", maximumFractionDigits: 1 });
   const searchTerm = normalizeSearch(query);
   const filtering = Boolean(searchTerm);
   const visibleFamilies = useMemo(() => regionFamilies.flatMap(family => {
@@ -308,14 +307,14 @@ export default function LifeListGuide({ items, worldwideItems, country, mobileAp
           ? L(`${countryName(country, lang)} 도감`, `${countryName(country, lang)} field guide`)
           : L("전 세계 도감", "Worldwide field guide")}</h2>
         {totals.species > 0 && <div className="guide-totals" aria-live="polite">
-          <span>{L("관찰", "Seen")} <strong>{totals.seen} / {totals.species}{isKo ? "종" : ""} ({percent.format(totals.seen / totals.species)})</strong></span>
+          <span>{L("관찰", "Seen")} <strong>{totals.seen} / {totals.species}{isKo ? " 종" : ""}</strong></span>
           <button type="button" className="guide-complete-filter" aria-pressed={completeOnly}
             onClick={() => {
               setCompleteOnly(only => !only);
               setOpenFamily(null);
               setOpenSpecies(null);
             }}>
-            {L("완성", "Complete")} <strong>{totals.completed} / {totals.families}{isKo ? "과" : " families"}</strong>
+            {L("완성", "Complete")} <strong>{totals.completed} / {totals.families}{isKo ? " 과" : " families"}</strong>
           </button>
         </div>}
       </header>
