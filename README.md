@@ -53,3 +53,5 @@ npm run build
 종의 평균 체중, 날개 길이, 부리 윗면 길이(culmen), 주요 서식지는 [AVONET (Tobias et al., 2022)](https://doi.org/10.1111/ele.13898)의 BirdLife 종별 데이터(CC BY 4.0)에서 가져옵니다. 앱의 eBird 종 코드에 연결된 학명이 정확히 일치하는 값만 `scripts/species-traits.py`로 추출해 `src/data/species-traits.json`에 저장합니다. AVONET에서 추정치로 표시한 측정값은 제외합니다.
 
 관찰 횟수는 전체 eBird 관찰 기록에서 해당 종을 기록한 체크리스트 수입니다. 체크리스트 ID가 없는 기록은 행 단위로 집계합니다. 예전에 가져온 전체 기록은 ZIP 또는 CSV를 다시 불러와야 횟수가 표시됩니다.
+
+도감의 종 수와 과별 완료 집계에서는 [eBird 분류표 v2026](https://www.birds.cornell.edu/clementschecklist/introduction/updateindex/october-2025/2026-citation-checklist-downloads/)에서 `extinct`로 표시된 종을 제외합니다. 목록과 검색에는 멸종 종도 표시합니다. `guide-extinct-species.json`은 [rOpenSci의 분류표 CSV](https://packages.ropensci.org/rebird/data/tax/csv)에서 `category=species`, `extinct=TRUE`인 종 코드를 추출한 목록입니다.

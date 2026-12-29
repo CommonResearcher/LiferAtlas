@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Bird, Check, ChevronDown, ExternalLink, Search } from "lucide-react";
+import extinctSpeciesCodes from "../data/guide-extinct-species.json";
 import { buildFamilyCatalog } from "../lib/species-lookup";
 import { useLang } from "../lib/i18n";
 import { countryName } from "../lib/region-coords";
@@ -8,6 +9,7 @@ import { loadStickerDict, stickerUrlsForCode, type StickerDict } from "./bird-st
 import type { SummarySpecies } from "./lifelist-summary";
 
 const catalog = buildFamilyCatalog();
+const extinctSpecies = new Set(extinctSpeciesCodes);
 const observationFilters = ["seen", "unseen"] as const;
 const sortOrders = ["taxonomy", "completion", "observation"] as const;
 
@@ -189,20 +191,25 @@ export default function LifeListGuide({ items, worldwideItems, country, expandPh
 
     return catalog.flatMap(family => {
       const species = regionalCodes ? family.species.filter(bird => regionalCodes.has(bird.code)) : family.species;
-      return species.length ? [{ ...family, species, count: species.filter(bird => seen.has(bird.code)).length }] : [];
+      if (!species.length) return [];
+      const eligible = species.filter(bird => !extinctSpecies.has(bird.code));
+      const count = eligible.filter(bird => seen.has(bird.code)).length;
+      const total = eligible.length;
+      return [{ ...family, species, count, total, complete: total > 0 && count === total }];
     });
   }, [country, items, region, seen]);
 
   const totals = regionFamilies.reduce((summary, family) => ({
     seen: summary.seen + family.count,
-    species: summary.species + family.species.length,
-    completed: summary.completed + Number(family.count === family.species.length),
-  }), { seen: 0, species: 0, completed: 0 });
+    species: summary.species + family.total,
+    completed: summary.completed + Number(family.complete),
+    families: summary.families + Number(family.total > 0),
+  }), { seen: 0, species: 0, completed: 0, families: 0 });
   const percent = new Intl.NumberFormat(lang, { style: "percent", maximumFractionDigits: 1 });
   const searchTerm = normalizeSearch(query);
   const filtering = Boolean(searchTerm) || observation !== "all";
   const visibleFamilies = useMemo(() => regionFamilies.flatMap(family => {
-    if (completeOnly && family.count !== family.species.length) return [];
+    if (completeOnly && !family.complete) return [];
     const matches = filtering ? family.species.filter(species => {
       if (observation !== "all" && seen.has(species.code) !== (observation === "seen")) return false;
       return !searchTerm || [species.korean, species.english, species.scientific]
@@ -210,18 +217,21 @@ export default function LifeListGuide({ items, worldwideItems, country, expandPh
     }) : family.species;
     return matches.length ? [{ ...family, matches }] : [];
   }), [regionFamilies, completeOnly, filtering, observation, searchTerm, seen]);
-  const matchCount = visibleFamilies.reduce((count, family) => count + family.matches.length, 0);
+  const matchCount = visibleFamilies.reduce((count, family) =>
+    count + family.matches.filter(species => !extinctSpecies.has(species.code)).length, 0);
+  const hasExtinctMatches = filtering && visibleFamilies.some(family =>
+    family.matches.some(species => extinctSpecies.has(species.code)));
   const expandedFamily = openFamily === undefined && searchTerm && visibleFamilies.length === 1
     ? visibleFamilies[0].index : openFamily;
   const seenFamilies = visibleFamilies.filter(family => family.count > 0);
   const latestFirstSeen = (family: (typeof seenFamilies)[number]) =>
     family.species.reduce((latest, species) => {
-      const date = seen.get(species.code)?.date;
+      const date = extinctSpecies.has(species.code) ? undefined : seen.get(species.code)?.date;
       return date && date > latest ? date : latest;
     }, "");
   if (sortOrder === "completion") {
     seenFamilies.sort((a, b) =>
-      b.count * a.species.length - a.count * b.species.length || a.index - b.index);
+      b.count * a.total - a.count * b.total || a.index - b.index);
   } else if (sortOrder === "observation") {
     const dates = new Map(seenFamilies.map(family => [family.index, latestFirstSeen(family)]));
     seenFamilies.sort((a, b) =>
@@ -232,7 +242,12 @@ export default function LifeListGuide({ items, worldwideItems, country, expandPh
     {
       key: "unseen",
       heading: L("아직 관찰하지 않은 과", "Families not yet seen"),
-      families: visibleFamilies.filter(family => family.count === 0),
+      families: visibleFamilies.filter(family => family.count === 0 && family.total > 0),
+    },
+    {
+      key: "extinct",
+      heading: L("멸종한 과", "Extinct families"),
+      families: visibleFamilies.filter(family => family.total === 0),
     },
   ].filter(section => section.families.length > 0);
   const sortLabels = {
@@ -278,7 +293,7 @@ export default function LifeListGuide({ items, worldwideItems, country, expandPh
         <h2>{country
           ? L(`${countryName(country, lang)} 도감`, `${countryName(country, lang)} field guide`)
           : L("전 세계 도감", "Worldwide field guide")}</h2>
-        {regionFamilies.length > 0 && <div className="guide-totals" aria-live="polite">
+        {totals.species > 0 && <div className="guide-totals" aria-live="polite">
           <span>{L("관찰", "Seen")} <strong>{totals.seen} / {totals.species}{isKo ? "종" : ""} ({percent.format(totals.seen / totals.species)})</strong></span>
           <button type="button" className="guide-complete-filter" aria-pressed={completeOnly}
             onClick={() => {
@@ -287,7 +302,7 @@ export default function LifeListGuide({ items, worldwideItems, country, expandPh
               setOpenFamily(null);
               setOpenSpecies(null);
             }}>
-            {L("완성", "Complete")} <strong>{totals.completed} / {regionFamilies.length}{isKo ? "과" : " families"}</strong>
+            {L("완성", "Complete")} <strong>{totals.completed} / {totals.families}{isKo ? "과" : " families"}</strong>
           </button>
         </div>}
       </header>
@@ -341,7 +356,9 @@ export default function LifeListGuide({ items, worldwideItems, country, expandPh
         </div>
       </div>}
       {regionFamilies.length > 0 && filtering && <p className="guide-match-count" role="status">
-        {L(`${matchCount.toLocaleString(lang)}종 일치`, `${matchCount.toLocaleString(lang)} matching species`)}
+        {hasExtinctMatches
+          ? L(`집계 대상 ${matchCount.toLocaleString(lang)}종 일치`, `${matchCount.toLocaleString(lang)} matching species counted`)
+          : L(`${matchCount.toLocaleString(lang)}종 일치`, `${matchCount.toLocaleString(lang)} matching species`)}
       </p>}
       {country && regionLists === undefined
         ? <p>{L("지역 도감 준비 중…", "Loading regional field guide…")}</p>
@@ -369,14 +386,12 @@ export default function LifeListGuide({ items, worldwideItems, country, expandPh
               {orderedFamilies.map(family => {
                 const open = expandedFamily === family.index;
                 const title = (isKo && family.korean) || family.english;
-                const total = family.species.length;
-                const { count } = family;
-                const complete = count === total;
+                const { count, total, complete } = family;
                 const stickerSpecies = dict
                   ? family.matches.filter(species => Object.hasOwn(dict.byCode, species.code))
                   : [];
                 // Spread the previews across the family instead of using adjacent species.
-                const coverLimit = Math.min(7, 3 + Math.max(0, Math.ceil(Math.log2(total / 6))));
+                const coverLimit = Math.min(7, 3 + Math.max(0, Math.ceil(Math.log2(family.species.length / 6))));
                 const coverCount = Math.min(coverLimit, stickerSpecies.length);
                 const covers = coverCount < 2 ? stickerSpecies.slice(0, coverCount) : Array.from(
                   { length: coverCount },
@@ -416,9 +431,11 @@ export default function LifeListGuide({ items, worldwideItems, country, expandPh
                         <ChevronDown aria-hidden="true" />
                       </span>
                       <span className="guide-family-progress">
-                        <span>{count} / {total}{isKo ? "종" : ""}</span>
-                        <progress aria-label={L(`${title} 관찰한 종`, `${title} species seen`)} value={count} max={total} />
-                        {complete && <Check size={15} role="img" aria-label={L("완료", "Complete")} />}
+                        {total > 0 ? <>
+                          <span>{count} / {total}{isKo ? "종" : ""}</span>
+                          <progress aria-label={L(`${title} 관찰한 종`, `${title} species seen`)} value={count} max={total} />
+                          {complete && <Check size={15} role="img" aria-label={L("완료", "Complete")} />}
+                        </> : L("집계 제외", "Excluded from totals")}
                       </span>
                     </button>
                     {open && <ul id={detailId} className="guide-species-grid" aria-label={title} tabIndex={0}>
@@ -439,6 +456,8 @@ export default function LifeListGuide({ items, worldwideItems, country, expandPh
                               <RecentObservationDot label={L("최근 30일 내 최초 관찰", "First seen in the last 30 days")} />}
                             {name}
                           </strong>
+                          {extinctSpecies.has(species.code) &&
+                            <span className="guide-species-taxonomy">{L("멸종", "Extinct")}</span>}
                           {(name !== species.english || species.scientific) && <span className="guide-species-taxonomy">
                             {name !== species.english && <span lang="en">{species.english}</span>}
                             {species.scientific && <i>{species.scientific}</i>}
