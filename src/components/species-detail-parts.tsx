@@ -211,6 +211,56 @@ export function GuideSettingsIcon() {
   );
 }
 
+export function SpeciesCountIcon() {
+  return (
+    <svg className="species-count-icon" viewBox="0 0 24 24" aria-hidden="true">
+      <path
+        fill="currentColor"
+        d="M6.8 21.69A11 11 0 1 1 15 22.58l-4.7-7.78c-.9-1.4 0-3.1 1.8-2.9 2.5.3 5.7 1.1 9.1 1.9-3-1.7-5.6-3.1-7.4-4.2-1.4-.9-2.2-3.4-4.6-3.4-2.8 0-3.9 3-3.5 6.5.3 3.1 1.6 5.9 1.1 8.99Z"
+      />
+    </svg>
+  );
+}
+
+export function RegionGlobeIcon() {
+  return (
+    <svg className="region-globe-icon" viewBox="0 0 24 24" aria-hidden="true">
+      <path
+        fill="currentColor"
+        fillRule="evenodd"
+        d="M12 1a11 11 0 1 0 0 22 11 11 0 0 0 0-22Zm-1.8 3.2c1.6-.2 3.3 0 4.4.4.6.2.6 1-.1 1.4-.8.5-.9 1.2-.2 1.8.6.5.4 1.3-.4 1.5-1 .2-2.2-.3-3.1.3-.7.5-.5 1.4.4 1.7 1.2.4 2.7.2 4 .8 1.5.7 2.2 2.2 1.8 3.9-.4 1.8-1.8 3.5-3.9 4.5-.5.2-1-.1-1-.7 0-1.2-.2-2.5-.9-3.6-.6-1-1.6-1.8-1.9-2.9-.2-.8-.9-1.2-1.8-1.4-1.5-.4-2.4-1.7-2.2-3.3.2-2.3 2.1-4.1 4.9-4.4Z"
+      />
+    </svg>
+  );
+}
+
+export function TaxonomyTreeIcon() {
+  return (
+    <svg
+      className="taxonomy-tree-icon"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.3"
+      strokeLinecap="square"
+      strokeLinejoin="miter"
+      aria-hidden="true"
+    >
+      <path d="M2.5 12h4.5M7 6.5v11M7 6.5h6.5M7 17.5h6.5M13.5 3.5v6M13.5 14.5v6M13.5 3.5h8M13.5 9.5h8M13.5 14.5h8M13.5 20.5h8" />
+    </svg>
+  );
+}
+
+export function FilterBarsIcon() {
+  return (
+    <svg className="filter-bars-icon" viewBox="0 0 24 24" aria-hidden="true">
+      <rect x="2" y="4.5" width="20" height="2.8" fill="currentColor" />
+      <rect x="6" y="10.6" width="12" height="2.8" fill="currentColor" />
+      <rect x="10" y="16.7" width="4" height="2.8" fill="currentColor" />
+    </svg>
+  );
+}
+
 const MONTHLY_TILES: readonly { x: 0 | 1 | 2 | 3; y: 0 | 1 }[] = [
   { x: 0, y: 0 }, { x: 1, y: 0 }, { x: 2, y: 0 }, { x: 3, y: 0 },
   { x: 0, y: 1 }, { x: 1, y: 1 }, { x: 2, y: 1 }, { x: 3, y: 1 },

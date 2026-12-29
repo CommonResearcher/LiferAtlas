@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Bird, Check, Filter, X } from "lucide-react";
+import { Bird, Check, Search, X } from "lucide-react";
 import { useLang } from "../lib/i18n";
 import { loadStickerDict, stickerUrlsForCode, type StickerDict } from "./bird-stickers";
+import { FilterBarsIcon } from "./species-detail-parts";
 import type { SummarySpecies } from "./lifelist-summary";
 import type { FamilyInfo } from "../lib/species-lookup";
 
@@ -152,16 +153,14 @@ export function FamilyFilter({ rows, selectedFamilies, setSelectedFamilies, coun
 
   const hasPartialSelection = checkedFamilyCount < familyOptions.length;
   const label = hasPartialSelection
-    ? (isKo ? `${checkedFamilyCount}과 선택` : `${checkedFamilyCount} families`)
+    ? L("필터 적용", "Filtered")
     : L("모든 과", "All Families");
   return <>
     <button type="button" className="toolbar-filter-btn toolbar-filter-family"
       aria-label={L("과 필터", "Filter Families")} aria-haspopup="dialog"
-      aria-expanded={familyModalOpen} data-filtered={hasPartialSelection}
+      aria-expanded={familyModalOpen} data-filtered={hasPartialSelection ? "true" : undefined}
       title={label} onClick={() => setFamilyModalOpen(true)}>
-      <Filter size={14} />
-      <span className="toolbar-family-label">{label}</span>
-      {hasPartialSelection && <span className="toolbar-family-count" aria-hidden="true">{checkedFamilyCount}</span>}
+      <FilterBarsIcon />
     </button>
     <dialog
       ref={familyDialogRef}
@@ -197,13 +196,16 @@ export function FamilyFilter({ rows, selectedFamilies, setSelectedFamilies, coun
           </header>
 
           <div className="map-family-dialog-tools">
-            <input
-              type="search"
-              aria-label={L("과 이름 검색", "Search families")}
-              placeholder={L("과 이름 검색", "Search families")}
-              value={familyQuery}
-              onChange={e => setFamilyQuery(e.target.value)}
-            />
+            <label className="guide-search">
+              <Search size={15} aria-hidden="true" />
+              <input
+                type="search"
+                aria-label={L("과 이름 검색", "Search families")}
+                placeholder={L("과 이름 검색", "Search families")}
+                value={familyQuery}
+                onChange={e => setFamilyQuery(e.target.value)}
+              />
+            </label>
             <div className="map-family-bulk-btns">
               <button
                 type="button"

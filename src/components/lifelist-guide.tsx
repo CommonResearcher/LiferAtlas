@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { ChevronDown, ExternalLink, Search } from "lucide-react";
 import extinctSpeciesCodes from "../data/guide-extinct-species.json";
+import type { GbifMonthRange } from "../lib/gbif-range";
 import { buildFamilyCatalog } from "../lib/species-lookup";
 import { useFontScale } from "../lib/font-scale";
 import { useLang } from "../lib/i18n";
@@ -16,13 +17,18 @@ import {
   GuideSettingsIcon,
   GuideTraits,
   MerlinIcon,
+  RegionGlobeIcon,
+  SpeciesCountIcon,
   SpeciesStickerArt as GuideSticker,
+  TaxonomyTreeIcon,
   type ExpandPhoto,
 } from "./species-detail-parts";
 
 const catalog = buildFamilyCatalog();
 const extinctSpecies = new Set(extinctSpeciesCodes);
 const sortOrders = ["taxonomy", "completion", "observation"] as const;
+const MONTH_NUMBERS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] as const;
+const MONTH_SHORT_EN = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"] as const;
 
 function normalizeSearch(value: string) {
   return value.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
@@ -91,6 +97,16 @@ export default function LifeListGuide({ items, worldwideItems, country, mobileAp
   const [worldwide, setWorldwide] = useState(false);
   const [completeOnly, setCompleteOnly] = useState(false);
   const [guideSettingsOpen, setGuideSettingsOpen] = useState(false);
+  const [monthFilterEnabled, setMonthFilterEnabled] = useState(false);
+  const [rangeStartMonth, setRangeStartMonth] = useState(1);
+  const [rangeEndMonth, setRangeEndMonth] = useState(12);
+  const activeMonthRange: GbifMonthRange | null = monthFilterEnabled
+    ? { start: rangeStartMonth, end: rangeEndMonth }
+    : null;
+  const formatMonthLabel = (m: number) => (isKo ? `${m}월` : MONTH_SHORT_EN[m - 1]);
+  const monthBadgeLabel = rangeStartMonth === rangeEndMonth
+    ? formatMonthLabel(rangeStartMonth)
+    : (isKo ? `${rangeStartMonth}~${rangeEndMonth}월` : `${MONTH_SHORT_EN[rangeStartMonth - 1]}–${MONTH_SHORT_EN[rangeEndMonth - 1]}`);
   const panel = useRef<HTMLElement>(null);
   const controls = useRef<HTMLDivElement>(null);
   const settingsRef = useRef<HTMLDivElement>(null);
@@ -238,7 +254,7 @@ export default function LifeListGuide({ items, worldwideItems, country, mobileAp
     const grid = card?.parentElement;
     if (card && grid) {
       const cleanGrid = scrollCardToTop(grid, card);
-      const cleanOuter = scroller ? scrollCardToTop(scroller, card) : undefined;
+      const cleanOuter = scroller ? scrollCardToTop(scroller, card, controls.current?.offsetHeight ?? 0) : undefined;
       return () => {
         cleanGrid();
         cleanOuter?.();
@@ -284,8 +300,8 @@ export default function LifeListGuide({ items, worldwideItems, country, mobileAp
   }, [columns, expandedFamily, fontScale, hasLivingFamilies]);
 
   const heading = country
-    ? L(`${countryName(country, lang)} 도감`, `${countryName(country, lang)} field guide`)
-    : L("전 세계 도감", "Worldwide field guide");
+    ? countryName(country, lang)
+    : L("전 세계", "World");
 
   return (
     <section ref={panel} className="guide-panel" data-species-open={hasOpenSpecies || undefined} aria-label={L("도감", "Field guide")}>
@@ -293,27 +309,30 @@ export default function LifeListGuide({ items, worldwideItems, country, mobileAp
         <h2>{onOpenRegion ? <button type="button" className="guide-region-trigger"
           aria-haspopup="dialog" aria-expanded={regionPickerOpen}
           title={L("지역 선택", "Select region")} onClick={onOpenRegion}>
-          <span>{heading}</span><ChevronDown aria-hidden="true" />
-        </button> : heading}</h2>
+          <RegionGlobeIcon />
+          <span>{heading}</span>
+        </button> : <span className="guide-region-static"><RegionGlobeIcon /><span>{heading}</span></span>}</h2>
         {totals.species > 0 && <div className="guide-totals" aria-live="polite">
           <span className="guide-total-row"
-            aria-label={L(`관찰 ${totals.seen} / ${totals.species} 종`, `Seen ${totals.seen} of ${totals.species} species`)}>
+            aria-label={L(`관찰 ${totals.seen} / ${totals.species} 종`, `Seen ${totals.seen} of ${totals.species} species`)}
+            title={L(`관찰 ${totals.seen} / ${totals.species} 종`, `Seen ${totals.seen} of ${totals.species} species`)}>
+            <span className="guide-total-unit"><SpeciesCountIcon /></span>
             <strong className="guide-total-num">{totals.seen}</strong>
             <span className="guide-total-sep" aria-hidden="true">/</span>
             <strong className="guide-total-den">{totals.species}</strong>
-            <span className="guide-total-unit">{isKo ? "종" : "species"}</span>
           </span>
           <button type="button" className="guide-total-row guide-complete-filter" aria-pressed={completeOnly}
             aria-label={L(`완성 ${totals.completed} / ${totals.families} 과`, `Completed ${totals.completed} of ${totals.families} families`)}
+            title={L(`완성 ${totals.completed} / ${totals.families} 과`, `Completed ${totals.completed} of ${totals.families} families`)}
             onClick={() => {
               setCompleteOnly(only => !only);
               setOpenFamily(null);
               setOpenSpecies(null);
             }}>
+            <span className="guide-total-unit"><TaxonomyTreeIcon /></span>
             <strong className="guide-total-num">{totals.completed}</strong>
             <span className="guide-total-sep" aria-hidden="true">/</span>
             <strong className="guide-total-den">{totals.families}</strong>
-            <span className="guide-total-unit">{isKo ? "과" : "families"}</span>
           </button>
         </div>}
       </header>
@@ -340,6 +359,16 @@ export default function LifeListGuide({ items, worldwideItems, country, mobileAp
             <option key={order} value={order}>{sortLabels[order]}</option>
           ))}
         </select>
+        {monthFilterEnabled && (
+          <button
+            type="button"
+            className="list-month-badge"
+            aria-label={L(`분포 지도 기간 ${monthBadgeLabel}, 설정 열기`, `Range map period ${monthBadgeLabel}, open settings`)}
+            onClick={() => setGuideSettingsOpen(open => !open)}
+          >
+            {monthBadgeLabel}
+          </button>
+        )}
         <div ref={settingsRef} className="guide-settings">
           <button type="button" className="guide-settings-trigger"
             aria-haspopup="true" aria-expanded={guideSettingsOpen}
@@ -357,7 +386,7 @@ export default function LifeListGuide({ items, worldwideItems, country, mobileAp
                   setOpenFamily(undefined);
                   setOpenSpecies(null);
                 }} />
-                <span>{L("미관찰종 따로 보기", "Separate unseen families")}</span>
+                <span>{L("미관찰과 따로 보기", "Separate unseen families")}</span>
               </label>
               <label className="guide-settings-option" data-disabled={!country || undefined}>
                 <input type="checkbox" checked={!country || worldwide} disabled={!country} onChange={event => {
@@ -365,8 +394,45 @@ export default function LifeListGuide({ items, worldwideItems, country, mobileAp
                   setOpenFamily(undefined);
                   setOpenSpecies(null);
                 }} />
-                <span>{L("전세계 관찰 기준", "Worldwide observations")}</span>
+                <span>{L("전 세계 관찰 기준", "Worldwide observations")}</span>
               </label>
+              <label className="guide-settings-option">
+                <input
+                  type="checkbox"
+                  checked={monthFilterEnabled}
+                  onChange={event => setMonthFilterEnabled(event.target.checked)}
+                />
+                <span>{L("분포 지도 기간", "Range map period")}</span>
+              </label>
+              <div className="list-month-range">
+                <select
+                  className="list-month-select"
+                  aria-label={L("시작 월", "Start month")}
+                  value={rangeStartMonth}
+                  onChange={event => {
+                    setRangeStartMonth(Number(event.target.value));
+                    setMonthFilterEnabled(true);
+                  }}
+                >
+                  {MONTH_NUMBERS.map(m => (
+                    <option key={m} value={m}>{formatMonthLabel(m)}</option>
+                  ))}
+                </select>
+                <span className="list-month-tilde" aria-hidden="true">~</span>
+                <select
+                  className="list-month-select"
+                  aria-label={L("종료 월", "End month")}
+                  value={rangeEndMonth}
+                  onChange={event => {
+                    setRangeEndMonth(Number(event.target.value));
+                    setMonthFilterEnabled(true);
+                  }}
+                >
+                  {MONTH_NUMBERS.map(m => (
+                    <option key={m} value={m}>{formatMonthLabel(m)}</option>
+                  ))}
+                </select>
+              </div>
             </div>
           )}
         </div>
@@ -575,7 +641,7 @@ export default function LifeListGuide({ items, worldwideItems, country, mobileAp
                                 </a>}
                               </div>
                             </div>}
-                            {expanded && <GuideRangeMap name={name} scientific={species.scientific} />}
+                            {expanded && <GuideRangeMap name={name} scientific={species.scientific} monthRange={activeMonthRange} />}
                           </li>
                         );
                       })}

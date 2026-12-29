@@ -46,7 +46,10 @@ export function useBirdPreview() {
     if (!hint?.touch) return;
     const dismiss = () => setHint(undefined);
     const onScroll = (event: Event) => {
-      if (event.target === document || (event.target instanceof Element && event.target.matches(".bird-list"))) {
+      if (
+        event.target === document ||
+        (event.target instanceof Element && event.target.matches(".bird-list, .poster-scroll-area"))
+      ) {
         dismiss();
       }
     };
@@ -62,6 +65,14 @@ export function useBirdPreview() {
       window.removeEventListener("blur", dismiss);
     };
   }, [hint?.touch]);
+
+  const showHint = (species: PreviewSpecies, x: number, y: number, touch: boolean) => {
+    setHint({ species, x, y, touch });
+  };
+
+  const clearHint = () => {
+    setHint(undefined);
+  };
 
   function events(species: PreviewSpecies) {
     const hover = (e: React.PointerEvent) => {
@@ -89,5 +100,11 @@ export function useBirdPreview() {
     };
   }
 
-  return { events, preview: hint && <BirdHint hint={hint} /> };
+  return {
+    events,
+    hint,
+    showHint,
+    clearHint,
+    preview: hint && <BirdHint hint={hint} />,
+  };
 }

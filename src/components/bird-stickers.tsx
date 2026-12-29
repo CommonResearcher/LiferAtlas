@@ -24,6 +24,7 @@ import {
   triggerBlobDownload,
   type VideoAbortHandle,
 } from "../lib/video-export";
+import { GuideSettingsIcon } from "./species-detail-parts";
 import { VideoDurationDialog } from "./video-duration-dialog";
 import { useLang } from "../lib/i18n";
 
@@ -449,6 +450,57 @@ function clampCenterToBounds(
   };
 }
 
+function findNearestFreeCellFine(
+  occ: Uint8Array,
+  spec: GridSpec,
+  targetGX: number,
+  targetGY: number,
+  offsets: number[],
+): [number, number] | null {
+  let bestGX = -1;
+  let bestGY = -1;
+  let bestD2 = Number.POSITIVE_INFINITY;
+  for (let gy = spec.minGY + 1; gy <= spec.maxGY - 1; gy++) {
+    const dy = gy - targetGY;
+    if (dy * dy >= bestD2) continue;
+    for (let gx = spec.minGX + 1; gx <= spec.maxGX - 1; gx++) {
+      const dx = gx - targetGX;
+      const d2 = dx * dx + dy * dy;
+      if (d2 >= bestD2) continue;
+      if (!collidesAt(occ, spec, gx, gy, offsets)) {
+        bestGX = gx;
+        bestGY = gy;
+        bestD2 = d2;
+      }
+    }
+  }
+  return bestGX >= 0 ? [bestGX, bestGY] : null;
+}
+
+function hitTestSticker(stickers: PackedSticker[], stageX: number, stageY: number): PackedSticker | null {
+  for (let i = stickers.length - 1; i >= 0; i--) {
+    const st = stickers[i];
+    const half = st.size / 2;
+    const dx = stageX - st.x;
+    const dy = stageY - st.y;
+    if (dx * dx + dy * dy > half * half * 2.05) continue;
+    const rad = (-st.rotate * Math.PI) / 180;
+    const cosR = Math.cos(rad);
+    const sinR = Math.sin(rad);
+    const rx = dx * cosR - dy * sinR;
+    const ry = dx * sinR + dy * cosR;
+    if (Math.abs(rx) > half || Math.abs(ry) > half) continue;
+    const key = st.species.key ?? st.species.name;
+    const mask = alphaMaskCache.get(key) ?? FALLBACK_MASK;
+    const u = Math.floor((rx / st.size + 0.5) * mask.grid);
+    const v = Math.floor((ry / st.size + 0.5) * mask.grid);
+    if (u >= 0 && u < mask.grid && v >= 0 && v < mask.grid && mask.cells[v * mask.grid + u]) {
+      return st;
+    }
+  }
+  return null;
+}
+
 // Local-only reflow: moves `movedKey` to `(targetX, targetY)`, keeps all non-colliding birds untouched
 // at their base coordinates, and shifts ONLY colliding neighbors to their nearest open pocket.
 function reflowNeighbors(
@@ -465,13 +517,27 @@ function reflowNeighbors(
 
   const movedOffsets = stickerOffsets(movedKey, moved.size, moved.rotate);
   const clampedMoved = clampCenterToBounds(targetX, targetY, spec, movedOffsets, moved.size);
-  const clampedX = clampedMoved.x;
-  const clampedY = clampedMoved.y;
-  const movedGX = Math.round(clampedX / CELL);
-  const movedGY = Math.round(clampedY / CELL);
+  let clampedX = clampedMoved.x;
+  let clampedY = clampedMoved.y;
+  let movedGX = Math.round(clampedX / CELL);
+  let movedGY = Math.round(clampedY / CELL);
 
   const occ = new Uint8Array(spec.gridW * spec.gridH);
   stampCenterHole(occ, spec, baseStickers.length);
+
+  // Prevent dropping the moved sticker onto the center title/counter hole
+  if (collidesAt(occ, spec, movedGX, movedGY, movedOffsets)) {
+    const safeHit =
+      findNearestFreeCell(occ, spec, movedGX, movedGY, movedOffsets) ??
+      findNearestFreeCellFine(occ, spec, movedGX, movedGY, movedOffsets);
+    if (safeHit) {
+      movedGX = safeHit[0];
+      movedGY = safeHit[1];
+      const safeClamped = clampCenterToBounds(movedGX * CELL, movedGY * CELL, spec, movedOffsets, moved.size);
+      clampedX = safeClamped.x;
+      clampedY = safeClamped.y;
+    }
+  }
 
   stampOffsets(occ, spec, movedGX, movedGY, movedOffsets);
 
@@ -498,7 +564,9 @@ function reflowNeighbors(
 
   colliding.sort((a, b) => b.st.size - a.st.size);
   for (const item of colliding) {
-    const hit = findNearestFreeCell(occ, spec, item.gx, item.gy, item.offsets);
+    const hit =
+      findNearestFreeCell(occ, spec, item.gx, item.gy, item.offsets) ??
+      findNearestFreeCellFine(occ, spec, item.gx, item.gy, item.offsets);
     if (hit) {
       stampOffsets(occ, spec, hit[0], hit[1], item.offsets);
       result[item.key] = clampCenterToBounds(hit[0] * CELL, hit[1] * CELL, spec, item.offsets, item.st.size);
@@ -870,16 +938,73 @@ export function BirdStickerThumb({
 type DragSession = {
   key: string;
   pointerId: number;
+  pointerType: string;
   moved: boolean;
   startClientX: number;
   startClientY: number;
-  startItemX: number;
-  startItemY: number;
+  grabOffsetX: number;
+  grabOffsetY: number;
   curX: number;
   curY: number;
   sticker: PackedSticker;
+  offsets: number[];
   baseStickers: PackedSticker[];
 };
+
+function DragGhostSprite({
+  sprite,
+  st,
+  x,
+  y,
+}: {
+  sprite: HTMLCanvasElement | undefined;
+  st: PackedSticker;
+  x: number;
+  y: number;
+}) {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const [useRaw, setUseRaw] = useState(false);
+
+  useEffect(() => {
+    setUseRaw(false);
+  }, [st.cdnUrl, st.rawUrl]);
+
+  useEffect(() => {
+    const el = canvasRef.current;
+    if (!el || !sprite) return;
+    el.width = sprite.width;
+    el.height = sprite.height;
+    const ctx = el.getContext("2d");
+    if (!ctx) return;
+    ctx.clearRect(0, 0, el.width, el.height);
+    ctx.drawImage(sprite, 0, 0);
+  }, [sprite]);
+
+  const style: React.CSSProperties = {
+    left: x - st.size / 2,
+    top: y - st.size / 2,
+    width: st.size,
+    height: st.size,
+    transform: `rotate(${st.rotate}deg) scale(1.08)`,
+  };
+
+  if (sprite) {
+    return <canvas ref={canvasRef} className="sticker-drag-ghost" aria-hidden="true" style={style} />;
+  }
+  return (
+    <img
+      className="sticker-drag-ghost"
+      src={useRaw ? st.rawUrl : st.cdnUrl}
+      alt=""
+      aria-hidden="true"
+      referrerPolicy="no-referrer"
+      onError={() => {
+        if (!useRaw) setUseRaw(true);
+      }}
+      style={style}
+    />
+  );
+}
 
 function drawStickerFullRes(ctx: CanvasRenderingContext2D, st: PackedSticker, img: HTMLImageElement) {
   const fit = containRect(img.naturalWidth, img.naturalHeight, st.size);
@@ -899,8 +1024,6 @@ export function BirdStickerPoster({
   filterLabel,
   mobileApp,
   centerSubtitle = "L I F E  L I S T",
-  settingsOpen = false,
-  onCloseSettings,
 }: {
   items: StickerSpecies[];
   title: string;
@@ -908,10 +1031,10 @@ export function BirdStickerPoster({
   filterLabel: string;
   mobileApp: boolean;
   centerSubtitle?: string;
-  settingsOpen?: boolean;
-  onCloseSettings?: () => void;
 }) {
   const { isKo, L } = useLang();
+  const [posterSettingsOpen, setPosterSettingsOpen] = useState(false);
+  const posterSettingsRef = useRef<HTMLDivElement>(null);
   const [dict, setDict] = useState<StickerDict | undefined>(() => cachedStickerDict ?? undefined);
   const [sizes, setSizes] = useState<SizeDict | undefined>(() => getCachedSizeDict() ?? undefined);
   const [seed, setSeed] = useState(() => Math.round(loadNumberPref("poster.seed", 1, 1, 999999)));
@@ -937,6 +1060,22 @@ export function BirdStickerPoster({
     savePref("poster.sizePlacement", sizePlacement);
     savePref("poster.ratio", ratio);
   }, [seed, sizeWeight, sizePlacement, ratio]);
+
+  useEffect(() => {
+    if (!posterSettingsOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (!posterSettingsRef.current?.contains(event.target as Node)) setPosterSettingsOpen(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setPosterSettingsOpen(false);
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [posterSettingsOpen]);
   const [saving, setSaving] = useState(false);
   const [videoState, setVideoState] = useState<VideoExportState | null>(null);
   const [videoModalOpen, setVideoModalOpen] = useState(false);
@@ -948,13 +1087,13 @@ export function BirdStickerPoster({
   const saveDialogRef = useRef<HTMLDialogElement>(null);
   const videoCanvasRef = useRef<HTMLCanvasElement>(null);
   const videoAbortRef = useRef<VideoAbortHandle | null>(null);
-  const { events, preview } = useBirdPreview();
+  const { hint, showHint, clearHint, preview } = useBirdPreview();
   const [maskVersion, setMaskVersion] = useState(0);
   const [customPositions, setCustomPositions] = useState<Record<string, { x: number; y: number }> | null>(null);
   const [draggingKey, setDraggingKey] = useState<string | null>(null);
-  const [dragGhost, setDragGhost] = useState<{ st: PackedSticker; x: number; y: number } | null>(null);
+  const [hoveredKey, setHoveredKey] = useState<string | null>(null);
+  const [dragGhost, setDragGhost] = useState<{ key: string; st: PackedSticker; x: number; y: number } | null>(null);
   const dragRef = useRef<DragSession | null>(null);
-  const suppressClickKey = useRef<string | null>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const stageCanvasRef = useRef<HTMLCanvasElement>(null);
   const drawnKeysRef = useRef<Set<string>>(new Set());
@@ -1024,18 +1163,6 @@ export function BirdStickerPoster({
     };
   }, []);
 
-  useEffect(() => {
-    const el = stageRef.current;
-    if (!el) return;
-    const measure = () => {
-      if (el.clientWidth > 0) setStageWidth(el.clientWidth);
-    };
-    measure();
-    const ro = new ResizeObserver(measure);
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, [ratio]);
-
   const matched = useMemo(() => {
     if (!dict) return [];
     const list: { species: StickerSpecies; cdnUrl: string; rawUrl: string; sizeCm: number }[] = [];
@@ -1047,13 +1174,29 @@ export function BirdStickerPoster({
     return list;
   }, [dict, sizes, items]);
 
+  const stageMounted = Boolean(dict && matched.length);
+
+  useEffect(() => {
+    if (!stageMounted) return;
+    const el = stageRef.current;
+    if (!el) return;
+    const measure = () => {
+      if (el.clientWidth > 0) setStageWidth(el.clientWidth);
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [ratio, stageMounted]);
+
   const layoutSignature = useMemo(
     () =>
-      `${seed}|${sizeWeight}|${sizePlacement}|${ratio}|${matched.map(v => v.species.key ?? v.species.name).join(",")}`,
-    [seed, sizeWeight, sizePlacement, ratio, matched],
+      `${seed}|${sizeWeight}|${sizePlacement}|${ratio}|${sizes ? 1 : 0}|${matched.map(v => v.species.key ?? v.species.name).join(",")}`,
+    [seed, sizeWeight, sizePlacement, ratio, sizes, matched],
   );
 
   useEffect(() => {
+    dragRef.current = null;
     setCustomPositions(null);
     setDraggingKey(null);
     setDragGhost(null);
@@ -1123,14 +1266,16 @@ export function BirdStickerPoster({
       const key = st.species.key ?? st.species.name;
       const hit = cache.get(key);
       if (hit) {
-        ctx.save();
-        ctx.translate(st.x, st.y);
-        ctx.rotate((st.rotate * Math.PI) / 180);
-        ctx.imageSmoothingEnabled = true;
-        ctx.imageSmoothingQuality = "high";
-        ctx.drawImage(hit.canvas, -st.size / 2, -st.size / 2, st.size, st.size);
-        ctx.restore();
-        drawnKeysRef.current.add(key);
+        if (key !== draggingKey) {
+          ctx.save();
+          ctx.translate(st.x, st.y);
+          ctx.rotate((st.rotate * Math.PI) / 180);
+          ctx.imageSmoothingEnabled = true;
+          ctx.imageSmoothingQuality = "high";
+          ctx.drawImage(hit.canvas, -st.size / 2, -st.size / 2, st.size, st.size);
+          ctx.restore();
+          drawnKeysRef.current.add(key);
+        }
       } else {
         missing.push(st);
       }
@@ -1178,14 +1323,16 @@ export function BirdStickerPoster({
           }
           cache.set(key, { px: spPx, canvas: sprite });
 
-          ctx.save();
-          ctx.translate(st.x, st.y);
-          ctx.rotate((st.rotate * Math.PI) / 180);
-          ctx.imageSmoothingEnabled = true;
-          ctx.imageSmoothingQuality = "high";
-          ctx.drawImage(sprite, -st.size / 2, -st.size / 2, st.size, st.size);
-          ctx.restore();
-          drawnKeysRef.current.add(key);
+          if (key !== draggingKey) {
+            ctx.save();
+            ctx.translate(st.x, st.y);
+            ctx.rotate((st.rotate * Math.PI) / 180);
+            ctx.imageSmoothingEnabled = true;
+            ctx.imageSmoothingQuality = "high";
+            ctx.drawImage(sprite, -st.size / 2, -st.size / 2, st.size, st.size);
+            ctx.restore();
+            drawnKeysRef.current.add(key);
+          }
           // Release full-resolution decoded bitmap immediately.
           img.src = "";
         } else if (img) {
@@ -1213,44 +1360,61 @@ export function BirdStickerPoster({
     return () => {
       alive = false;
     };
-  }, [displayStickers, packed.width, packed.height]);
+  }, [displayStickers, packed.width, packed.height, draggingKey]);
 
-  function finishDrag(e?: React.PointerEvent<HTMLElement>) {
+  function clientToStage(clientX: number, clientY: number): { x: number; y: number } | null {
+    const el = stageRef.current;
+    if (!el) return null;
+    const rect = el.getBoundingClientRect();
+    const innerW = el.clientWidth;
+    const innerH = el.clientHeight;
+    if (innerW <= 0 || innerH <= 0) return null;
+    return {
+      x: ((clientX - (rect.left + el.clientLeft)) / innerW) * packed.width,
+      y: ((clientY - (rect.top + el.clientTop)) / innerH) * packed.height,
+    };
+  }
+
+  function releaseCapture(el: HTMLElement | null, pointerId: number) {
+    if (!el) return;
+    try {
+      if (el.hasPointerCapture(pointerId)) el.releasePointerCapture(pointerId);
+    } catch {}
+  }
+
+  function cancelDrag(e?: React.PointerEvent<HTMLElement>) {
     const sess = dragRef.current;
     if (!sess) return;
-    if (sess.moved) {
-      const nextPositions = reflowNeighbors(sess.baseStickers, spec, sess.key, sess.curX, sess.curY);
-      setCustomPositions(nextPositions);
-      suppressClickKey.current = sess.key;
-      window.setTimeout(() => {
-        if (suppressClickKey.current === sess.key) suppressClickKey.current = null;
-      }, 250);
-    }
-    if (e) {
-      try {
-        if (e.currentTarget.hasPointerCapture(sess.pointerId)) {
-          e.currentTarget.releasePointerCapture(sess.pointerId);
-        }
-      } catch {}
-    }
     dragRef.current = null;
+    releaseCapture(e?.currentTarget ?? null, sess.pointerId);
     setDraggingKey(null);
     setDragGhost(null);
   }
 
-  function handleStickerPointerDown(e: React.PointerEvent<HTMLElement>, st: PackedSticker, key: string) {
-    if (!e.isPrimary || e.button !== 0) return;
+  function handleStagePointerDown(e: React.PointerEvent<HTMLElement>) {
+    if (videoState || !e.isPrimary || e.button !== 0) return;
+    const pt = clientToStage(e.clientX, e.clientY);
+    if (!pt) return;
+    const hit = hitTestSticker(displayStickers, pt.x, pt.y);
+    if (!hit) {
+      if (hint?.touch) clearHint();
+      return;
+    }
+    const key = hit.species.key ?? hit.species.name;
+    const offsets = stickerOffsets(key, hit.size, hit.rotate);
     const sess: DragSession = {
       key,
       pointerId: e.pointerId,
+      pointerType: e.pointerType,
       moved: false,
       startClientX: e.clientX,
       startClientY: e.clientY,
-      startItemX: st.x,
-      startItemY: st.y,
-      curX: st.x,
-      curY: st.y,
-      sticker: st,
+      grabOffsetX: pt.x - hit.x,
+      grabOffsetY: pt.y - hit.y,
+      curX: hit.x,
+      curY: hit.y,
+      sticker: hit,
+      offsets,
       baseStickers: displayStickers.map(s => ({ ...s })),
     };
     try {
@@ -1259,24 +1423,87 @@ export function BirdStickerPoster({
     dragRef.current = sess;
   }
 
-  function handleStickerPointerMove(e: React.PointerEvent<HTMLElement>) {
+  function handleStagePointerMove(e: React.PointerEvent<HTMLElement>) {
     const sess = dragRef.current;
-    if (!sess || sess.pointerId !== e.pointerId) return;
+    if (sess && sess.pointerId === e.pointerId) {
+      const dxPx = e.clientX - sess.startClientX;
+      const dyPx = e.clientY - sess.startClientY;
+      if (!sess.moved) {
+        if (Math.hypot(dxPx, dyPx) < 5) return;
+        sess.moved = true;
+        clearHint();
+        setDraggingKey(sess.key);
+      }
 
-    const dxPx = e.clientX - sess.startClientX;
-    const dyPx = e.clientY - sess.startClientY;
-    const dist = Math.hypot(dxPx, dyPx);
-
-    if (!sess.moved) {
-      if (dist < 4) return;
-      sess.moved = true;
-      setDraggingKey(sess.key);
+      e.preventDefault();
+      const pt = clientToStage(e.clientX, e.clientY);
+      if (!pt) return;
+      const clamped = clampCenterToBounds(
+        pt.x - sess.grabOffsetX,
+        pt.y - sess.grabOffsetY,
+        spec,
+        sess.offsets,
+        sess.sticker.size,
+      );
+      sess.curX = clamped.x;
+      sess.curY = clamped.y;
+      setDragGhost({ key: sess.key, st: sess.sticker, x: clamped.x, y: clamped.y });
+      return;
     }
 
-    e.preventDefault();
-    sess.curX = sess.startItemX + dxPx / scale;
-    sess.curY = sess.startItemY + dyPx / scale;
-    setDragGhost({ st: sess.sticker, x: sess.curX, y: sess.curY });
+    if (e.pointerType === "mouse" && !videoState) {
+      const pt = clientToStage(e.clientX, e.clientY);
+      const hit = pt ? hitTestSticker(displayStickers, pt.x, pt.y) : null;
+      if (hit) {
+        const key = hit.species.key ?? hit.species.name;
+        if (hoveredKey !== key) setHoveredKey(key);
+        showHint(hit.species, e.clientX, e.clientY, false);
+      } else {
+        if (hoveredKey !== null) setHoveredKey(null);
+        clearHint();
+      }
+    }
+  }
+
+  function handleStagePointerUp(e: React.PointerEvent<HTMLElement>) {
+    const sess = dragRef.current;
+    if (!sess || sess.pointerId !== e.pointerId) return;
+    dragRef.current = null;
+    releaseCapture(e.currentTarget, sess.pointerId);
+
+    if (sess.moved) {
+      const nextPositions = reflowNeighbors(sess.baseStickers, spec, sess.key, sess.curX, sess.curY);
+      setCustomPositions(nextPositions);
+      setDraggingKey(null);
+      setDragGhost(null);
+      return;
+    }
+
+    setDraggingKey(null);
+    setDragGhost(null);
+
+    const species = sess.sticker.species;
+    if (sess.pointerType === "touch") {
+      if (hint?.touch && hint.species.name === species.name && hint.species.url === species.url) {
+        clearHint();
+        if (species.url) {
+          if (mobileApp) window.location.href = species.url;
+          else window.open(species.url, "_blank", "noopener,noreferrer");
+        }
+      } else {
+        showHint(species, e.clientX, e.clientY, true);
+      }
+    } else if (species.url) {
+      if (mobileApp) window.location.href = species.url;
+      else window.open(species.url, "_blank", "noopener,noreferrer");
+    }
+  }
+
+  function handleStagePointerLeave(e: React.PointerEvent<HTMLElement>) {
+    if (e.pointerType === "mouse" && !dragRef.current) {
+      if (hoveredKey !== null) setHoveredKey(null);
+      clearHint();
+    }
   }
 
   async function shareSavedExport(exp: SavedPosterExport): Promise<boolean> {
@@ -1683,51 +1910,112 @@ export function BirdStickerPoster({
 
   return (
     <div className="poster-shell">
-      {settingsOpen && (
-        <div className="poster-desktop-controls">
-          <label className="poster-size-slider">
-            <span>{L("실제 크기", "Real Scale")}</span>
-            <input
-              type="range"
-              aria-label={L("실제 크기 반영", "Real-world size ratio")}
-              min={0}
-              max={100}
-              step={5}
-              value={sizeWeight}
-              onChange={e => setSizeWeight(Number(e.target.value))}
-            />
-          </label>
-
-          <div className="poster-placement-control" role="group" aria-label={L("큰 새 배치", "Large bird placement")}>
-            <span>{L("큰 새", "Large Birds")}</span>
-            <div className="poster-placement-group">
-              {POSTER_SIZE_PLACEMENTS.map(opt => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  aria-pressed={sizePlacement === opt.id}
-                  onClick={() => setSizePlacement(opt.id)}
-                >
-                  {isKo ? opt.labelKo : opt.labelEn}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <select
-            className="poster-ratio-select"
-            aria-label={L("이미지 비율", "Aspect ratio")}
-            value={ratio}
-            onChange={e => setRatio(e.target.value as PosterRatioId)}
+      <div className="list-content-header poster-content-header">
+        <div className="poster-header-actions">
+          <button
+            type="button"
+            className="poster-header-btn"
+            disabled={Boolean(videoState)}
+            onClick={() => {
+              setCustomPositions(null);
+              setSeed(s => s + 1);
+            }}
           >
-            {(Object.entries(POSTER_RATIOS) as [PosterRatioId, PosterDims][]).map(([id, cfg]) => (
-              <option key={id} value={id}>
-                {isKo ? cfg.labelKo : cfg.labelEn}
-              </option>
-            ))}
-          </select>
+            <Shuffle size={14} />
+            <span>{L("배치 섞기", "Shuffle")}</span>
+          </button>
+          <button
+            type="button"
+            className="poster-header-btn"
+            disabled={saving || Boolean(videoState)}
+            onClick={downloadPng}
+          >
+            <Download size={14} />
+            <span>{saving ? L("저장 중…", "Saving…") : L("이미지 저장", "Save Image")}</span>
+          </button>
+          {videoState ? (
+            <button type="button" className="poster-header-btn danger-ghost" onClick={cancelVideoExport}>
+              <Square size={13} />
+              <span>{L("취소", "Cancel")}</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="poster-header-btn"
+              disabled={saving}
+              onClick={() => setVideoModalOpen(true)}
+            >
+              <Film size={14} />
+              <span>{L("영상 저장", "Save Video")}</span>
+            </button>
+          )}
         </div>
-      )}
+
+        <div ref={posterSettingsRef} className="guide-settings">
+          <button
+            type="button"
+            className="guide-settings-trigger"
+            aria-haspopup="true"
+            aria-expanded={posterSettingsOpen}
+            aria-label={L("포스터 설정", "Poster Settings")}
+            title={L("포스터 설정", "Poster Settings")}
+            onClick={() => setPosterSettingsOpen(open => !open)}
+          >
+            <GuideSettingsIcon />
+          </button>
+          {posterSettingsOpen && (
+            <div className="guide-settings-menu poster-settings-menu" role="group" aria-label={L("포스터 설정", "Poster Settings")}>
+              <label className="poster-settings-field">
+                <span>{L("이미지 비율", "Aspect Ratio")}</span>
+                <select
+                  className="guide-sort-select poster-settings-select"
+                  aria-label={L("포스터 설정 비율", "Poster aspect ratio")}
+                  value={ratio}
+                  onChange={e => setRatio(e.target.value as PosterRatioId)}
+                >
+                  {(Object.entries(POSTER_RATIOS) as [PosterRatioId, PosterDims][]).map(([id, cfg]) => (
+                    <option key={id} value={id}>
+                      {isKo ? cfg.labelKo : cfg.labelEn}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="poster-settings-field">
+                <span className="poster-settings-field-head">
+                  <span>{L("실제 크기", "Real Scale")}</span>
+                  <small>{sizeWeight}%</small>
+                </span>
+                <input
+                  type="range"
+                  aria-label={L("실제 크기 반영", "Real-world size ratio")}
+                  min={0}
+                  max={100}
+                  step={5}
+                  value={sizeWeight}
+                  onChange={e => setSizeWeight(Number(e.target.value))}
+                />
+              </label>
+
+              <div className="poster-settings-field" role="group" aria-label={L("큰 새 배치", "Large bird placement")}>
+                <span>{L("큰 새 배치", "Large Birds")}</span>
+                <div className="poster-settings-segmented">
+                  {POSTER_SIZE_PLACEMENTS.map(opt => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      aria-pressed={sizePlacement === opt.id}
+                      onClick={() => setSizePlacement(opt.id)}
+                    >
+                      {isKo ? opt.labelKo : opt.labelEn}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
 
       <div className="poster-scroll-area">
         <div className="sticker-poster-wrap">
@@ -1736,10 +2024,20 @@ export function BirdStickerPoster({
             className="sticker-stage-outer sticker-stage-frame"
             ref={stageRef}
             data-dragging={draggingKey ? "true" : undefined}
+            data-hovering={hoveredKey ? "true" : undefined}
+            data-bird-preview={hint?.touch ? "active" : ""}
             style={{
               maxWidth: ratioCfg.maxPreviewWidth,
               height: Math.ceil(packed.height * scale),
             }}
+            onContextMenu={e => e.preventDefault()}
+            onDragStart={e => e.preventDefault()}
+            onPointerDown={handleStagePointerDown}
+            onPointerMove={handleStagePointerMove}
+            onPointerUp={handleStagePointerUp}
+            onPointerCancel={cancelDrag}
+            onLostPointerCapture={cancelDrag}
+            onPointerLeave={handleStagePointerLeave}
           >
             <div
               className="sticker-stage"
@@ -1776,86 +2074,12 @@ export function BirdStickerPoster({
                 </div>
               )}
 
-              {displayStickers.map(st => {
-                const key = st.species.key ?? st.species.name;
-                const isDragging = draggingKey === key;
-                const subEnglish =
-                  st.species.english && st.species.english !== st.species.name ? st.species.english : undefined;
-                const label = [
-                  st.species.name,
-                  subEnglish,
-                  st.species.scientific,
-                  st.species.sizeCm != null ? (isKo ? `약 ${st.species.sizeCm}cm` : `~${st.species.sizeCm} cm`) : undefined,
-                ]
-                  .filter(Boolean)
-                  .join(" · ");
-                const style = {
-                  left: st.x - st.size / 2,
-                  top: st.y - st.size / 2,
-                  width: st.size,
-                  height: st.size,
-                } as React.CSSProperties;
-                const previewEv = events(st.species);
-                const commonProps = {
-                  className: "sticker-item sticker-hitbox",
-                  style,
-                  "aria-label": label,
-                  "data-dragging": isDragging ? "true" : undefined,
-                  "data-bird-preview": previewEv["data-bird-preview"],
-                  draggable: false,
-                  onDragStart: (e: React.DragEvent) => e.preventDefault(),
-                  onContextMenu: (e: React.MouseEvent) => e.preventDefault(),
-                  onPointerDown: (e: React.PointerEvent<HTMLElement>) => {
-                    previewEv.onPointerDown(e);
-                    handleStickerPointerDown(e, st, key);
-                  },
-                  onPointerMove: (e: React.PointerEvent<HTMLElement>) => {
-                    if (!draggingKey) previewEv.onPointerMove(e);
-                    handleStickerPointerMove(e);
-                  },
-                  onPointerUp: (e: React.PointerEvent<HTMLElement>) => finishDrag(e),
-                  onPointerCancel: (e: React.PointerEvent<HTMLElement>) => finishDrag(e),
-                  onPointerEnter: (e: React.PointerEvent<HTMLElement>) => {
-                    if (!draggingKey) previewEv.onPointerEnter(e);
-                  },
-                  onPointerLeave: (e: React.PointerEvent<HTMLElement>) => {
-                    if (!draggingKey) previewEv.onPointerLeave(e);
-                  },
-                  onClick: (e: React.MouseEvent) => {
-                    if (suppressClickKey.current === key) {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      suppressClickKey.current = null;
-                      return;
-                    }
-                    previewEv.onClick(e);
-                  },
-                };
-                return st.species.url ? (
-                  <a
-                    key={key}
-                    href={st.species.url}
-                    target={mobileApp ? undefined : "_blank"}
-                    rel="noopener noreferrer"
-                    {...commonProps}
-                  />
-                ) : (
-                  <div key={key} {...commonProps} />
-                );
-              })}
-
               {dragGhost && (
-                <img
-                  className="sticker-drag-ghost"
-                  src={dragGhost.st.cdnUrl}
-                  alt=""
-                  aria-hidden="true"
-                  style={{
-                    left: dragGhost.x - dragGhost.st.size / 2,
-                    top: dragGhost.y - dragGhost.st.size / 2,
-                    width: dragGhost.st.size,
-                    height: dragGhost.st.size,
-                  }}
+                <DragGhostSprite
+                  sprite={posterSpritesRef.current.get(dragGhost.key)?.canvas}
+                  st={dragGhost.st}
+                  x={dragGhost.x}
+                  y={dragGhost.y}
                 />
               )}
             </div>
@@ -1874,42 +2098,6 @@ export function BirdStickerPoster({
                 )}
               </div>
             )}
-          </div>
-
-          <div className="sticker-toolbar-actions sticker-toolbar-bottom">
-            <button
-              type="button"
-              className="board-shuffle"
-              disabled={Boolean(videoState)}
-              onClick={() => {
-                setCustomPositions(null);
-                setSeed(s => s + 1);
-              }}
-            >
-              <Shuffle size={14} />
-              {L("배치 섞기", "Shuffle")}
-            </button>
-            <button type="button" className="primary" disabled={saving || Boolean(videoState)} onClick={downloadPng}>
-              <Download size={14} />
-              {saving ? L("저장 중…", "Saving…") : L("저장", "Save")}
-            </button>
-            {videoState ? (
-              <button type="button" className="danger-ghost" onClick={cancelVideoExport}>
-                <Square size={13} />
-                {L("취소", "Cancel")}
-              </button>
-            ) : (
-              <button
-                type="button"
-                className="poster-video-btn"
-                disabled={saving}
-                onClick={() => setVideoModalOpen(true)}
-              >
-                <Film size={14} />
-                {L("영상 저장", "Save Video")}
-              </button>
-            )}
-
           </div>
 
           {!draggingKey && preview}
@@ -1997,65 +2185,6 @@ export function BirdStickerPoster({
           </>
         )}
       </dialog>
-
-      {/* Mobile bottom-half live settings dock */}
-      {settingsOpen && (
-        <div className="mobile-bottom-sheet" role="region" aria-label={L("포스터 설정", "Poster Settings")}>
-          <header>
-            <strong>{L("포스터 설정", "Poster Settings")}</strong>
-            <button type="button" className="plain" aria-label={L("닫기", "Close")} onClick={onCloseSettings}>
-              <X size={16} />
-            </button>
-          </header>
-          <div className="mobile-bottom-sheet-body">
-            <label className="settings-field">
-              <span>{L("이미지 비율", "Aspect Ratio")}</span>
-              <select
-                aria-label={L("포스터 설정 비율", "Poster aspect ratio")}
-                value={ratio}
-                onChange={e => setRatio(e.target.value as PosterRatioId)}
-              >
-                {(Object.entries(POSTER_RATIOS) as [PosterRatioId, PosterDims][]).map(([id, cfg]) => (
-                  <option key={id} value={id}>
-                    {isKo ? cfg.labelKo : cfg.labelEn}
-                  </option>
-                ))}
-              </select>
-            </label>
-
-            <div className="settings-group-block">
-              <label className="settings-slider-row settings-slider-compact">
-                <span>{L("실제 크기", "Real Scale")}</span>
-                <input
-                  type="range"
-                  aria-label={L("포스터 설정 실제 크기", "Poster real-world size ratio")}
-                  min={0}
-                  max={100}
-                  step={5}
-                  value={sizeWeight}
-                  onChange={e => setSizeWeight(Number(e.target.value))}
-                />
-              </label>
-
-              <div className="settings-segmented-row" role="group" aria-label={L("포스터 설정 큰 새 배치", "Large bird placement")}>
-                <span>{L("큰 새 배치", "Large Birds")}</span>
-                <div className="settings-segmented-group">
-                  {POSTER_SIZE_PLACEMENTS.map(opt => (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      aria-pressed={sizePlacement === opt.id}
-                      onClick={() => setSizePlacement(opt.id)}
-                    >
-                      {isKo ? opt.labelKo : opt.labelEn}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }

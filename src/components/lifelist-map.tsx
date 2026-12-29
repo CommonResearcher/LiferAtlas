@@ -5,22 +5,20 @@ import "leaflet/dist/leaflet.css";
 const MAP_CANVAS_FONT = "'Source Sans 3', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Noto Sans CJK KR', 'Malgun Gothic', sans-serif";
 import {
   Bird,
-  Check,
   Download,
   ExternalLink,
   Film,
-  Layers,
-  LocateFixed,
+  Focus,
   Map as MapIcon,
   Maximize2,
   Minimize2,
   RotateCcw,
   Share2,
-  SlidersHorizontal,
   Square,
   X,
 } from "lucide-react";
 import { loadStickerDict, stickerUrlsForCode, type StickerDict } from "./bird-stickers";
+import { GuideSettingsIcon } from "./species-detail-parts";
 import { coordsForRegion } from "../lib/region-coords";
 import {
   getCachedSizeDict,
@@ -245,23 +243,16 @@ export default function LifeListMap({
   country,
   year,
   mobileApp,
-  settingsOpen = false,
-  onToggleSettings,
-  onCloseSettings,
-  fullscreen,
-  onFullscreenChange,
 }: {
   items: SummarySpecies[];
   country: string;
   year: string;
   mobileApp: boolean;
-  settingsOpen?: boolean;
-  onToggleSettings?: () => void;
-  onCloseSettings?: () => void;
-  fullscreen: boolean;
-  onFullscreenChange: (v: boolean) => void;
 }) {
   const { lang, isKo, L } = useLang();
+  const [mapSettingsOpen, setMapSettingsOpen] = useState(false);
+  const [fullscreen, setFullscreen] = useState(false);
+  const mapSettingsRef = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const host = useRef<HTMLDivElement>(null);
   const mapRef = useRef<Leaflet.Map | null>(null);
@@ -293,7 +284,6 @@ export default function LifeListMap({
     savePref("map.hoverGap", hoverGap);
   }, [stickerSize, sizeWeight, restGap, restScale, hoverGap]);
 
-  const [groupMenuOpen, setGroupMenuOpen] = useState(false);
   const [mapStyle, setMapStyle] = useState<MapStyleId>(loadMapStyle);
   const [selectedCluster, setSelectedCluster] = useState<Cluster | null>(null);
   const [failed, setFailed] = useState(false);
@@ -383,21 +373,17 @@ export default function LifeListMap({
     const syncNative = () => {
       if (!document.fullscreenElement && panelRef.current?.dataset.nativeFs === "1") {
         delete panelRef.current.dataset.nativeFs;
-        onFullscreenChange(false);
+        setFullscreen(false);
       }
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         if (styleModalOpen || videoModalOpen) return;
-        if (groupMenuOpen) {
-          setGroupMenuOpen(false);
+        if (mapSettingsOpen) {
+          setMapSettingsOpen(false);
           return;
         }
-        if (settingsOpen) {
-          onCloseSettings?.();
-          return;
-        }
-        if (fullscreen && !document.fullscreenElement) onFullscreenChange(false);
+        if (fullscreen && !document.fullscreenElement) setFullscreen(false);
       }
     };
     document.addEventListener("fullscreenchange", syncNative);
@@ -406,9 +392,20 @@ export default function LifeListMap({
       document.removeEventListener("fullscreenchange", syncNative);
       window.removeEventListener("keydown", onKey);
     };
-  }, [fullscreen, styleModalOpen, videoModalOpen, settingsOpen, groupMenuOpen, onFullscreenChange, onCloseSettings]);
+  }, [fullscreen, styleModalOpen, videoModalOpen, mapSettingsOpen]);
 
-  // Sync browser Fullscreen API when fullscreen prop changes
+  useEffect(() => {
+    if (!mapSettingsOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (!mapSettingsRef.current?.contains(event.target as Node)) setMapSettingsOpen(false);
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+    };
+  }, [mapSettingsOpen]);
+
+  // Sync browser Fullscreen API when fullscreen state changes
   useEffect(() => {
     const el = panelRef.current;
     if (fullscreen) {
@@ -427,19 +424,9 @@ export default function LifeListMap({
       }
       if (el) delete el.dataset.nativeFs;
     }
-    setGroupMenuOpen(false);
     const timer = window.setTimeout(() => mapRef.current?.invalidateSize(), 60);
     return () => window.clearTimeout(timer);
   }, [fullscreen]);
-
-  useEffect(() => {
-    const timer = window.setTimeout(() => mapRef.current?.invalidateSize(), 60);
-    return () => window.clearTimeout(timer);
-  }, [settingsOpen]);
-
-  useEffect(() => {
-    if (!settingsOpen) setGroupMenuOpen(false);
-  }, [settingsOpen]);
 
   useEffect(
     () => () => {
@@ -499,7 +486,7 @@ export default function LifeListMap({
         }
       }
       setSelectedCluster(null);
-      setGroupMenuOpen(false);
+      setMapSettingsOpen(false);
     });
 
     m.on("mousemove", (e: Leaflet.LeafletMouseEvent) => {
@@ -1149,18 +1136,7 @@ export default function LifeListMap({
     videoAbortRef.current = abort;
 
     setSelectedCluster(null);
-    setGroupMenuOpen(false);
-
-    // On mobile, close the bottom-half settings dock first so the map records full-screen!
-    const isNarrowMobile = typeof window !== "undefined" && window.innerWidth <= 640;
-    if (isNarrowMobile && settingsOpen) {
-      onCloseSettings?.();
-      await new Promise(r => window.setTimeout(r, 200));
-      if (abort.cancelled) return;
-      map.invalidateSize({ animate: false });
-      await new Promise(r => window.setTimeout(r, 80));
-      if (abort.cancelled) return;
-    }
+    setMapSettingsOpen(false);
 
     const cssSize = map.getSize();
     if (cssSize.x <= 0 || cssSize.y <= 0) {
@@ -1617,157 +1593,146 @@ export default function LifeListMap({
 
   const currentStyleLabel = isKo ? MAP_STYLES[mapStyle].labelKo : MAP_STYLES[mapStyle].labelEn;
 
-  const groupControlsContent = (
-    <div className="map-group-settings">
-      <div className="settings-group-block">
-        <h4>{L("접힌 상태 (마우스 안 올렸을 때)", "Collapsed (Default)")}</h4>
-        <label className="settings-slider-row settings-slider-compact">
-          <span>{isKo ? `크기 (${restScale}%)` : `Size (${restScale}%)`}</span>
-          <input
-            type="range"
-            aria-label={L("접힘 크기", "Collapsed sticker size")}
-            min={30}
-            max={120}
-            step={5}
-            value={restScale}
-            onChange={e => setRestScale(Number(e.target.value))}
-          />
-        </label>
-        <label className="settings-slider-row settings-slider-compact">
-          <span>{L("간격", "Spacing")}</span>
-          <input
-            type="range"
-            aria-label={L("접힘 간격", "Collapsed spacing")}
-            min={0.55}
-            max={1.8}
-            step={0.05}
-            value={restGap}
-            onChange={e => setRestGap(Number(e.target.value))}
-          />
-        </label>
-      </div>
-
-      <div className="settings-group-block">
-        <h4>{L("펼친 상태 (올렸을 때 · 길게 누를 때)", "Expanded (Hover / Long-press)")}</h4>
-        <label className="settings-slider-row settings-slider-compact">
-          <span>{L("간격", "Spacing")}</span>
-          <input
-            type="range"
-            aria-label={L("펼침 간격", "Expanded spacing")}
-            min={0.5}
-            max={0.75}
-            step={0.01}
-            value={hoverGap}
-            onChange={e => setHoverGap(Number(e.target.value))}
-          />
-        </label>
-      </div>
-
-      <div className="settings-group-foot">
-        <button type="button" className="reset-mini-btn" onClick={resetGroupSettings}>
-          <RotateCcw size={13} />
-          {L("기본값", "Reset")}
-        </button>
-      </div>
-    </div>
-  );
-
   return (
     <div ref={panelRef} className="lifelist-map-panel" data-fullscreen={fullscreen || undefined}>
-      {/* Desktop collapsible settings bar (shown on > 640px when Settings is toggled open) */}
-      {settingsOpen && (
-        <div className="lifelist-map-controls map-controls-desktop">
+      <div className="list-content-header poster-content-header map-content-header">
+        <div className="poster-header-actions">
           <button
             type="button"
-            className="map-style-btn"
+            className="poster-header-btn"
             aria-label={L("지도 스타일 선택", "Select map style")}
+            aria-haspopup="dialog"
             aria-expanded={styleModalOpen}
+            title={`${L("지도 스타일", "Map Style")}: ${currentStyleLabel}`}
+            disabled={Boolean(videoState)}
             onClick={() => {
-              setGroupMenuOpen(false);
+              setMapSettingsOpen(false);
               setStyleModalOpen(true);
             }}
           >
             <MapIcon size={14} />
-            <span>{currentStyleLabel}</span>
-          </button>
-
-
-          <label className="lifelist-size-control">
-            <span>{L("크기", "Size")}</span>
-            <input
-              type="range"
-              aria-label={L("스티커 크기", "Sticker size")}
-              min={24}
-              max={120}
-              step={4}
-              value={stickerSize}
-              onChange={e => setStickerSize(Number(e.target.value))}
-            />
-          </label>
-
-          <label className="lifelist-size-control">
-            <span>{L("실제 크기", "Real Scale")}</span>
-            <input
-              type="range"
-              aria-label={L("지도 실제 크기 반영", "Real-world size ratio")}
-              min={0}
-              max={100}
-              step={5}
-              value={sizeWeight}
-              onChange={e => setSizeWeight(Number(e.target.value))}
-            />
-          </label>
-
-          <button
-            type="button"
-            aria-expanded={groupMenuOpen}
-            aria-pressed={groupMenuOpen}
-            onClick={() => setGroupMenuOpen(v => !v)}
-          >
-            <Layers size={14} />
-            {L("그룹 설정", "Group")}
-          </button>
-
-          <button type="button" onClick={fitView} disabled={!located.length || Boolean(videoState)}>
-            <LocateFixed size={14} />
-            {L("화면 맞춤", "Fit View")}
+            <span>{L("지도 선택", "Map Style")}</span>
           </button>
 
           {videoState ? (
-            <button type="button" className="danger-ghost" onClick={cancelMapVideo}>
+            <button type="button" className="poster-header-btn danger-ghost" onClick={cancelMapVideo}>
               <Square size={13} />
-              {L("녹화 취소", "Cancel")}
+              <span>{L("취소", "Cancel")}</span>
             </button>
           ) : (
             <button
               type="button"
-              className="poster-video-btn"
+              className="poster-header-btn"
               disabled={!located.length}
               onClick={() => {
-                setGroupMenuOpen(false);
+                setMapSettingsOpen(false);
                 setVideoModalOpen(true);
               }}
             >
               <Film size={14} />
-              {L("영상 저장", "Save Video")}
+              <span>{L("영상 저장", "Save Video")}</span>
             </button>
           )}
-
-          <button type="button" aria-pressed={fullscreen} disabled={Boolean(videoState)} onClick={() => onFullscreenChange(!fullscreen)}>
-            {fullscreen ? (
-              <>
-                <Minimize2 size={14} />
-                {L("전체 화면 닫기", "Exit Fullscreen")}
-              </>
-            ) : (
-              <>
-                <Maximize2 size={14} />
-                {L("전체 화면", "Fullscreen")}
-              </>
-            )}
-          </button>
         </div>
-      )}
+
+        <div ref={mapSettingsRef} className="guide-settings">
+          <button
+            type="button"
+            className="guide-settings-trigger"
+            aria-haspopup="true"
+            aria-expanded={mapSettingsOpen}
+            aria-label={L("지도 설정", "Map Settings")}
+            title={L("지도 설정", "Map Settings")}
+            onClick={() => setMapSettingsOpen(open => !open)}
+          >
+            <GuideSettingsIcon />
+          </button>
+          {mapSettingsOpen && (
+            <div className="guide-settings-menu poster-settings-menu map-settings-menu" role="group" aria-label={L("지도 설정", "Map Settings")}>
+              <div className="map-settings-section">
+                <h4>{L("스티커", "Stickers")}</h4>
+                <label className="map-settings-slider-row">
+                  <span>{L("크기", "Size")}</span>
+                  <input
+                    type="range"
+                    aria-label={L("스티커 크기", "Sticker size")}
+                    min={24}
+                    max={120}
+                    step={4}
+                    value={stickerSize}
+                    onChange={e => setStickerSize(Number(e.target.value))}
+                  />
+                </label>
+
+                <label className="map-settings-slider-row">
+                  <span>{L("실제 크기", "Real Scale")}</span>
+                  <input
+                    type="range"
+                    aria-label={L("지도 실제 크기 반영", "Real-world size ratio")}
+                    min={0}
+                    max={100}
+                    step={5}
+                    value={sizeWeight}
+                    onChange={e => setSizeWeight(Number(e.target.value))}
+                  />
+                </label>
+              </div>
+
+              <div className="map-settings-section">
+                <h4>{L("접힌 그룹 (기본)", "Collapsed Group")}</h4>
+                <label className="map-settings-slider-row">
+                  <span>{L("크기", "Size")}</span>
+                  <input
+                    type="range"
+                    aria-label={L("접힘 크기", "Collapsed sticker size")}
+                    min={30}
+                    max={120}
+                    step={5}
+                    value={restScale}
+                    onChange={e => setRestScale(Number(e.target.value))}
+                  />
+                </label>
+
+                <label className="map-settings-slider-row">
+                  <span>{L("간격", "Spacing")}</span>
+                  <input
+                    type="range"
+                    aria-label={L("접힘 간격", "Collapsed spacing")}
+                    min={0.55}
+                    max={1.8}
+                    step={0.05}
+                    value={restGap}
+                    onChange={e => setRestGap(Number(e.target.value))}
+                  />
+                </label>
+              </div>
+
+              <div className="map-settings-section">
+                <h4>{L("펼친 그룹 (올렸을 때)", "Expanded Group")}</h4>
+                <label className="map-settings-slider-row">
+                  <span>{L("간격", "Spacing")}</span>
+                  <input
+                    type="range"
+                    aria-label={L("펼침 간격", "Expanded spacing")}
+                    min={0.5}
+                    max={0.75}
+                    step={0.01}
+                    value={hoverGap}
+                    onChange={e => setHoverGap(Number(e.target.value))}
+                  />
+                </label>
+              </div>
+
+              <div className="settings-group-foot">
+                <button type="button" className="poster-header-btn map-settings-reset-btn" onClick={resetGroupSettings}>
+                  <RotateCcw size={13} />
+                  <span>{L("기본값", "Reset")}</span>
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
 
       {failed && (
         <p role="status" className="map-notice">
@@ -1806,44 +1771,29 @@ export default function LifeListMap({
           </div>
         )}
 
-        {/* Fullscreen minimal floating icon controls (Mobile always, Desktop when settings bar is closed) */}
-        {fullscreen && (
-          <div className="map-fs-floating-actions" data-desktop-visible={!settingsOpen || undefined}>
-            <button
-              type="button"
-              className="tab-icon-btn"
-              aria-label={L("지도 설정", "Map settings")}
-              title={L("지도 설정", "Map settings")}
-              aria-expanded={settingsOpen}
-              aria-pressed={settingsOpen}
-              onClick={onToggleSettings}
-            >
-              <SlidersHorizontal size={16} />
-            </button>
-            <button
-              type="button"
-              className="tab-icon-btn primary"
-              aria-label={L("전체 화면 닫기", "Exit fullscreen")}
-              title={L("전체 화면 닫기", "Exit fullscreen")}
-              onClick={() => onFullscreenChange(false)}
-            >
-              <Minimize2 size={16} />
-            </button>
-          </div>
-        )}
-
-        {/* Desktop group settings floating popover */}
-        {groupMenuOpen && (
-          <div className="map-settings-popover" role="dialog" aria-label={L("그룹 설정", "Group Settings")}>
-            <header>
-              <strong>{L("그룹 설정", "Group Settings")}</strong>
-              <button type="button" className="plain" aria-label={L("닫기", "Close")} onClick={() => setGroupMenuOpen(false)}>
-                <X size={16} />
-              </button>
-            </header>
-            {groupControlsContent}
-          </div>
-        )}
+        <div className="map-stage-controls">
+          <button
+            type="button"
+            className="map-stage-ctrl-btn"
+            aria-label={L("화면 맞춤", "Fit View")}
+            title={L("화면 맞춤", "Fit View")}
+            disabled={!located.length || Boolean(videoState)}
+            onClick={fitView}
+          >
+            <Focus size={16} />
+          </button>
+          <button
+            type="button"
+            className="map-stage-ctrl-btn"
+            aria-label={fullscreen ? L("전체 화면 닫기", "Exit fullscreen") : L("전체 보기", "Fullscreen")}
+            title={fullscreen ? L("전체 화면 닫기", "Exit fullscreen") : L("전체 보기", "Fullscreen")}
+            aria-pressed={fullscreen}
+            disabled={Boolean(videoState)}
+            onClick={() => setFullscreen(v => !v)}
+          >
+            {fullscreen ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
+          </button>
+        </div>
 
         {selectedCluster && (
           <aside className="lifelist-map-sheet" aria-label={L("선택 위치 관찰 종", "Species at this location")}>
@@ -1914,87 +1864,6 @@ export default function LifeListMap({
           </aside>
         )}
       </div>
-
-      {/* Mobile bottom-half live settings dock (shows map unobstructed in top half!) */}
-      {settingsOpen && (
-        <div className="mobile-bottom-sheet" role="region" aria-label={L("지도 설정", "Map Settings")}>
-          <header>
-            <strong>{L("지도 설정", "Map Settings")}</strong>
-            <button type="button" className="plain" aria-label={L("닫기", "Close")} onClick={onCloseSettings}>
-              <X size={16} />
-            </button>
-          </header>
-          <div className="mobile-bottom-sheet-body">
-            <div className="settings-select-grid">
-              <div className="settings-field settings-field-full">
-                <span>{L("지도 스타일", "Map Style")}</span>
-                <button
-                  type="button"
-                  className="settings-family-trigger"
-                  aria-label={L("지도 설정 스타일", "Map style")}
-                  aria-expanded={styleModalOpen}
-                  onClick={() => setStyleModalOpen(true)}
-                >
-                  <MapIcon size={13} />
-                  <span>{currentStyleLabel}</span>
-                </button>
-              </div>
-
-            </div>
-
-            <div className="settings-group-block">
-              <h4>{L("스티커", "Stickers")}</h4>
-              <label className="settings-slider-row settings-slider-compact">
-                <span>{L("크기", "Size")}</span>
-                <input
-                  type="range"
-                  aria-label={L("지도 설정 스티커 크기", "Map sticker size")}
-                  min={24}
-                  max={120}
-                  step={4}
-                  value={stickerSize}
-                  onChange={e => setStickerSize(Number(e.target.value))}
-                />
-              </label>
-              <label className="settings-slider-row settings-slider-compact">
-                <span>{L("실제 크기", "Real Scale")}</span>
-                <input
-                  type="range"
-                  aria-label={L("지도 설정 실제 크기 반영", "Map real-world size ratio")}
-                  min={0}
-                  max={100}
-                  step={5}
-                  value={sizeWeight}
-                  onChange={e => setSizeWeight(Number(e.target.value))}
-                />
-              </label>
-            </div>
-
-            {groupControlsContent}
-
-            <div className="settings-action-row">
-              <button
-                type="button"
-                className="settings-fit-btn"
-                disabled={!located.length || Boolean(videoState)}
-                onClick={fitView}
-              >
-                <LocateFixed size={15} />
-                {L("화면 맞춤", "Fit View")}
-              </button>
-              <button
-                type="button"
-                className="settings-fit-btn settings-video-btn"
-                disabled={!located.length || Boolean(videoState)}
-                onClick={() => setVideoModalOpen(true)}
-              >
-                <Film size={15} />
-                {L("영상 저장", "Save Video")}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
 
       {/* Map Video Duration Picker Modal */}
       <VideoDurationDialog
@@ -2115,9 +1984,6 @@ export default function LifeListMap({
                             loading="lazy"
                             decoding="async"
                           />
-                          <span className="map-style-check" aria-hidden="true">
-                            {selected && <Check size={11} strokeWidth={3} />}
-                          </span>
                         </span>
                         <span className="map-style-meta">
                           <strong>{isKo ? cfg.labelKo : cfg.labelEn}</strong>
