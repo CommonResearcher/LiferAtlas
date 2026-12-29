@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import Leaflet from "leaflet";
 import "leaflet/dist/leaflet.css";
+
+const MAP_CANVAS_FONT = "'Source Sans 3', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Noto Sans CJK KR', 'Malgun Gothic', sans-serif";
 import {
   Bird,
   Check,
@@ -881,7 +883,7 @@ export default function LifeListMap({
         ctx.strokeStyle = "#ffffff";
         ctx.stroke();
         ctx.fillStyle = "#ffffff";
-        ctx.font = `700 ${Math.max(8, Math.round(r * 0.62))}px system-ui, -apple-system, sans-serif`;
+        ctx.font = `700 ${Math.max(8, Math.round(r * 0.62))}px ${MAP_CANVAS_FONT}`;
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
         ctx.fillText(label, cx, cy + 0.5);
@@ -1458,11 +1460,11 @@ export default function LifeListMap({
         const subText = latest ? latest.item.displayName : L("관찰 기록 타임랩스", "Life List Time-lapse");
 
         outCtx.save();
-        outCtx.font = "800 15px Arial, 'Noto Sans CJK KR', sans-serif";
+        outCtx.font = `800 15px ${MAP_CANVAS_FONT}`;
         const dateW = outCtx.measureText(dateText).width;
-        outCtx.font = "800 15px Arial, 'Noto Sans CJK KR', sans-serif";
+        outCtx.font = `800 15px ${MAP_CANVAS_FONT}`;
         const countW = outCtx.measureText(countText).width;
-        outCtx.font = "600 11.5px Arial, 'Noto Sans CJK KR', sans-serif";
+        outCtx.font = `600 11.5px ${MAP_CANVAS_FONT}`;
         const subW = Math.min(180, outCtx.measureText(subText).width);
 
         const boxW = Math.max(dateW + countW + 38, subW + 24, 138);
@@ -1482,19 +1484,19 @@ export default function LifeListMap({
         // Date (top-left)
         outCtx.textBaseline = "middle";
         outCtx.textAlign = "left";
-        outCtx.font = "800 14.5px Arial, 'Noto Sans CJK KR', sans-serif";
+        outCtx.font = `800 14.5px ${MAP_CANVAS_FONT}`;
         outCtx.fillStyle = "#163042";
         outCtx.fillText(dateText, padX + 12, padY + 17);
 
         // Cumulative count (top-right teal)
         outCtx.textAlign = "right";
-        outCtx.font = "800 14.5px Arial, 'Noto Sans CJK KR', sans-serif";
+        outCtx.font = `800 14.5px ${MAP_CANVAS_FONT}`;
         outCtx.fillStyle = "#087e72";
         outCtx.fillText(countText, padX + boxW - 12, padY + 17);
 
         // Latest species name (bottom-left)
         outCtx.textAlign = "left";
-        outCtx.font = "600 11.5px Arial, 'Noto Sans CJK KR', sans-serif";
+        outCtx.font = `600 11.5px ${MAP_CANVAS_FONT}`;
         outCtx.fillStyle = "#526a79";
         const clippedSub = subText.length > 22 ? subText.slice(0, 21) + "…" : subText;
         outCtx.fillText(clippedSub, padX + 12, padY + 35, boxW - 24);
@@ -1502,7 +1504,7 @@ export default function LifeListMap({
         // Subtle watermark bottom-right
         outCtx.textAlign = "right";
         outCtx.textBaseline = "bottom";
-        outCtx.font = "700 10px Arial, 'Noto Sans CJK KR', sans-serif";
+        outCtx.font = `700 10px ${MAP_CANVAS_FONT}`;
         outCtx.fillStyle = "rgba(22, 48, 66, 0.62)";
         outCtx.fillText("LiferAtlas", cssSize.x - 10, cssSize.y - 8);
         outCtx.restore();

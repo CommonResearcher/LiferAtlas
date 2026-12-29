@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Bird, Download, Film, Share2, Shuffle, Square, X } from "lucide-react";
+
+const POSTER_FONT = "'Source Sans 3', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Noto Sans CJK KR', 'Malgun Gothic', sans-serif";
 import { useBirdPreview } from "./bird-preview";
 import {
   getCachedSizeDict,
@@ -754,12 +756,12 @@ function drawPosterFrameChrome(
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
   ctx.fillStyle = "#1a1d24";
-  ctx.font = "800 58px Arial, 'Noto Sans CJK KR', sans-serif";
+  ctx.font = `800 58px ${POSTER_FONT}`;
   ctx.fillText(String(count), centerX, centerY - 14);
-  ctx.font = "600 13px Arial, 'Noto Sans CJK KR', sans-serif";
+  ctx.font = `600 13px ${POSTER_FONT}`;
   ctx.fillStyle = "#5c636e";
   ctx.fillText(centerSubtitle, centerX, centerY + 23);
-  ctx.font = "500 11px Arial, 'Noto Sans CJK KR', sans-serif";
+  ctx.font = `500 11px ${POSTER_FONT}`;
   ctx.fillStyle = "#818891";
   ctx.fillText(footerLabel.length > 32 ? footerLabel.slice(0, 31) + "…" : footerLabel, centerX, centerY + 43);
   ctx.restore();
