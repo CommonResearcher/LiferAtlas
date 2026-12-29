@@ -16,7 +16,6 @@ index = json.loads((root / "src/data/species-index.json").read_text(encoding="ut
 columns = [
     ("Mass", "Body Mass"),
     ("Wing.Length", "Wing Length"),
-    ("Beak.Length_Culmen", "Beak Culmen"),
 ]
 
 
@@ -83,8 +82,8 @@ with zipfile.ZipFile(sys.argv[1]) as archive:
         for row in csv.DictReader(io.TextIOWrapper(source, encoding="utf-8-sig")):
             inferred = {value.strip() for value in row["Traits.inferred"].split(";")}
             measurements = [measured_value(row[column], trait in inferred) for column, trait in columns]
-            habitat = row["Habitat"]
-            values = [*measurements, habitat if habitat not in ("", "NA") else None]
+            ecology = [row[column] for column in ("Trophic.Niche", "Primary.Lifestyle", "Habitat", "Migration")]
+            values = [*measurements, *(value if value not in ("", "NA") else None for value in ecology)]
             if any(value is not None for value in values):
                 by_name[row["Species1"].strip().casefold()] = values
 

@@ -111,7 +111,6 @@ export function buildNavHash(nav: NavState): string {
 }
 
 export function loadInitialNavState(): NavState {
-  const savedTab = loadPref<NavTab>("nav.tab", "list", isNavTab);
   const savedCountry = loadPref<string>("nav.country", "", (v): v is string => typeof v === "string");
   const savedYear = loadPref<string>("nav.year", "", (v): v is string => typeof v === "string");
 
@@ -127,14 +126,13 @@ export function loadInitialNavState(): NavState {
   }
 
   return {
-    tab: savedTab,
+    tab: "guide",
     country: savedCountry,
     year: savedYear,
   };
 }
 
 export function saveNavPrefs(nav: NavState): void {
-  savePref("nav.tab", nav.tab);
   savePref("nav.country", nav.country);
   savePref("nav.year", nav.year);
 }

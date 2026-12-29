@@ -36,6 +36,7 @@ npm run build
 - 스티커: [Bird Album](https://birdalbum.com/) / [huashu-bird-sticker](https://github.com/alchaincyf/huashu-bird-sticker) ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/))
 - 지도 타일: Esri, [OpenStreetMap contributors](https://www.openstreetmap.org/copyright)
 - 조류 사진: Wikipedia / Wikimedia Commons (각 문서의 CC 라이선스를 따름)
+- 관찰 분포 지도: [GBIF](https://www.gbif.org/) (Maps API / Species API)
 - 본 프로젝트는 eBird / Cornell Lab of Ornithology와 무관한 비영리·비공식 도구입니다.
 
 ## 도감의 지역 기준
@@ -50,7 +51,7 @@ npm run build
 
 ### 도감 종 상세 데이터
 
-종의 평균 체중, 날개 길이, 부리 윗면 길이(culmen), 주요 서식지는 [AVONET (Tobias et al., 2022)](https://doi.org/10.1111/ele.13898)의 BirdLife 종별 데이터(CC BY 4.0)에서 가져옵니다. 앱의 eBird 종 코드에서 현재 학명을 우선 사용하고, 일치하는 항목이 없으면 동일 종으로 확인된 이전 학명만 사용합니다. `scripts/species-traits.py`로 추출해 `src/data/species-traits.json`에 저장합니다. AVONET에서 추정치로 표시한 측정값은 제외합니다.
+종의 평균 체중, 날개 길이, 먹이, 활동 방식, 주요 서식지, 이동 유형은 [AVONET (Tobias et al., 2022)](https://doi.org/10.1111/ele.13898)의 BirdLife 종별 데이터(CC BY 4.0)에서 가져옵니다. 앱의 eBird 종 코드에서 현재 학명을 우선 사용하고, 일치하는 항목이 없으면 동일 종으로 확인된 이전 학명만 사용합니다. `scripts/species-traits.py`로 추출해 `src/data/species-traits.json`에 저장합니다. AVONET에서 추정치로 표시한 측정값은 제외합니다.
 
 이전 학명은 [GBIF 분류표](https://www.gbif.org/dataset/d7dddbf4-2cf0-4f39-9b2a-bb099caae36c), [Clements 분류 개정 내역](https://www.birds.cornell.edu/clementschecklist/updates-and-corrections-october-2026-page-2/), [Avibase 분류 비교](https://avibase.bsc-eoc.org/compare.jsp?lang=EN&source1=avilist&source2=avilist&version1=AVILIST2025&version2=AVILIST2026) 등에서 같은 종으로 확인한 쌍만 스크립트에 기록합니다.
 
