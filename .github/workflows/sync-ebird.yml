@@ -1,0 +1,110 @@
+name: Sync eBird Data
+
+on:
+  workflow_dispatch:
+    inputs:
+      sync_taxonomy:
+        description: "Sync species-index.json and species-taxonomy.json from eBird public taxonomy"
+        required: false
+        type: boolean
+        default: true
+      countries:
+        description: "Optional comma-separated country codes (e.g. KR,JP); leave blank for all countries"
+        required: false
+        type: string
+        default: ""
+  schedule:
+    - cron: "0 3 1 11 *"
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout develop
+        uses: actions/checkout@v4
+        with:
+          ref: develop
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Verify EBIRD_API_KEY secret
+        env:
+          EBIRD_API_KEY: ${{ secrets.EBIRD_API_KEY }}
+        run: |
+          if [ -z "$EBIRD_API_KEY" ]; then
+            echo "::error::EBIRD_API_KEY secret is not configured. Add it in Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+
+      - name: Sync eBird taxonomy (index & families)
+        if: ${{ github.event_name == 'schedule' || inputs.sync_taxonomy != false }}
+        run: |
+          curl -fsSL "https://api.ebird.org/v2/ref/taxonomy/ebird?fmt=csv&cat=species&locale=en" -o /tmp/ebird-en.csv
+          curl -fsSL "https://api.ebird.org/v2/ref/taxonomy/ebird?fmt=csv&cat=species&locale=ko" -o /tmp/ebird-ko.csv
+          python3 scripts/species-index.py --ebird /tmp/ebird-en.csv /tmp/ebird-ko.csv
+          python3 scripts/species-taxonomy.py /tmp/ebird-ko.csv
+
+      - name: Sync regional checklists from eBird API v2
+        env:
+          EBIRD_API_KEY: ${{ secrets.EBIRD_API_KEY }}
+          COUNTRIES: ${{ inputs.countries }}
+        run: |
+          if [ -n "$COUNTRIES" ]; then
+            python3 scripts/guide-regions.py --ebird --countries "$COUNTRIES"
+          else
+            python3 scripts/guide-regions.py --ebird
+          fi
+
+      - name: Check for data changes
+        id: changes
+        run: |
+          if [ -n "$(git status --porcelain src/data/)" ]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            git status --short src/data/
+          else
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "No changes in src/data/."
+          fi
+
+      - name: Build verification
+        if: steps.changes.outputs.changed == 'true'
+        run: |
+          npm ci
+          npm run build
+
+      - name: Commit and open PR to develop
+        if: steps.changes.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          KST_DATE=$(TZ=Asia/Seoul date +%Y-%m-%d)
+          BRANCH="sync/ebird-${KST_DATE}"
+          git config user.name "CommonResearcher"
+          git config user.email "52283179+CommonResearcher@users.noreply.github.com"
+          git checkout -B "$BRANCH"
+          git add src/data/
+          git commit -m "Antigravity: eBird 공식 분류·지역 체크리스트 동기화 (${KST_DATE})"
+          git push --force-with-lease origin "$BRANCH"
+          EXISTING_PR=$(gh pr list --base develop --head "$BRANCH" --state open --json number --jq '.[0].number')
+          if [ -n "$EXISTING_PR" ]; then
+            echo "Updated existing PR #${EXISTING_PR}"
+          else
+            gh pr create \
+              --base develop \
+              --head "$BRANCH" \
+              --title "eBird 공식 분류·지역 체크리스트 동기화 (${KST_DATE})" \
+              --body "GitHub Actions \`Sync eBird Data\` 워크플로가 eBird 공식 API v2에서 최신 분류표와 국가별 체크리스트를 동기화했습니다. 빌드 검증을 통과했습니다."
+          fi

@@ -70,14 +70,34 @@ export function lookup(name: string, provided?: string, scientificHint?: string)
   return { code, english, scientific, korean, taxonOrder: tax?.[0], family };
 }
 
+const EXTRA_SCIENTIFIC_ALIASES: Record<string, string[]> = {
+  y00960: ["Apus nipalensis"],
+};
+
+export function scientificAliasesForCode(code?: string): string[] {
+  if (!code) return [];
+  const raw = Object.hasOwn(names, code) ? names[code].slice(3) : [];
+  const sci = raw.filter(v => /^[A-Z][a-z]+ [a-z]+/.test(v));
+  const extra = EXTRA_SCIENTIFIC_ALIASES[code] ?? [];
+  return extra.length ? [...sci, ...extra] : sci;
+}
+
 export function buildFamilyCatalog() {
   const catalog = families.map(([korean, english, scientific], index) => ({
     index, korean, english, scientific,
-    species: [] as { code: string; korean?: string; english: string; scientific?: string }[],
+    species: [] as { code: string; korean?: string; english: string; scientific?: string; scientificAliases: string[] }[],
   }));
   for (const [code, [, familyIndex]] of Object.entries(orderMap).sort((a, b) => a[1][0] - b[1][0])) {
     const [english, scientific, korean] = names[code] ?? [];
-    if (english) catalog[familyIndex]?.species.push({ code, english, korean: korean || undefined, scientific: scientific || undefined });
+    if (english) {
+      catalog[familyIndex]?.species.push({
+        code,
+        english,
+        korean: korean || undefined,
+        scientific: scientific || undefined,
+        scientificAliases: scientificAliasesForCode(code),
+      });
+    }
   }
   return catalog.filter(family => family.species.length > 0);
 }
