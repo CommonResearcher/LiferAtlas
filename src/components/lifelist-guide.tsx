@@ -2,9 +2,7 @@ import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyn
 import { ChevronDown, ExternalLink, Search, X } from "lucide-react";
 import extinctSpeciesCodes from "../data/guide-extinct-species.json";
 import {
-  classifyRarity,
   loadGbifCountryFrequencies,
-  lookupCountryFrequencyCount,
   peekGbifCountryFrequencies,
   type CountryFrequencyData,
   type GbifMonthRange,
@@ -27,7 +25,6 @@ import {
   RegionGlobeIcon,
   SpeciesBrandLinks,
   SpeciesCountIcon,
-  SpeciesRarityTag,
   SpeciesStickerArt as GuideSticker,
   TaxonomyTreeIcon,
   type ExpandPhoto,
@@ -127,6 +124,7 @@ export default function LifeListGuide({ items, worldwideItems, country, mobileAp
   const splitDetailBodyRef = useRef<HTMLDivElement>(null);
   const activeCard = useRef<HTMLElement>(null);
   const activeSpeciesCard = useRef<HTMLLIElement>(null);
+  const speciesHistoryPushedRef = useRef(false);
   const columns = useSyncExternalStore(subscribeToGuideWidth, guideColumns, () => 2);
   const isSplitDesktop = columns >= 4;
   const displayDate = (value?: string) => formatObservationDate(value, lang, L("기록 없음", "Unavailable"));
@@ -257,8 +255,55 @@ export default function LifeListGuide({ items, worldwideItems, country, mobileAp
     observation: L("관찰 순", "Recent"),
   };
 
+  const selectSpecies = (nextCode: string | null) => {
+    if (nextCode !== null) {
+      try {
+        const baseState = window.history.state && typeof window.history.state === "object"
+          ? window.history.state
+          : {};
+        if (!speciesHistoryPushedRef.current) {
+          window.history.pushState({ ...baseState, guideSpecies: nextCode }, "", window.location.href);
+          speciesHistoryPushedRef.current = true;
+        } else {
+          window.history.replaceState({ ...baseState, guideSpecies: nextCode }, "", window.location.href);
+        }
+      } catch {}
+      setOpenSpecies(nextCode);
+      return;
+    }
+    setOpenSpecies(null);
+    if (speciesHistoryPushedRef.current) {
+      speciesHistoryPushedRef.current = false;
+      try {
+        if ((window.history.state as { guideSpecies?: unknown } | null)?.guideSpecies) {
+          window.history.back();
+        }
+      } catch {}
+    }
+  };
+
+  useEffect(() => {
+    try {
+      const current = window.history.state;
+      if (current && typeof current === "object" && "guideSpecies" in current) {
+        const next = { ...(current as Record<string, unknown>) };
+        delete next.guideSpecies;
+        window.history.replaceState(next, "", window.location.href);
+      }
+    } catch {}
+    const onPopState = (e: PopStateEvent) => {
+      const state = e.state as { guideSpecies?: unknown } | null;
+      const nextCode = typeof state?.guideSpecies === "string" ? state.guideSpecies : null;
+      speciesHistoryPushedRef.current = Boolean(nextCode);
+      setOpenSpecies(nextCode);
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
+
   useEffect(() => {
     setOpenFamily(undefined);
+    speciesHistoryPushedRef.current = false;
     setOpenSpecies(null);
     panel.current?.parentElement?.scrollTo({ top: 0 });
   }, [country]);
@@ -452,7 +497,7 @@ export default function LifeListGuide({ items, worldwideItems, country, mobileAp
                 ? L(`${name} 관찰 기록`, `${name} observation details`)
                 : L(`${name} 종 정보`, `${name} species details`)}
               aria-expanded={true} aria-controls={recordId}
-              onClick={() => setOpenSpecies(null)}>
+              onClick={() => selectSpecies(null)}>
               {sticker}
             </button>
           )}
@@ -461,6 +506,7 @@ export default function LifeListGuide({ items, worldwideItems, country, mobileAp
           <div className="guide-observation-heading">
             <div className="guide-observation-name">
               <GuideSpeciesStatusRow
+                code={species.code}
                 scientific={species.scientific}
                 scientificAliases={species.scientificAliases}
                 country={country}
@@ -518,25 +564,36 @@ export default function LifeListGuide({ items, worldwideItems, country, mobileAp
           country={country}
           monthRange={activeMonthRange}
         />
-        <GuideRangeMap name={name} scientific={species.scientific} monthRange={activeMonthRange} />
+        <GuideRangeMap
+          name={name}
+          scientific={species.scientific}
+          scientificAliases={species.scientificAliases}
+          monthRange={activeMonthRange}
+        />
       </>
     );
   };
 
   const renderSpeciesGrid = (family: (typeof visibleFamilies)[number], title: string, detailId: string) => {
-    const details = [...family.matches];
+    const details = family.matches;
     const activeIndex = details.findIndex(species => species.code === openSpecies);
-    if (!isSplitDesktop && activeIndex >= 0) {
-      const inlineSpeciesCols = columns === 3 ? 4 : 3;
-      const [active] = details.splice(activeIndex, 1);
-      details.splice(activeIndex - activeIndex % inlineSpeciesCols, 0, active);
-    }
+    const inlineSpeciesCols = gridColumns * 2;
+    const inlineDetailAfterIndex = !isSplitDesktop && activeIndex >= 0
+      ? Math.min(details.length - 1, Math.floor(activeIndex / inlineSpeciesCols) * inlineSpeciesCols + inlineSpeciesCols - 1)
+      : -1;
+    const activeEntry = inlineDetailAfterIndex >= 0 ? details[activeIndex] : null;
+    const activeRecord = activeEntry ? seen.get(activeEntry.code) : undefined;
     return (
-      <ul id={detailId} className="guide-species-grid" aria-label={title} tabIndex={0}>
-        {details.map(species => {
+      <ul
+        id={detailId}
+        className="guide-species-grid"
+        aria-label={title}
+        tabIndex={0}
+        style={{ gridTemplateColumns: `repeat(${inlineSpeciesCols}, minmax(0, 1fr))` }}
+      >
+        {details.map((species, idx) => {
           const record = seen.get(species.code);
-          const inlineExpanded = !isSplitDesktop && openSpecies === species.code;
-          const selected = isSplitDesktop && openSpecies === species.code;
+          const selected = openSpecies === species.code;
           const name = (isKo && species.korean) || species.english;
           const recordId = "guide-record-" + species.code;
           const sticker = <GuideSticker dict={dict} code={species.code} />;
@@ -554,31 +611,35 @@ export default function LifeListGuide({ items, worldwideItems, country, mobileAp
             </span>}
           </>;
           return (
-            <li key={species.code} className="guide-species" data-seen={Boolean(record)}
-              data-expanded={inlineExpanded} data-selected={selected || undefined}
-              ref={(inlineExpanded || selected) ? activeSpeciesCard : undefined}>
-              {inlineExpanded ? (
-                renderSpeciesDetailContent(species, record, recordId, false)
-              ) : (
+            <Fragment key={species.code}>
+              <li className="guide-species" data-seen={Boolean(record)}
+                data-expanded={false} data-selected={selected || undefined}
+                ref={isSplitDesktop && selected ? activeSpeciesCard : undefined}>
                 <div className="guide-species-card">
-                  {country && country !== "XX" && countryFreq && (() => {
-                    const freqCount = lookupCountryFrequencyCount(countryFreq, species.scientific, species.scientificAliases);
-                    return freqCount !== undefined
-                      ? <SpeciesRarityTag tier={classifyRarity(freqCount, countryFreq.maxCount)} />
-                      : null;
-                  })()}
                   <button type="button" className="guide-species-art guide-species-button"
                     aria-label={record
                       ? L(`${name} 관찰 기록`, `${name} observation details`)
                       : L(`${name} 종 정보`, `${name} species details`)}
                     aria-expanded={selected}
-                    onClick={() => setOpenSpecies(openSpecies === species.code ? null : species.code)}>
+                    aria-controls={!isSplitDesktop && selected ? recordId : undefined}
+                    onClick={() => selectSpecies(openSpecies === species.code ? null : species.code)}>
                     {sticker}
                   </button>
                   {names}
                 </div>
+              </li>
+              {idx === inlineDetailAfterIndex && activeEntry && (
+                <li
+                  key={`${activeEntry.code}-detail`}
+                  className="guide-species"
+                  data-seen={Boolean(activeRecord)}
+                  data-expanded={true}
+                  ref={activeSpeciesCard}
+                >
+                  {renderSpeciesDetailContent(activeEntry, activeRecord, "guide-record-" + activeEntry.code, false)}
+                </li>
               )}
-            </li>
+            </Fragment>
           );
         })}
       </ul>
@@ -626,7 +687,7 @@ export default function LifeListGuide({ items, worldwideItems, country, mobileAp
                     aria-controls={open ? detailId : undefined}
                     onClick={() => {
                       setOpenFamily(open ? null : family.index);
-                      if (!isSplitDesktop) setOpenSpecies(null);
+                      if (!isSplitDesktop) selectSpecies(null);
                     }}>
                     <span className="guide-cover" aria-hidden="true"
                       style={{ gridTemplateColumns: `repeat(${Math.max(1, coverCount)}, minmax(0, 1fr))` }}>
@@ -700,7 +761,7 @@ export default function LifeListGuide({ items, worldwideItems, country, mobileAp
             onClick={() => {
               setCompleteOnly(only => !only);
               setOpenFamily(null);
-              setOpenSpecies(null);
+              selectSpecies(null);
             }}>
             <span className="guide-total-unit"><TaxonomyTreeIcon /></span>
             <strong className="guide-total-num">{totals.completed}</strong>
@@ -718,7 +779,7 @@ export default function LifeListGuide({ items, worldwideItems, country, mobileAp
             onChange={event => {
               setQuery(event.target.value);
               setOpenFamily(undefined);
-              setOpenSpecies(null);
+              selectSpecies(null);
             }} />
         </label>
         <select className="guide-sort-select" value={sortOrder}
@@ -726,7 +787,7 @@ export default function LifeListGuide({ items, worldwideItems, country, mobileAp
           onChange={event => {
             setSortOrder(event.target.value as (typeof sortOrders)[number]);
             setOpenFamily(undefined);
-            setOpenSpecies(null);
+            selectSpecies(null);
           }}>
           {sortOrders.map(order => (
             <option key={order} value={order}>{sortLabels[order]}</option>
@@ -757,7 +818,7 @@ export default function LifeListGuide({ items, worldwideItems, country, mobileAp
                 <input type="checkbox" checked={groupUnseen} onChange={event => {
                   setGroupUnseen(event.target.checked);
                   setOpenFamily(undefined);
-                  setOpenSpecies(null);
+                  selectSpecies(null);
                 }} />
                 <span>{L("미관찰과 따로 보기", "Separate unseen families")}</span>
               </label>
@@ -765,7 +826,7 @@ export default function LifeListGuide({ items, worldwideItems, country, mobileAp
                 <input type="checkbox" checked={!country || worldwide} disabled={!country} onChange={event => {
                   setWorldwide(event.target.checked);
                   setOpenFamily(undefined);
-                  setOpenSpecies(null);
+                  selectSpecies(null);
                 }} />
                 <span>{L("전 세계 관찰 기준", "Worldwide observations")}</span>
               </label>
@@ -846,7 +907,7 @@ export default function LifeListGuide({ items, worldwideItems, country, mobileAp
           <aside className="guide-split-detail" aria-label={selectedSpeciesName}>
             <button type="button" className="guide-split-close"
               aria-label={L("닫기", "Close")}
-              onClick={() => setOpenSpecies(null)}>
+              onClick={() => selectSpecies(null)}>
               <X size={18} aria-hidden="true" />
             </button>
             <div ref={splitDetailBodyRef} className="guide-split-species-body">

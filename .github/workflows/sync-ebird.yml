@@ -56,6 +56,7 @@ jobs:
           curl -fsSL "https://api.ebird.org/v2/ref/taxonomy/ebird?fmt=csv&cat=species&locale=ko" -o /tmp/ebird-ko.csv
           python3 scripts/species-index.py --ebird /tmp/ebird-en.csv /tmp/ebird-ko.csv
           python3 scripts/species-taxonomy.py /tmp/ebird-ko.csv
+          python3 scripts/species-iucn.py
 
       - name: Sync regional checklists from eBird API v2
         env:

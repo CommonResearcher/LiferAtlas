@@ -37,6 +37,7 @@ npm run build
 - 지도 타일: Esri, [OpenStreetMap contributors](https://www.openstreetmap.org/copyright)
 - 조류 사진: Wikipedia / Wikimedia Commons (각 문서의 CC 라이선스를 따름)
 - 관찰 분포 지도: [GBIF](https://www.gbif.org/) (Maps API / Species API)
+- 국제 보전 등급(IUCN): [The IUCN Red List of Threatened Species](https://www.iucnredlist.org/) (Version 2026-1, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), GBIF DwC-A 미러에서 `scripts/species-iucn.py`로 추출해 `src/data/species-iucn.json`에 내장)
 - 본 프로젝트는 eBird / Cornell Lab of Ornithology와 무관한 비영리·비공식 도구입니다.
 
 ## 도감의 지역 기준

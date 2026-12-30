@@ -2,7 +2,7 @@ type StoredTaxon = { key: number; savedAt: number };
 
 const taxonCache = new Map<string, number | null>();
 const pendingTaxon = new Map<string, Promise<number | null>>();
-const STORAGE_KEY = "lifer-atlas-gbif-taxon-v1";
+const STORAGE_KEY = "lifer-atlas-gbif-taxon-v2";
 const CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const MAX_STORED = 1000;
 let storageLoaded = false;
@@ -36,7 +36,60 @@ function saveStorageCache() {
   } catch {}
 }
 
-export function loadGbifTaxonKey(scientific?: string): Promise<number | null> {
+const EXACT_LEGACY_SCIENTIFIC: Record<string, string> = {
+  "ardea coromanda": "Bubulcus coromandus",
+  "ardea ibis": "Bubulcus ibis",
+};
+
+const LEGACY_GENUS_FALLBACKS: Record<string, string> = {
+  Thinornis: "Charadrius",
+  Anarhynchus: "Charadrius",
+  Tachyspiza: "Accipiter",
+  Astur: "Accipiter",
+  Lophospiza: "Accipiter",
+  Aerospiza: "Accipiter",
+  Microspizias: "Accipiter",
+  Botaurus: "Ixobrychus",
+  Schoeniclus: "Emberiza",
+  Fringillaria: "Emberiza",
+  Melophus: "Emberiza",
+  Nannus: "Troglodytes",
+  Eudromias: "Charadrius",
+  Ketupa: "Bubo",
+  Icthyophaga: "Haliaeetus",
+  Suthora: "Sinosuthora",
+  Coloeus: "Corvus",
+};
+
+function buildGbifTaxonCandidates(scientific: string, aliases?: string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const push = (value?: string) => {
+    const clean = value?.trim();
+    if (!clean) return;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push(clean);
+  };
+
+  push(scientific);
+  for (const alias of aliases ?? []) push(alias);
+
+  const binomial = scientificBinomial(scientific);
+  if (binomial && Object.hasOwn(EXACT_LEGACY_SCIENTIFIC, binomial)) {
+    push(EXACT_LEGACY_SCIENTIFIC[binomial]);
+  }
+
+  const parts = scientific.trim().split(/\s+/).filter(Boolean);
+  if (parts.length >= 2 && Object.hasOwn(LEGACY_GENUS_FALLBACKS, parts[0])) {
+    push(`${LEGACY_GENUS_FALLBACKS[parts[0]]} ${parts[1]}`);
+  }
+
+  return out;
+}
+
+export function loadGbifTaxonKey(scientific?: string, aliases?: string[]): Promise<number | null> {
   const clean = scientific?.trim();
   if (!clean) return Promise.resolve(null);
   loadStorageCache();
@@ -45,24 +98,33 @@ export function loadGbifTaxonKey(scientific?: string): Promise<number | null> {
   const existing = pendingTaxon.get(cacheKey);
   if (existing) return existing;
 
+  const candidates = buildGbifTaxonCandidates(clean, aliases);
   const promise = (async (): Promise<number | null> => {
     try {
-      const url = `https://api.gbif.org/v1/species/match?name=${encodeURIComponent(clean)}&class=Aves`;
-      const res = await fetch(url, { headers: { accept: "application/json" } });
-      if (!res.ok) return null;
-      const data = await res.json();
-      const matchType = data?.matchType;
-      let resolved: number | null = null;
-      if (matchType === "EXACT" || matchType === "FUZZY") {
-        if (typeof data?.speciesKey === "number") {
-          resolved = data.speciesKey;
-        } else if ((data?.rank === "SPECIES" || data?.rank === "SUBSPECIES") && typeof data?.usageKey === "number") {
-          resolved = data.usageKey;
+      let sawNetworkSuccess = false;
+      for (const candidate of candidates) {
+        const url = `https://api.gbif.org/v1/species/match?name=${encodeURIComponent(candidate)}&class=Aves`;
+        const res = await fetch(url, { headers: { accept: "application/json" } });
+        if (!res.ok) continue;
+        sawNetworkSuccess = true;
+        const data = await res.json();
+        const matchType = data?.matchType;
+        if (matchType === "EXACT" || matchType === "FUZZY") {
+          let resolved: number | null = null;
+          if (typeof data?.speciesKey === "number") {
+            resolved = data.speciesKey;
+          } else if ((data?.rank === "SPECIES" || data?.rank === "SUBSPECIES") && typeof data?.usageKey === "number") {
+            resolved = data.usageKey;
+          }
+          if (resolved !== null) {
+            taxonCache.set(cacheKey, resolved);
+            saveStorageCache();
+            return resolved;
+          }
         }
       }
-      taxonCache.set(cacheKey, resolved);
-      if (resolved !== null) saveStorageCache();
-      return resolved;
+      if (sawNetworkSuccess) taxonCache.set(cacheKey, null);
+      return null;
     } catch {
       return null;
     }
@@ -112,6 +174,18 @@ export function gbifMonthlyTileUrl(taxonKey: number, x: 0 | 1 | 2 | 3, y: 0 | 1,
     return `https://api.gbif.org/v2/map/occurrence/density/0/${Math.floor(x / 2)}/0@1x.png?srs=EPSG:4326&taxonKey=${taxonKey}&bin=hex&hexPerTile=60&style=classic.poly`;
   }
   return `https://api.gbif.org/v2/map/occurrence/adhoc/1/${x}/${y}@1x.png?srs=EPSG:4326&taxonKey=${taxonKey}&bin=hex&hexPerTile=30&style=classic.poly&${monthParams}`;
+}
+
+export function gbifVerbatimTileUrl(scientific: string, x: 0 | 1): string {
+  return `https://api.gbif.org/v2/map/occurrence/adhoc/0/${x}/0@1x.png?srs=EPSG:4326&verbatimScientificName=${encodeURIComponent(scientific)}&bin=hex&hexPerTile=45&style=classic.poly`;
+}
+
+export function gbifVerbatimMonthlyTileUrl(scientific: string, x: 0 | 1 | 2 | 3, y: 0 | 1, monthRange: GbifMonthRange): string {
+  const monthParams = buildMonthParams(monthRange);
+  if (!monthParams) {
+    return gbifVerbatimTileUrl(scientific, Math.floor(x / 2) as 0 | 1);
+  }
+  return `https://api.gbif.org/v2/map/occurrence/adhoc/1/${x}/${y}@1x.png?srs=EPSG:4326&verbatimScientificName=${encodeURIComponent(scientific)}&bin=hex&hexPerTile=30&style=classic.poly&${monthParams}`;
 }
 
 export function gbifSpeciesUrl(taxonKey: number): string {
@@ -222,7 +296,7 @@ export function peekGbifIucnCategory(scientific?: string): IucnCode | null | und
   return cached.hit ? (cached.value ?? null) : undefined;
 }
 
-export function loadGbifIucnCategory(scientific?: string): Promise<IucnCode | null> {
+export function loadGbifIucnCategory(scientific?: string, aliases?: string[]): Promise<IucnCode | null> {
   const clean = scientific?.trim();
   if (!clean) return Promise.resolve(null);
   const cacheKey = clean.toLowerCase();
@@ -233,7 +307,7 @@ export function loadGbifIucnCategory(scientific?: string): Promise<IucnCode | nu
 
   return iucnCache.setPending(cacheKey, (async (): Promise<IucnCode | null> => {
     try {
-      const taxonKey = await loadGbifTaxonKey(clean);
+      const taxonKey = await loadGbifTaxonKey(clean, aliases);
       if (taxonKey === null) {
         iucnCache.set(cacheKey, null);
         return null;
@@ -321,7 +395,7 @@ export function loadGbifMonthlyCounts(
 
   return monthlyCache.setPending(cacheKey, (async (): Promise<number[] | null> => {
     try {
-      const taxonKey = await loadGbifTaxonKey(clean);
+      const taxonKey = await loadGbifTaxonKey(clean, aliases);
       let firstResult: number[] | null = null;
       if (taxonKey !== null) {
         const months = await fetchMonthlyFacets(`taxonKey=${taxonKey}`, cc);
