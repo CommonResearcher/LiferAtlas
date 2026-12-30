@@ -41,9 +41,11 @@ npm run build
 
 ## 도감의 지역 기준
 
-도감의 전체 종 수는 eBird 분류 목록을 기준으로 표시합니다. 국가를 선택하면 BirdRecognitionKit에 포함된 [Avibase 체크리스트](https://avibase.bsc-eoc.org/checklist.jsp)의 일반·희귀 종을 학명과 영문명으로 eBird 종 코드에 연결합니다. 해당 국가에서 직접 관찰한 종도 포함하며, 연도 선택과 관계없이 최초 관찰 기록을 표시합니다.
+도감의 전체 종 수와 분류표는 eBird 공식 분류 목록을 기준으로 표시합니다. 국가별 체크리스트(`src/data/guide-regions.json`)는 무료 eBird API 키(`EBIRD_API_KEY`)를 사용해 공식 `v2/product/spplist/{regionCode}` 엔드포인트로 동기화할 수 있습니다. 키는 운영 웹앱에 포함되지 않으며 로컬 실행 또는 GitHub Actions 시크릿으로만 사용합니다.
 
-지역 데이터를 갱신하려면 `python3 scripts/guide-regions.py <BirdRecognitionKit의 Engine/Resources 경로>`를 실행합니다.
+- **GitHub Actions (권장)**: 저장소 `Settings → Secrets and variables → Actions`에 `EBIRD_API_KEY`를 등록한 뒤 **Sync eBird Data** 워크플로(`.github/workflows/sync-ebird.yml`)를 실행하면 `species-index.json`, `species-taxonomy.json`, `guide-regions.json`을 최신화하고 `develop` 대상 PR을 생성합니다.
+- **로컬 실행**: `EBIRD_API_KEY=... python3 scripts/guide-regions.py --ebird` (특정 국가만 갱신하려면 `--countries KR,JP`)
+- **기존 BirdRecognitionKit 변환(레거시)**: `python3 scripts/guide-regions.py <BirdRecognitionKit의 Engine/Resources 경로>`
 
 ## 여행 플래너 연동
 

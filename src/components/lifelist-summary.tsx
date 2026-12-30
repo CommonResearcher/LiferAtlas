@@ -21,12 +21,19 @@ import {
   formatObservationDate,
   GuidePhoto,
   GuideRangeMap,
+  GuideSeasonBarChart,
+  GuideSpeciesStatusRow,
   GuideTraits,
   RegionGlobeIcon,
   SpeciesBrandLinks,
   SpeciesCountIcon,
   SpeciesStickerArt,
 } from "./species-detail-parts";
+import {
+  loadGbifCountryFrequencies,
+  peekGbifCountryFrequencies,
+  type CountryFrequencyData,
+} from "../lib/gbif-range";
 import { speciesKey, type LifeListEntry, type StoredLifeList } from "../lib/life-list";
 import {
   buildNavHash,
@@ -40,7 +47,7 @@ import {
   type NavTab,
 } from "../lib/prefs";
 import { countryCodeOfSp, countryName } from "../lib/region-coords";
-import type { FamilyInfo } from "../lib/species-lookup";
+import { scientificAliasesForCode, type FamilyInfo } from "../lib/species-lookup";
 import {
   FONT_SCALE_MAX,
   FONT_SCALE_MIN,
@@ -119,6 +126,7 @@ export function LifeListSummary({
   const [country, setCountry] = useState(initialNav.country);
   const [year, setYear] = useState(initialNav.year);
   const [stickerDict, setStickerDict] = useState<StickerDict | null>(null);
+  const [listCountryFreq, setListCountryFreq] = useState<CountryFrequencyData | null | undefined>(null);
   const [guideRegions, setGuideRegions] = useState<Record<string, string> | null>(null);
   const [openListSpecies, setOpenListSpecies] = useState<string | null>(null);
   const [image, expand] = useState<{ name: string; src: string; original?: string; sticker?: boolean }>();
@@ -305,6 +313,24 @@ export function LifeListSummary({
   }, [tab, regionModalOpen, country, countrySpeciesMap, guideRegions]);
 
   const effectiveCountry = isAllowedCountry(country, tab) ? country : "";
+
+  useEffect(() => {
+    if (tab !== "list" || !effectiveCountry || effectiveCountry === "XX") {
+      setListCountryFreq(null);
+      return;
+    }
+    const cached = peekGbifCountryFrequencies(effectiveCountry);
+    if (cached) {
+      setListCountryFreq(cached);
+      return;
+    }
+    let active = true;
+    setListCountryFreq(undefined);
+    void loadGbifCountryFrequencies(effectiveCountry).then(data => {
+      if (active) setListCountryFreq(data);
+    });
+    return () => { active = false; };
+  }, [tab, effectiveCountry]);
 
   const activeSpecies = useMemo(
     () => (effectiveCountry ? (countrySpeciesMap.get(effectiveCountry) ?? []) : worldSpecies),
@@ -619,6 +645,8 @@ export function LifeListSummary({
         }}
       />}
 
+      <div className="summary-shell">
+      <div className="summary-main">
       {uploadError && (
         <p role="alert" className="upload-error-bar">
           {uploadError}
@@ -823,7 +851,16 @@ export function LifeListSummary({
                               </div>
                               <div id={detailId} className="guide-observation">
                                 <div className="guide-observation-heading">
-                                  <div className="guide-observation-name">{names}</div>
+                                  <div className="guide-observation-name">
+                                    <GuideSpeciesStatusRow
+                                      scientific={row.scientific}
+                                      scientificAliases={scientificAliasesForCode(row.code)}
+                                      country={effectiveCountry}
+                                      countryFreq={listCountryFreq}
+                                      countryFreqLoading={listCountryFreq === undefined}
+                                    />
+                                    {names}
+                                  </div>
                                   {(firstYear || row.observationCount !== undefined) && (
                                     <div className="guide-observation-meta">
                                       {firstYear && (
@@ -884,6 +921,11 @@ export function LifeListSummary({
                                   <SpeciesBrandLinks code={row.code} mobileApp={mobileApp} />
                                 </div>
                               </div>
+                              <GuideSeasonBarChart
+                                scientific={row.scientific}
+                                scientificAliases={scientificAliasesForCode(row.code)}
+                                country={effectiveCountry}
+                              />
                               <GuideRangeMap
                                 name={row.displayName}
                                 scientific={row.scientific}
@@ -961,8 +1003,9 @@ export function LifeListSummary({
           </div>
         )}
       </section>
+      </div>
 
-      <div className="summary-bottom-nav">
+      <nav className="summary-bottom-nav" aria-label={L("메뉴", "Navigation")}>
         <div className="summary-tabs" role="tablist" aria-label={L("보기 방식", "View mode")}>
           <button type="button" role="tab" aria-label={L("도감", "Field guide")} aria-selected={tab === "guide"} aria-pressed={tab === "guide"} onClick={() => handleTabChange("guide")}>
             <BookOpen size={15} />
@@ -996,6 +1039,7 @@ export function LifeListSummary({
           <Settings size={16} />
           <span>{L("설정", "Settings")}</span>
         </button>
+      </nav>
       </div>
 
       {/* Region Picker Modal Dialog */}

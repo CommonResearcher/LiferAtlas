@@ -4,14 +4,25 @@ import ebirdLogo from "../assets/brands/ebird.svg";
 import birdsOfTheWorldLogo from "../assets/brands/birds-of-the-world.svg";
 import merlinLogo from "../assets/brands/merlin.svg";
 import {
+  classifyRarity,
   gbifBasemapTileUrl,
   gbifDensityTileUrl,
   gbifMonthlyTileUrl,
   isGbifMonthFiltered,
+  isMonthInRange,
+  loadGbifIucnCategory,
+  loadGbifMonthlyCounts,
   loadGbifTaxonKey,
+  lookupCountryFrequencyCount,
+  peekGbifIucnCategory,
+  peekGbifMonthlyCounts,
+  type CountryFrequencyData,
   type GbifMonthRange,
+  type IucnCode,
+  type RarityTier,
 } from "../lib/gbif-range";
 import { useLang } from "../lib/i18n";
+import { countryName } from "../lib/region-coords";
 import { loadBirdPhoto } from "./bird-board";
 import { stickerUrlsForCode, type StickerDict } from "./bird-stickers";
 
@@ -450,5 +461,229 @@ export function GuideRangeMap({ name, scientific, monthRange }: {
         )}
       </div>
     </figure>
+  );
+}
+
+const IUCN_LABELS: Record<IucnCode, [string, string]> = {
+  LC: ["관심대상", "Least Concern"],
+  NT: ["준위협", "Near Threatened"],
+  VU: ["취약", "Vulnerable"],
+  EN: ["위기", "Endangered"],
+  CR: ["위급", "Critically Endangered"],
+  EW: ["야생절멸", "Extinct in the Wild"],
+  EX: ["절멸", "Extinct"],
+  DD: ["정보부족", "Data Deficient"],
+};
+
+const RARITY_LABELS: Record<RarityTier, [string, string]> = {
+  common: ["흔함", "Common"],
+  uncommon: ["드묾", "Uncommon"],
+  rare: ["희귀", "Rare"],
+  "very-rare": ["매우 희귀", "Very Rare"],
+};
+
+const MONTH_SHORT_EN_CHART = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"] as const;
+
+export function SpeciesRarityTag({ tier }: { tier?: RarityTier | null }) {
+  const { L } = useLang();
+  if (!tier) return null;
+  return (
+    <span className="guide-rarity-tag" data-rarity={tier}>
+      {L(...RARITY_LABELS[tier])}
+    </span>
+  );
+}
+
+export function GuideSpeciesStatusRow({
+  scientific,
+  scientificAliases,
+  country,
+  countryFreq,
+  countryFreqLoading,
+  monthRange,
+  familyContext,
+}: {
+  scientific?: string;
+  scientificAliases?: string[];
+  country?: string;
+  countryFreq?: CountryFrequencyData | null;
+  countryFreqLoading?: boolean;
+  monthRange?: GbifMonthRange | null;
+  familyContext?: string;
+}) {
+  const { L } = useLang();
+  const [iucn, setIucn] = useState<IucnCode | null | undefined>(() => peekGbifIucnCategory(scientific));
+  const validCountry = country && country !== "XX" && /^[A-Z]{2}$/i.test(country.trim())
+    ? country.trim().toUpperCase()
+    : "";
+  const directCount = validCountry && countryFreq
+    ? lookupCountryFrequencyCount(countryFreq, scientific, scientificAliases)
+    : undefined;
+  const filtered = Boolean(monthRange && isGbifMonthFiltered(monthRange));
+  const rangeStart = filtered && monthRange ? monthRange.start : 0;
+  const rangeEnd = filtered && monthRange ? monthRange.end : 0;
+
+  const computeFallback = (months: number[] | null | undefined) => {
+    if (months === undefined) return undefined;
+    if (!months) return null;
+    const range = filtered ? { start: rangeStart, end: rangeEnd } : null;
+    return months.reduce((acc, c, idx) => acc + (isMonthInRange(idx + 1, range) ? c : 0), 0);
+  };
+
+  const [fallbackCount, setFallbackCount] = useState<number | null | undefined>(() => (
+    validCountry && countryFreq && directCount === undefined && scientific
+      ? computeFallback(peekGbifMonthlyCounts(scientific, validCountry))
+      : null
+  ));
+
+  useEffect(() => {
+    const cached = peekGbifIucnCategory(scientific);
+    setIucn(cached);
+    if (cached !== undefined) return;
+    let active = true;
+    void loadGbifIucnCategory(scientific).then(code => {
+      if (active) setIucn(code);
+    });
+    return () => { active = false; };
+  }, [scientific]);
+
+  useEffect(() => {
+    if (!validCountry || !countryFreq || directCount !== undefined || !scientific) {
+      setFallbackCount(null);
+      return;
+    }
+    const cached = peekGbifMonthlyCounts(scientific, validCountry);
+    if (cached !== undefined) {
+      setFallbackCount(computeFallback(cached));
+      return;
+    }
+    let active = true;
+    setFallbackCount(undefined);
+    void loadGbifMonthlyCounts(scientific, validCountry, scientificAliases).then(months => {
+      if (!active) return;
+      setFallbackCount(computeFallback(months));
+    });
+    return () => { active = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [validCountry, countryFreq, directCount, scientific, filtered, rangeStart, rangeEnd]);
+
+  const resolvedCount = directCount !== undefined ? directCount : (fallbackCount ?? null);
+  const rarityTier = validCountry && countryFreq && countryFreq.maxCount > 0 && resolvedCount !== null
+    ? classifyRarity(resolvedCount, countryFreq.maxCount)
+    : null;
+  const iucnLoading = Boolean(scientific) && iucn === undefined;
+  const rarityLoading = Boolean(validCountry) && (
+    Boolean(countryFreqLoading)
+    || (Boolean(countryFreq) && directCount === undefined && fallbackCount === undefined)
+  );
+  const showLoading = iucnLoading || rarityLoading;
+
+  if (!familyContext && !iucn && !rarityTier && !showLoading) return null;
+
+  return (
+    <div className="guide-species-status-row">
+      {familyContext && <span className="guide-split-species-family">{familyContext}</span>}
+      {iucn && (
+        <span
+          className="guide-iucn-badge"
+          data-iucn={iucn}
+          title={`IUCN ${L(...IUCN_LABELS[iucn])} (${iucn})`}
+          aria-label={`IUCN ${L(...IUCN_LABELS[iucn])} (${iucn})`}
+        >
+          {iucn}
+        </span>
+      )}
+      <SpeciesRarityTag tier={rarityTier} />
+      {showLoading && (
+        <span className="guide-status-loading" role="status">
+          {L("로딩 중…", "Loading…")}
+        </span>
+      )}
+    </div>
+  );
+}
+
+export function GuideSeasonBarChart({
+  scientific,
+  scientificAliases,
+  country,
+  monthRange,
+}: {
+  scientific?: string;
+  scientificAliases?: string[];
+  country?: string;
+  monthRange?: GbifMonthRange | null;
+}) {
+  const { L, lang, isKo } = useLang();
+  const validCountry = country && country !== "XX" && /^[A-Z]{2}$/i.test(country.trim())
+    ? country.trim().toUpperCase()
+    : "";
+  const [months, setMonths] = useState<number[] | null | undefined>(
+    () => peekGbifMonthlyCounts(scientific, validCountry),
+  );
+  const filtered = Boolean(monthRange && isGbifMonthFiltered(monthRange));
+  const rangeStart = filtered && monthRange ? monthRange.start : 0;
+  const rangeEnd = filtered && monthRange ? monthRange.end : 0;
+  const activeRange = filtered ? { start: rangeStart, end: rangeEnd } : null;
+
+  useEffect(() => {
+    const cached = peekGbifMonthlyCounts(scientific, validCountry);
+    setMonths(cached);
+    if (cached !== undefined) return;
+    let active = true;
+    void loadGbifMonthlyCounts(scientific, validCountry, scientificAliases).then(result => {
+      if (active) setMonths(result);
+    });
+    return () => { active = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scientific, validCountry]);
+
+  const regionLabel = validCountry ? countryName(validCountry, lang) : L("전 세계", "World");
+  const total = months ? months.reduce((acc, c) => acc + c, 0) : 0;
+  const max = months ? Math.max(...months, 0) : 0;
+
+  return (
+    <div
+      className="guide-season-chart"
+      data-loading={months === undefined || undefined}
+      role="group"
+      aria-label={L(`${regionLabel} 출현 빈도`, `${regionLabel} seasonal frequency`)}
+    >
+      <div className="guide-season-header">
+        <strong>{regionLabel}</strong>
+        <span className="guide-season-subtitle">{L("출현 빈도", "Seasonal frequency")}</span>
+        {months === undefined ? (
+          <span className="guide-season-status" role="status">{L("로딩 중…", "Loading…")}</span>
+        ) : (!months || total === 0) ? (
+          <span className="guide-season-status" role="status">{L("기록 없음", "No records")}</span>
+        ) : null}
+      </div>
+      <div className="guide-season-bars">
+        {Array.from({ length: 12 }, (_, idx) => {
+          const monthNum = idx + 1;
+          const count = months?.[idx] ?? 0;
+          const inRange = isMonthInRange(monthNum, activeRange);
+          const heightStyle = count > 0 && max > 0
+            ? { height: `max(2px, ${Math.round((count / max) * 100)}%)` }
+            : { height: "0px" };
+          const monthLabel = isKo ? `${monthNum}월` : MONTH_SHORT_EN_CHART[idx];
+          const tip = months
+            ? `${monthLabel}: ${count.toLocaleString(lang)}${isKo ? "건" : " records"}`
+            : monthLabel;
+          return (
+            <div key={monthNum} className="guide-season-col" title={tip}>
+              <span className="guide-season-track" aria-hidden="true">
+                <span
+                  className="guide-season-bar"
+                  data-active={filtered ? (inRange ? "true" : "false") : "true"}
+                  style={heightStyle}
+                />
+              </span>
+              <span className="guide-season-month">{isKo ? `${monthNum}월` : MONTH_SHORT_EN_CHART[idx]}</span>
+            </div>
+          );
+        })}
+      </div>
+    </div>
   );
 }

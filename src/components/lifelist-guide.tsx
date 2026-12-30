@@ -1,7 +1,14 @@
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { ChevronDown, ExternalLink, Search, X } from "lucide-react";
 import extinctSpeciesCodes from "../data/guide-extinct-species.json";
-import type { GbifMonthRange } from "../lib/gbif-range";
+import {
+  classifyRarity,
+  loadGbifCountryFrequencies,
+  lookupCountryFrequencyCount,
+  peekGbifCountryFrequencies,
+  type CountryFrequencyData,
+  type GbifMonthRange,
+} from "../lib/gbif-range";
 import { buildFamilyCatalog } from "../lib/species-lookup";
 import { useFontScale } from "../lib/font-scale";
 import { useLang } from "../lib/i18n";
@@ -13,11 +20,14 @@ import {
   formatObservationDate,
   GuidePhoto,
   GuideRangeMap,
+  GuideSeasonBarChart,
   GuideSettingsIcon,
+  GuideSpeciesStatusRow,
   GuideTraits,
   RegionGlobeIcon,
   SpeciesBrandLinks,
   SpeciesCountIcon,
+  SpeciesRarityTag,
   SpeciesStickerArt as GuideSticker,
   TaxonomyTreeIcon,
   type ExpandPhoto,
@@ -99,9 +109,13 @@ export default function LifeListGuide({ items, worldwideItems, country, mobileAp
   const [monthFilterEnabled, setMonthFilterEnabled] = useState(false);
   const [rangeStartMonth, setRangeStartMonth] = useState(1);
   const [rangeEndMonth, setRangeEndMonth] = useState(12);
-  const activeMonthRange: GbifMonthRange | null = monthFilterEnabled
-    ? { start: rangeStartMonth, end: rangeEndMonth }
-    : null;
+  const activeMonthRange: GbifMonthRange | null = useMemo(
+    () => (monthFilterEnabled ? { start: rangeStartMonth, end: rangeEndMonth } : null),
+    [monthFilterEnabled, rangeStartMonth, rangeEndMonth],
+  );
+  const [countryFreq, setCountryFreq] = useState<CountryFrequencyData | null | undefined>(
+    () => (country && country !== "XX" ? peekGbifCountryFrequencies(country, activeMonthRange) : null),
+  );
   const formatMonthLabel = (m: number) => (isKo ? `${m}월` : MONTH_SHORT_EN[m - 1]);
   const monthBadgeLabel = rangeStartMonth === rangeEndMonth
     ? formatMonthLabel(rangeStartMonth)
@@ -196,12 +210,24 @@ export default function LifeListGuide({ items, worldwideItems, country, mobileAp
       return date && date > latest ? date : latest;
     }, "");
   if (sortOrder === "completion") {
+    const completionRank = (family: (typeof livingFamilies)[number]) => {
+      if (family.count === 0) return 3;
+      if (family.complete) return 0;
+      if (family.total - family.count === 1) return 1;
+      return 2;
+    };
     livingFamilies.sort((a, b) => {
-      const remainingA = a.total - a.count;
-      const remainingB = b.total - b.count;
-      return remainingA - remainingB
-        || b.total - a.total
-        || a.index - b.index;
+      const rankA = completionRank(a);
+      const rankB = completionRank(b);
+      if (rankA !== rankB) return rankA - rankB;
+      if (rankA === 0 || rankA === 1) return b.total - a.total || a.index - b.index;
+      if (rankA === 2) {
+        return (b.count / b.total) - (a.count / a.total)
+          || (a.total - a.count) - (b.total - b.count)
+          || b.total - a.total
+          || a.index - b.index;
+      }
+      return a.index - b.index;
     });
   } else if (sortOrder === "observation") {
     const dates = new Map(livingFamilies.map(family => [family.index, latestFirstSeen(family)]));
@@ -236,6 +262,24 @@ export default function LifeListGuide({ items, worldwideItems, country, mobileAp
     setOpenSpecies(null);
     panel.current?.parentElement?.scrollTo({ top: 0 });
   }, [country]);
+
+  useEffect(() => {
+    if (!country || country === "XX") {
+      setCountryFreq(null);
+      return;
+    }
+    const cached = peekGbifCountryFrequencies(country, activeMonthRange);
+    if (cached) {
+      setCountryFreq(cached);
+      return;
+    }
+    let active = true;
+    setCountryFreq(undefined);
+    void loadGbifCountryFrequencies(country, activeMonthRange).then(data => {
+      if (active) setCountryFreq(data);
+    });
+    return () => { active = false; };
+  }, [country, activeMonthRange]);
 
   useEffect(() => {
     if (!country || regionLists !== undefined) return;
@@ -416,7 +460,15 @@ export default function LifeListGuide({ items, worldwideItems, country, mobileAp
         <div id={recordId} className="guide-observation">
           <div className="guide-observation-heading">
             <div className="guide-observation-name">
-              {familyContext && <span className="guide-split-species-family">{familyContext}</span>}
+              <GuideSpeciesStatusRow
+                scientific={species.scientific}
+                scientificAliases={species.scientificAliases}
+                country={country}
+                countryFreq={countryFreq}
+                countryFreqLoading={countryFreq === undefined}
+                monthRange={activeMonthRange}
+                familyContext={familyContext}
+              />
               {names}
             </div>
             {record && (firstYear || record.observationCount !== undefined) && (
@@ -460,6 +512,12 @@ export default function LifeListGuide({ items, worldwideItems, country, mobileAp
             <SpeciesBrandLinks code={species.code} mobileApp={mobileApp} />
           </div>
         </div>
+        <GuideSeasonBarChart
+          scientific={species.scientific}
+          scientificAliases={species.scientificAliases}
+          country={country}
+          monthRange={activeMonthRange}
+        />
         <GuideRangeMap name={name} scientific={species.scientific} monthRange={activeMonthRange} />
       </>
     );
@@ -503,6 +561,12 @@ export default function LifeListGuide({ items, worldwideItems, country, mobileAp
                 renderSpeciesDetailContent(species, record, recordId, false)
               ) : (
                 <div className="guide-species-card">
+                  {country && country !== "XX" && countryFreq && (() => {
+                    const freqCount = lookupCountryFrequencyCount(countryFreq, species.scientific, species.scientificAliases);
+                    return freqCount !== undefined
+                      ? <SpeciesRarityTag tier={classifyRarity(freqCount, countryFreq.maxCount)} />
+                      : null;
+                  })()}
                   <button type="button" className="guide-species-art guide-species-button"
                     aria-label={record
                       ? L(`${name} 관찰 기록`, `${name} observation details`)
@@ -746,6 +810,11 @@ export default function LifeListGuide({ items, worldwideItems, country, mobileAp
           )}
         </div>
       </div>}
+      {country && country !== "XX" && countryFreq === undefined && (
+        <p className="guide-match-count guide-freq-loading" role="status">
+          {L("출현 빈도 로딩 중…", "Loading regional frequency…")}
+        </p>
+      )}
       {regionFamilies.length > 0 && filtering && <p className="guide-match-count" role="status">
         {hasExtinctMatches
           ? L(`집계 대상 ${matchCount.toLocaleString(lang)}종 일치`, `${matchCount.toLocaleString(lang)} matching species counted`)
