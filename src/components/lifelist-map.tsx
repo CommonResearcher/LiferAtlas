@@ -49,15 +49,11 @@ const CANVAS_MODE_THRESHOLD = 150;
 const SPRITE_CACHE_PX = 160;
 
 type GeoPoint = { lat: number; lon: number; exact: boolean };
-type MapStyleId = "blank" | "opentopo" | "worldTopo" | "natgeo" | "terrain" | "satellite" | "soft" | "osm";
+type MapStyleId = "blank" | "lightLabels" | "ocean" | "worldTopo" | "natgeo" | "satellite";
 const MAP_STYLE_KEY = "lifer-atlas-map-style-v1";
-const OSM_URL = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
-const OSM_ATTR =
-  '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap contributors</a>';
 const ESRI_ATTR = "Tiles &copy; Esri";
-
-const OPENTOPO_ATTR =
-  'Map data: &copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap</a>, SRTM | Style: &copy; <a href="https://opentopomap.org" target="_blank" rel="noreferrer">OpenTopoMap</a>';
+const GBIF_ATTR =
+  '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap</a> &copy; <a href="https://openmaptiles.org/" target="_blank" rel="noreferrer">OpenMapTiles</a> · <a href="https://www.gbif.org/" target="_blank" rel="noreferrer">GBIF</a>';
 
 const PREVIEW_TILE = { z: 6, x: 54, y: 25 };
 
@@ -84,24 +80,34 @@ const MAP_STYLES: Record<
   }
 > = {
   blank: {
-    labelKo: "미니멀 백지도",
-    labelEn: "Minimal Light",
-    descKo: "새 스티커가 돋보이는 깔끔한 배경",
-    descEn: "Clean canvas that highlights bird stickers",
+    labelKo: "라이트 캔버스",
+    labelEn: "Light Canvas",
+    descKo: "지명 없이 새 스티커가 돋보이는 깔끔한 배경",
+    descEn: "Clean labelless canvas that highlights bird stickers",
     url: "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}",
     attribution: ESRI_ATTR,
-    maxZoom: 16,
-  },
-  opentopo: {
-    labelKo: "아웃도어 지형도",
-    labelEn: "Outdoor Topo",
-    descKo: "등고선과 산악 지형 강조",
-    descEn: "Contour lines and mountain topography",
-    url: "https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png",
-    attribution: OPENTOPO_ATTR,
     maxZoom: 18,
-    maxNativeZoom: 17,
-    subdomains: "abc",
+    maxNativeZoom: 16,
+  },
+  lightLabels: {
+    labelKo: "라이트 (지명)",
+    labelEn: "Light (Labels)",
+    descKo: "경계선 없이 깔끔한 한국어 지명 라이트 지도",
+    descEn: "Borderless light basemap with clean place names",
+    url: "https://tile.gbif.org/3857/omt/{z}/{x}/{y}@2x.png?style=gbif-geyser",
+    attribution: GBIF_ATTR,
+    maxZoom: 16,
+    maxNativeZoom: 14,
+  },
+  ocean: {
+    labelKo: "해양 지형도",
+    labelEn: "Ocean Atlas",
+    descKo: "파스텔 바다 수심 음영과 부드러운 자연 지형",
+    descEn: "Pastel ocean bathymetry with soft physical terrain",
+    url: "https://server.arcgisonline.com/ArcGIS/rest/services/Ocean/World_Ocean_Base/MapServer/tile/{z}/{y}/{x}",
+    attribution: ESRI_ATTR,
+    maxZoom: 16,
+    maxNativeZoom: 10,
   },
   worldTopo: {
     labelKo: "컬러 지형도",
@@ -122,41 +128,14 @@ const MAP_STYLES: Record<
     maxZoom: 16,
     maxNativeZoom: 12,
   },
-  terrain: {
-    labelKo: "자연 지형도",
-    labelEn: "Natural Terrain",
-    descKo: "지명 없이 부드러운 음영 지형",
-    descEn: "Shaded physical terrain without labels",
-    url: "https://server.arcgisonline.com/ArcGIS/rest/services/World_Terrain_Base/MapServer/tile/{z}/{y}/{x}",
-    attribution: ESRI_ATTR,
-    maxZoom: 13,
-  },
   satellite: {
     labelKo: "위성 지도",
     labelEn: "Satellite",
-    descKo: "실제 위성 항공 사진",
-    descEn: "High-resolution satellite imagery",
-    url: "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+    descKo: "고배율 확대에 강한 고선명 항공·위성 사진",
+    descEn: "High-clarity satellite imagery for deep zoom",
+    url: "https://clarity.maptiles.arcgis.com/arcgis/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
     attribution: "Tiles &copy; Esri — Source: Esri, Maxar, Earthstar Geographics",
     maxZoom: 18,
-  },
-  soft: {
-    labelKo: "부드러운 지도",
-    labelEn: "Soft Map",
-    descKo: "채도를 낮춘 편안한 도로 지도",
-    descEn: "Muted road map with gentle contrast",
-    url: OSM_URL,
-    attribution: OSM_ATTR,
-    maxZoom: 19,
-  },
-  osm: {
-    labelKo: "OpenStreetMap",
-    labelEn: "OpenStreetMap",
-    descKo: "표준 도로·지명 상세 지도",
-    descEn: "Detailed standard street & place map",
-    url: OSM_URL,
-    attribution: OSM_ATTR,
-    maxZoom: 19,
   },
 };
 
@@ -267,7 +246,7 @@ export default function LifeListMap({
   const [sizes, setSizes] = useState<SizeDict | null>(() => getCachedSizeDict());
   const [stickerSize, setStickerSize] = useState(() => Math.round(loadNumberPref("map.stickerSize", 60, 24, 120)));
   const [sizeWeight, setSizeWeight] = useState(() => Math.round(loadNumberPref("map.sizeWeight", 50, 0, 100)));
-  const [restGap, setRestGap] = useState(() => loadNumberPref("map.restGap", DEFAULT_REST_GAP, 0.55, 1.8));
+  const [restGap, setRestGap] = useState(() => loadNumberPref("map.restGap", DEFAULT_REST_GAP, 0, 1.8));
   const [restScale, setRestScale] = useState(() =>
     Math.round(loadNumberPref("map.restScale", DEFAULT_REST_SCALE, 30, 120)),
   );
@@ -1284,9 +1263,6 @@ export default function LifeListMap({
               .then(img => {
                 if (!img || abort.cancelled) return;
                 baseMapCtx.save();
-                if (mapStyle === "soft") {
-                  baseMapCtx.filter = "saturate(0.42) brightness(1.06) contrast(0.92)";
-                }
                 baseMapCtx.imageSmoothingEnabled = true;
                 baseMapCtx.imageSmoothingQuality = "high";
                 baseMapCtx.drawImage(img, dx, dy, dw, dh);
@@ -1679,7 +1655,7 @@ export default function LifeListMap({
               </div>
 
               <div className="map-settings-section">
-                <h4>{L("접힌 그룹 (기본)", "Collapsed Group")}</h4>
+                <h4>{L("접힌 상태 (기본)", "Collapsed State")}</h4>
                 <label className="map-settings-slider-row">
                   <span>{L("크기", "Size")}</span>
                   <input
@@ -1698,7 +1674,7 @@ export default function LifeListMap({
                   <input
                     type="range"
                     aria-label={L("접힘 간격", "Collapsed spacing")}
-                    min={0.55}
+                    min={0}
                     max={1.8}
                     step={0.05}
                     value={restGap}

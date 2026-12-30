@@ -1,4 +1,4 @@
-import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   BookOpen,
   CalendarDays,
@@ -17,14 +17,15 @@ import { FamilyFilter, familyKey } from "./family-filter";
 import { BirdStickerPoster, loadStickerDict, type StickerDict, type StickerSpecies } from "./bird-stickers";
 import { LifeListTimeline } from "./lifelist-timeline";
 import {
-  checklistUrl,
-  formatObservationDate,
+  GuideObservationDates,
   GuidePhoto,
   GuideRangeMap,
   GuideSeasonBarChart,
+  GuideSizeScale,
   GuideSpeciesStatusRow,
   GuideTraits,
   RegionGlobeIcon,
+  resolveObservedMonths,
   SpeciesBrandLinks,
   SpeciesCountIcon,
   SpeciesStickerArt,
@@ -48,6 +49,7 @@ import {
 } from "../lib/prefs";
 import { countryCodeOfSp, countryName } from "bird-taxonomy/regions";
 import type { FamilyInfo } from "bird-taxonomy/lookup";
+import { orderForFamily } from "../data/bird-orders";
 import {
   FONT_SCALE_MAX,
   FONT_SCALE_MIN,
@@ -81,6 +83,16 @@ export type SummarySpecies = {
   countryLabel?: string;
   locId?: string;
   subId?: string;
+  latestDate?: string;
+  latestLoc?: string;
+  latestLocId?: string;
+  latestSubId?: string;
+  countryLatestDate?: string;
+  countryLatestLoc?: string;
+  countryLatestLocId?: string;
+  countryLatestSubId?: string;
+  observedMonths?: number[];
+  countryObservedMonths?: number[];
   lat?: number;
   lon?: number;
   order: number;
@@ -95,6 +107,15 @@ function countryFlag(code: string): string {
   if (cc === "XX") return "🌊";
   if (!/^[A-Z]{2}$/.test(cc)) return "";
   return String.fromCodePoint(0x1f1e6 + cc.charCodeAt(0) - 65, 0x1f1e6 + cc.charCodeAt(1) - 65);
+}
+
+function isDesktopSplitWidth() {
+  return typeof window !== "undefined" && window.matchMedia("(min-width: 1000px)").matches;
+}
+
+function subscribeToSplitWidth(update: () => void) {
+  window.addEventListener("resize", update);
+  return () => window.removeEventListener("resize", update);
 }
 
 export function LifeListSummary({
@@ -263,6 +284,16 @@ export function LifeListSummary({
         countryLabel: cLabel,
         locId: entry.locId,
         subId: entry.subId,
+        latestDate: entry.latestDate,
+        latestLoc: entry.latestLoc,
+        latestLocId: entry.latestLocId,
+        latestSubId: entry.latestSubId,
+        countryLatestDate: entry.countryLatestDate,
+        countryLatestLoc: entry.countryLatestLoc,
+        countryLatestLocId: entry.countryLatestLocId,
+        countryLatestSubId: entry.countryLatestSubId,
+        observedMonths: entry.observedMonths,
+        countryObservedMonths: entry.countryObservedMonths,
         lat: entry.lat,
         lon: entry.lon,
         order: entry.order ?? idx + 1,
@@ -277,13 +308,34 @@ export function LifeListSummary({
         ? lifeList.scientific.map((sci, i) => ({ sci, name: sci, order: i + 1 }))
         : lifeList.names.map((name, i) => ({ sci: "", name, order: i + 1 }));
 
+    const mergeSpecies = (prev: SummarySpecies, candidate: SummarySpecies): SummarySpecies => {
+      const preferCandidate = Boolean(candidate.date && (!prev.date || candidate.date < prev.date));
+      const base = preferCandidate ? candidate : prev;
+      const other = preferCandidate ? prev : candidate;
+      const baseLatest = base.latestDate ?? base.date;
+      const otherLatest = other.latestDate ?? other.date;
+      const useOtherLatest = Boolean(otherLatest && (!baseLatest || otherLatest > baseLatest));
+      const months = new Set<number>([
+        ...(resolveObservedMonths(base) ?? []),
+        ...(resolveObservedMonths(other) ?? []),
+      ]);
+      return {
+        ...base,
+        ...(useOtherLatest ? {
+          latestDate: other.latestDate ?? other.date,
+          latestLoc: other.latestDate ? other.latestLoc : other.loc,
+          latestLocId: other.latestDate ? other.latestLocId : other.locId,
+          latestSubId: other.latestDate ? other.latestSubId : other.subId,
+        } : {}),
+        ...(months.size > 0 ? { observedMonths: [...months].sort((a, b) => a - b) } : {}),
+      };
+    };
+
     const worldSeen = new Map<string, SummarySpecies>();
     rawEntries.forEach((entry, idx) => {
       const candidate = toSummarySpecies(entry, idx);
       const prev = worldSeen.get(candidate.key);
-      if (!prev || (candidate.date && (!prev.date || candidate.date < prev.date))) {
-        worldSeen.set(candidate.key, candidate);
-      }
+      worldSeen.set(candidate.key, prev ? mergeSpecies(prev, candidate) : candidate);
     });
     const worldList = [...worldSeen.values()];
 
@@ -296,12 +348,20 @@ export function LifeListSummary({
         byCountry.set(candidate.countryCode, map);
       }
       const prev = map.get(candidate.key);
-      if (!prev || (candidate.date && (!prev.date || candidate.date < prev.date))) {
-        map.set(candidate.key, candidate);
-      }
+      map.set(candidate.key, prev ? mergeSpecies(prev, candidate) : candidate);
     };
 
-    for (const s of worldList) addCountryCandidate({ ...s, observationCount: s.countryObservationCount });
+    for (const s of worldList) {
+      addCountryCandidate({
+        ...s,
+        observationCount: s.countryObservationCount,
+        latestDate: s.countryLatestDate,
+        latestLoc: s.countryLatestLoc,
+        latestLocId: s.countryLatestLocId,
+        latestSubId: s.countryLatestSubId,
+        observedMonths: s.countryObservedMonths,
+      });
+    }
     (lifeList.countryEntries ?? []).forEach((entry, idx) => {
       addCountryCandidate(toSummarySpecies(entry, idx));
     });
@@ -528,9 +588,18 @@ export function LifeListSummary({
   }, [scopedSpecies]);
 
   const [listLimit, setListLimit] = useState(120);
+  const listPanelRef = useRef<HTMLDivElement>(null);
+  const listSplitLeftRef = useRef<HTMLDivElement>(null);
+  const listDetailBodyRef = useRef<HTMLDivElement>(null);
   const listSentinelRef = useRef<HTMLDivElement>(null);
   const listContentHeaderRef = useRef<HTMLDivElement>(null);
   const activeListRowRef = useRef<HTMLDivElement>(null);
+  const isSplitDesktop = useSyncExternalStore(subscribeToSplitWidth, isDesktopSplitWidth, () => false);
+  const selectedListRow = useMemo(() => {
+    if (!openListSpecies) return null;
+    return scopedSpecies.find(row => row.key === openListSpecies) ?? null;
+  }, [openListSpecies, scopedSpecies]);
+  const listSplitOpen = tab === "list" && isSplitDesktop && selectedListRow !== null;
 
   useEffect(() => {
     setListLimit(120);
@@ -542,16 +611,51 @@ export function LifeListSummary({
   }, [effectiveCountry, effectiveYear, selectedFamilies]);
 
   useLayoutEffect(() => {
-    const scroller = summarySectionRef.current;
+    listDetailBodyRef.current?.scrollTo({ top: 0 });
+  }, [openListSpecies]);
+
+  useLayoutEffect(() => {
+    if (tab !== "list") return;
+    const panel = listPanelRef.current;
+    const bar = listContentHeaderRef.current;
+    if (!panel) return;
+    const syncHeaderHeight = () => {
+      const h = bar ? Math.round(bar.getBoundingClientRect().height) : 0;
+      panel.style.setProperty("--list-controls-height", `${h}px`);
+    };
+    syncHeaderHeight();
+    if (!bar || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(syncHeaderHeight);
+    observer.observe(bar);
+    return () => observer.disconnect();
+  }, [tab, fontScale, listSplitOpen]);
+
+  useLayoutEffect(() => {
+    if (tab !== "list") return;
     const row = openListSpecies ? activeListRowRef.current : null;
-    if (!scroller || !row) return;
+    if (!row) return;
+    if (listSplitOpen) {
+      const scroller = listSplitLeftRef.current;
+      if (!scroller) return;
+      const topOffset = listContentHeaderRef.current?.offsetHeight ?? 0;
+      const rowRect = row.getBoundingClientRect();
+      const scrollerRect = scroller.getBoundingClientRect();
+      if (rowRect.top < scrollerRect.top + topOffset) {
+        scroller.scrollTop += rowRect.top - (scrollerRect.top + topOffset);
+      } else if (rowRect.bottom > scrollerRect.bottom) {
+        scroller.scrollTop += rowRect.bottom - scrollerRect.bottom;
+      }
+      return;
+    }
+    const scroller = summarySectionRef.current;
+    if (!scroller) return;
     const topOffset = listContentHeaderRef.current?.offsetHeight ?? 0;
     const target = Math.max(0, scroller.scrollTop + row.getBoundingClientRect().top - scroller.getBoundingClientRect().top - scroller.clientTop - topOffset);
     const extraSpace = Math.max(0, Math.ceil(target + scroller.clientHeight - scroller.scrollHeight));
     if (extraSpace) scroller.style.setProperty("--list-scroll-space", `${extraSpace}px`);
     scroller.scrollTop = target;
     return () => { scroller.style.removeProperty("--list-scroll-space"); };
-  }, [openListSpecies]);
+  }, [openListSpecies, listSplitOpen, tab]);
 
   useEffect(() => {
     if (tab !== "list" || listLimit >= taxonomicResults.length) return;
@@ -663,6 +767,169 @@ export function LifeListSummary({
     .filter(Boolean)
     .join(" · ");
 
+  const toolbarMarkup = (
+    <div className="toolbar">
+      <div className="toolbar-global-filters" role="region" aria-label={L("지역·연도·과 필터", "Region, year and family filters")}>
+        {countryOptions.length > 0 && (
+          <button
+            type="button"
+            className="toolbar-filter-btn toolbar-filter-country"
+            aria-label={L("지역 선택", "Select region")}
+            aria-haspopup="dialog"
+            aria-expanded={regionModalOpen}
+            data-filtered={effectiveCountry ? "true" : undefined}
+            title={`${L("지역", "Region")}: ${activeCountryLabel}`}
+            onClick={() => setRegionModalOpen(true)}
+          >
+            <RegionGlobeIcon />
+            <span>{activeCountryLabel}</span>
+          </button>
+        )}
+        {yearOptions.length > 0 && (
+          <button
+            type="button"
+            className="toolbar-filter-btn toolbar-filter-year"
+            aria-label={L("연도 선택", "Select year")}
+            aria-haspopup="dialog"
+            aria-expanded={yearModalOpen}
+            data-filtered={effectiveYear ? "true" : undefined}
+            title={`${L("연도", "Year")}: ${effectiveYear || L("전체 기간", "All Years")}`}
+            onClick={() => setYearModalOpen(true)}
+          >
+            <span className="year-label-full">
+              {effectiveYear || L("전체 기간", "All Years")}
+            </span>
+            <span className="year-label-short">{effectiveYear || L("전체 기간", "All Years")}</span>
+          </button>
+        )}
+        <FamilyFilter rows={yearSpecies} selectedFamilies={selectedFamilies}
+          setSelectedFamilies={setSelectedFamilies} count={scopedSpecies.length} />
+      </div>
+
+      <div className="toolbar-right-actions">
+        <span
+          className="toolbar-species-count"
+          aria-live="polite"
+          aria-label={isKo ? `${scopedSpecies.length}종` : `${scopedSpecies.length} species`}
+          title={isKo ? `${scopedSpecies.length}종` : `${scopedSpecies.length} species`}
+        >
+          <SpeciesCountIcon />
+          <strong>{scopedSpecies.length}</strong>
+        </span>
+      </div>
+    </div>
+  );
+
+  const renderListSpeciesDetail = (row: SummarySpecies, isSplitPane: boolean) => {
+    const firstYear = row.date?.match(/^(\d{4})-/)?.[1];
+    const detailId = `list-detail-${row.key}`;
+    const rowAliases = dictionary?.scientificAliasesForCode(row.code);
+    const familyContext = isSplitPane && row.family
+      ? (() => {
+        const famTitle = (isKo && row.family.korean) || row.family.english || row.family.scientific;
+        const order = orderForFamily(row.family.scientific);
+        const orderTitle = isKo ? order.korean : order.english;
+        return famTitle ? `${orderTitle} · ${famTitle}` : orderTitle;
+      })()
+      : undefined;
+    const names = (
+      <>
+        <strong>{row.displayName}</strong>
+        {(row.subEnglish || row.scientific) && (
+          <span className="guide-species-taxonomy">
+            {row.subEnglish && <span lang="en">{row.subEnglish}</span>}
+            {row.scientific && <i>{row.scientific}</i>}
+          </span>
+        )}
+      </>
+    );
+    return (
+      <>
+        <div className="guide-species-card">
+          {isSplitPane ? (
+            <div className="guide-species-art">
+              <SpeciesStickerArt dict={stickerDict} code={row.code} />
+            </div>
+          ) : (
+            <button
+              type="button"
+              className="guide-species-art guide-species-button"
+              aria-label={L(`${row.displayName} 닫기`, `Close ${row.displayName}`)}
+              aria-expanded={true}
+              aria-controls={detailId}
+              onClick={() => selectListSpecies(null)}
+            >
+              <SpeciesStickerArt dict={stickerDict} code={row.code} />
+            </button>
+          )}
+        </div>
+        <div id={detailId} className="guide-observation">
+          <div className="guide-observation-heading">
+            <div className="guide-observation-name">
+              <GuideSpeciesStatusRow
+                code={row.code}
+                scientific={row.scientific}
+                scientificAliases={rowAliases}
+                country={effectiveCountry}
+                countryFreq={listCountryFreq}
+                countryFreqLoading={listCountryFreq === undefined}
+                familyContext={familyContext}
+              />
+              {names}
+            </div>
+            {(firstYear || row.observationCount !== undefined) && (
+              <div className="guide-observation-meta">
+                {firstYear && (
+                  <span
+                    className="guide-first-year"
+                    aria-label={L(`최초 관찰 연도 ${firstYear}년`, `First seen in ${firstYear}`)}
+                    title={L("최초 관찰 연도", "First observed year")}
+                  >
+                    {firstYear}
+                  </span>
+                )}
+                {row.observationCount !== undefined && (
+                  <span
+                    className="guide-sighting-count"
+                    aria-label={L(`관찰 횟수 ${row.observationCount.toLocaleString(lang)}회`, `Sightings: ${row.observationCount.toLocaleString(lang)}`)}
+                    title={L("관찰 횟수", "Sightings")}
+                  >
+                    {isKo ? `${row.observationCount.toLocaleString(lang)}회` : `${row.observationCount.toLocaleString(lang)}×`}
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+          <GuideObservationDates record={row} />
+        </div>
+        <div className="guide-reference-row">
+          <GuidePhoto
+            name={row.displayName}
+            english={row.english || row.rawName}
+            scientific={row.scientific}
+            expandPhoto={expand}
+          />
+          <div className="guide-observation guide-reference-details">
+            <GuideTraits code={row.code} />
+            <SpeciesBrandLinks code={row.code} mobileApp={mobileApp} />
+          </div>
+        </div>
+        <GuideSizeScale code={row.code} dict={stickerDict} />
+        <GuideSeasonBarChart
+          scientific={row.scientific}
+          scientificAliases={rowAliases}
+          country={effectiveCountry}
+          observedMonths={resolveObservedMonths(row)}
+        />
+        <GuideRangeMap
+          name={row.displayName}
+          scientific={row.scientific}
+          scientificAliases={rowAliases}
+        />
+      </>
+    );
+  };
+
   return (
     <>
       {!fromPlanner && <input
@@ -705,56 +972,7 @@ export function LifeListSummary({
       )}
 
       <section ref={summarySectionRef} className="lifelist-summary-section">
-        {tab !== "guide" && <div className="toolbar">
-          <div className="toolbar-global-filters" role="region" aria-label={L("지역·연도·과 필터", "Region, year and family filters")}>
-            {countryOptions.length > 0 && (
-              <button
-                type="button"
-                className="toolbar-filter-btn toolbar-filter-country"
-                aria-label={L("지역 선택", "Select region")}
-                aria-haspopup="dialog"
-                aria-expanded={regionModalOpen}
-                data-filtered={effectiveCountry ? "true" : undefined}
-                title={`${L("지역", "Region")}: ${activeCountryLabel}`}
-                onClick={() => setRegionModalOpen(true)}
-              >
-                <RegionGlobeIcon />
-                <span>{activeCountryLabel}</span>
-              </button>
-            )}
-            {yearOptions.length > 0 && (
-              <button
-                type="button"
-                className="toolbar-filter-btn toolbar-filter-year"
-                aria-label={L("연도 선택", "Select year")}
-                aria-haspopup="dialog"
-                aria-expanded={yearModalOpen}
-                data-filtered={effectiveYear ? "true" : undefined}
-                title={`${L("연도", "Year")}: ${effectiveYear || L("전체 기간", "All Years")}`}
-                onClick={() => setYearModalOpen(true)}
-              >
-                <span className="year-label-full">
-                  {effectiveYear || L("전체 기간", "All Years")}
-                </span>
-                <span className="year-label-short">{effectiveYear || L("전체 기간", "All Years")}</span>
-              </button>
-            )}
-            <FamilyFilter rows={yearSpecies} selectedFamilies={selectedFamilies}
-              setSelectedFamilies={setSelectedFamilies} count={scopedSpecies.length} />
-          </div>
-
-          <div className="toolbar-right-actions">
-            <span
-              className="toolbar-species-count"
-              aria-live="polite"
-              aria-label={isKo ? `${scopedSpecies.length}종` : `${scopedSpecies.length} species`}
-              title={isKo ? `${scopedSpecies.length}종` : `${scopedSpecies.length} species`}
-            >
-              <SpeciesCountIcon />
-              <strong>{scopedSpecies.length}</strong>
-            </span>
-          </div>
-        </div>}
+        {tab !== "guide" && tab !== "list" && toolbarMarkup}
 
         {tab === "map" ? (
           <Suspense fallback={<p className="sticker-loading">{L("지도 준비 중…", "Loading map…")}</p>}>
@@ -797,245 +1015,166 @@ export function LifeListSummary({
             )}
           </div>
         ) : (
-          <div className="bird-panel bird-panel-list" data-species-open={openListSpecies ? "true" : undefined}>
-            <div ref={listContentHeaderRef} className="list-content-header">
-              <label className="guide-search">
-                <Search size={15} aria-hidden="true" />
-                <input
-                  aria-label={L("종 검색", "Search species")}
-                  type="search"
-                  placeholder={L("한국어명, 영문명, 학명, 장소 검색", "Search species, family, country, location")}
-                  value={query}
-                  onChange={e => setQuery(e.target.value)}
-                />
-              </label>
-            </div>
+          <div
+            ref={listPanelRef}
+            className="bird-panel bird-panel-list"
+            data-species-open={openListSpecies ? "true" : undefined}
+            data-split-open={listSplitOpen || undefined}
+          >
+            <div className="list-split">
+              <div ref={listSplitLeftRef} className="list-split-left">
+                {toolbarMarkup}
+                <div ref={listContentHeaderRef} className="list-content-header">
+                  <label className="guide-search">
+                    <Search size={15} aria-hidden="true" />
+                    <input
+                      aria-label={L("종 검색", "Search species")}
+                      type="search"
+                      placeholder={L("한국어명, 영문명, 학명, 장소 검색", "Search species, family, country, location")}
+                      value={query}
+                      onChange={e => setQuery(e.target.value)}
+                    />
+                  </label>
+                </div>
 
-            {term && (
-              <p className="guide-match-count" role="status">
-                {isKo ? `검색 결과 ${taxonomicResults.length}종` : `${taxonomicResults.length} results`}
-              </p>
-            )}
+                {term && (
+                  <p className="guide-match-count" role="status">
+                    {isKo ? `검색 결과 ${taxonomicResults.length}종` : `${taxonomicResults.length} results`}
+                  </p>
+                )}
 
-            <div className="bird-list">
-              {!filtered.length ? (
-                <p>{L("조건에 맞는 관찰 종이 없습니다.", "No matching species found.")}</p>
-              ) : (
-                familyGroups.map(group => (
-                  <div className="family-group" key={group.key}>
-                    {dictionary && (
-                      <div className="family-header">
-                        <span className="family-title">
-                          <strong>
-                            {group.korean || group.english || group.scientific || L("기타 · 미분류", "Other / Unclassified")}
-                          </strong>
-                          {group.korean ? (
-                            group.english && (
-                              <span className="family-sub">
-                                {group.english} · <i>{group.scientific}</i>
-                              </span>
-                            )
-                          ) : (
-                            group.scientific &&
-                            group.english && (
-                              <span className="family-sub">
-                                <i>{group.scientific}</i>
-                              </span>
-                            )
-                          )}
-                        </span>
-                        <span className="family-count">
-                          {isKo ? `${group.rows.length}종` : `${group.rows.length}`}
-                        </span>
-                      </div>
-                    )}
-                    {group.rows.map(row => {
-                      const expanded = openListSpecies === row.key;
-                      if (expanded) {
-                        const firstYear = row.date?.match(/^(\d{4})-/)?.[1];
-                        const place = row.loc || row.countryLabel;
-                        const locationUrl = row.locId && /^L[0-9]+$/i.test(row.locId)
-                          ? "https://ebird.org/hotspot/" + row.locId : undefined;
-                        const firstChecklist = checklistUrl(row.subId);
-                        const detailId = `list-detail-${row.key}`;
-                        const rowAliases = dictionary?.scientificAliasesForCode(row.code);
-                        const names = (
-                          <>
-                            <strong>{row.displayName}</strong>
-                            {(row.subEnglish || row.scientific) && (
-                              <span className="guide-species-taxonomy">
-                                {row.subEnglish && <span lang="en">{row.subEnglish}</span>}
-                                {row.scientific && <i>{row.scientific}</i>}
-                              </span>
-                            )}
-                          </>
-                        );
-                        return (
-                          <div ref={activeListRowRef} className="bird-row" key={row.key} data-expanded="true">
-                            <div className="guide-species list-species-detail" data-seen="true" data-expanded="true">
-                              <div className="guide-species-card">
-                                <button
-                                  type="button"
-                                  className="guide-species-art guide-species-button"
-                                  aria-label={L(`${row.displayName} 닫기`, `Close ${row.displayName}`)}
-                                  aria-expanded={true}
-                                  aria-controls={detailId}
-                                  onClick={() => selectListSpecies(null)}
-                                >
-                                  <SpeciesStickerArt dict={stickerDict} code={row.code} />
-                                </button>
-                              </div>
-                              <div id={detailId} className="guide-observation">
-                                <div className="guide-observation-heading">
-                                  <div className="guide-observation-name">
-                                    <GuideSpeciesStatusRow
-                                      code={row.code}
-                                      scientific={row.scientific}
-                                      scientificAliases={rowAliases}
-                                      country={effectiveCountry}
-                                      countryFreq={listCountryFreq}
-                                      countryFreqLoading={listCountryFreq === undefined}
-                                    />
-                                    {names}
-                                  </div>
-                                  {(firstYear || row.observationCount !== undefined) && (
-                                    <div className="guide-observation-meta">
-                                      {firstYear && (
-                                        <span
-                                          className="guide-first-year"
-                                          aria-label={L(`최초 관찰 연도 ${firstYear}년`, `First seen in ${firstYear}`)}
-                                          title={L("최초 관찰 연도", "First observed year")}
-                                        >
-                                          {firstYear}
-                                        </span>
-                                      )}
-                                      {row.observationCount !== undefined && (
-                                        <span
-                                          className="guide-sighting-count"
-                                          aria-label={L(`관찰 횟수 ${row.observationCount.toLocaleString(lang)}회`, `Sightings: ${row.observationCount.toLocaleString(lang)}`)}
-                                          title={L("관찰 횟수", "Sightings")}
-                                        >
-                                          {isKo ? `${row.observationCount.toLocaleString(lang)}회` : `${row.observationCount.toLocaleString(lang)}×`}
-                                        </span>
-                                      )}
-                                    </div>
-                                  )}
-                                </div>
-                                <dl>
-                                  <div className="guide-observation-date">
-                                    <dt>{L("관찰 일자 :", "Observation date:")}</dt>
-                                    <dd>
-                                      {firstChecklist ? (
-                                        <a className="guide-observation-link" href={firstChecklist} target="_blank" rel="noopener noreferrer">
-                                          <span>{formatObservationDate(row.date, lang, L("기록 없음", "Unavailable"))}</span>
-                                          <ExternalLink size={13} aria-hidden="true" />
-                                        </a>
-                                      ) : formatObservationDate(row.date, lang, L("기록 없음", "Unavailable"))}
-                                    </dd>
-                                  </div>
-                                  <div className="guide-observation-location">
-                                    <dt>{L("관찰 장소 :", "Location:")}</dt>
-                                    <dd title={place}>
-                                      {place && locationUrl ? (
-                                        <a className="guide-observation-link" href={locationUrl} target="_blank" rel="noopener noreferrer">
-                                          <span>{place}</span>
-                                          <ExternalLink size={13} aria-hidden="true" />
-                                        </a>
-                                      ) : place || L("기록 없음", "Unavailable")}
-                                    </dd>
-                                  </div>
-                                </dl>
-                              </div>
-                              <div className="guide-reference-row">
-                                <GuidePhoto
-                                  name={row.displayName}
-                                  english={row.english || row.rawName}
-                                  scientific={row.scientific}
-                                  expandPhoto={expand}
-                                />
-                                <div className="guide-observation guide-reference-details">
-                                  <GuideTraits code={row.code} />
-                                  <SpeciesBrandLinks code={row.code} mobileApp={mobileApp} />
-                                </div>
-                              </div>
-                              <GuideSeasonBarChart
-                                scientific={row.scientific}
-                                scientificAliases={rowAliases}
-                                country={effectiveCountry}
-                              />
-                              <GuideRangeMap
-                                name={row.displayName}
-                                scientific={row.scientific}
-                                scientificAliases={rowAliases}
-                              />
-                            </div>
-                          </div>
-                        );
-                      }
-                      return (
-                        <div className="bird-row" key={row.key}>
-                          <div
-                            className="species-name list-species-summary"
-                            role="button"
-                            tabIndex={0}
-                            aria-expanded={false}
-                            onClick={() => selectListSpecies(row.key)}
-                            onKeyDown={e => {
-                              if (e.key === "Enter" || e.key === " ") {
-                                e.preventDefault();
-                                selectListSpecies(row.key);
-                              }
-                            }}
-                          >
-                            <span className="list-species-sticker" aria-hidden="true">
-                              <SpeciesStickerArt dict={stickerDict} code={row.code} />
+                <div className="bird-list">
+                  {!filtered.length ? (
+                    <p>{L("조건에 맞는 관찰 종이 없습니다.", "No matching species found.")}</p>
+                  ) : (
+                    familyGroups.map(group => (
+                      <div className="family-group" key={group.key}>
+                        {dictionary && (
+                          <div className="family-header">
+                            <span className="family-title">
+                              <strong>
+                                {group.korean || group.english || group.scientific || L("기타 · 미분류", "Other / Unclassified")}
+                              </strong>
+                              {group.korean ? (
+                                group.english && (
+                                  <span className="family-sub">
+                                    {group.english} · <i>{group.scientific}</i>
+                                  </span>
+                                )
+                              ) : (
+                                group.scientific &&
+                                group.english && (
+                                  <span className="family-sub">
+                                    <i>{group.scientific}</i>
+                                  </span>
+                                )
+                              )}
                             </span>
-                            <div className="species-body">
-                              <div className="species-main">
-                                <strong>
-                                  <span title={row.displayName}>{row.displayName}</span>
-                                  {row.subEnglish && (
-                                    <span lang="en" className="block text-xs font-normal text-slate-700">
-                                      {row.subEnglish}
-                                    </span>
-                                  )}
-                                  {row.scientific && (
-                                    <i className="block text-xs font-normal text-slate-500">{row.scientific}</i>
-                                  )}
-                                </strong>
-                                {(row.date || row.loc || row.countryLabel) && (
-                                  <div className="lifelist-first-seen">
-                                    {row.date && <time>{row.date}</time>}
-                                    {(row.countryLabel || row.loc) && (
-                                      <span title={[row.countryLabel, row.loc].filter(Boolean).join(" · ")}>
-                                        {row.loc || row.countryLabel}
-                                      </span>
-                                    )}
-                                    {row.subId && (
-                                      <a
-                                        href={`https://ebird.org/checklist/${row.subId}`}
-                                        target="_blank"
-                                        rel="noopener noreferrer"
-                                        aria-label={`${row.displayName} ${L("eBird 체크리스트", "eBird checklist")}`}
-                                        title={L("eBird 체크리스트 열기", "Open eBird checklist")}
-                                        onClick={e => e.stopPropagation()}
-                                      >
-                                        <ExternalLink size={12} />
-                                      </a>
+                            <span className="family-count">
+                              {isKo ? `${group.rows.length}종` : `${group.rows.length}`}
+                            </span>
+                          </div>
+                        )}
+                        {group.rows.map(row => {
+                          const selected = openListSpecies === row.key;
+                          const expandedInline = selected && !isSplitDesktop;
+                          if (expandedInline) {
+                            return (
+                              <div ref={activeListRowRef} className="bird-row" key={row.key} data-expanded="true">
+                                <div className="guide-species list-species-detail" data-seen="true" data-expanded="true">
+                                  {renderListSpeciesDetail(row, false)}
+                                </div>
+                              </div>
+                            );
+                          }
+                          return (
+                            <div
+                              ref={selected ? activeListRowRef : undefined}
+                              className="bird-row"
+                              key={row.key}
+                              data-selected={selected || undefined}
+                            >
+                              <div
+                                className="species-name list-species-summary"
+                                role="button"
+                                tabIndex={0}
+                                aria-expanded={selected}
+                                onClick={() => selectListSpecies(selected ? null : row.key)}
+                                onKeyDown={e => {
+                                  if (e.key === "Enter" || e.key === " ") {
+                                    e.preventDefault();
+                                    selectListSpecies(selected ? null : row.key);
+                                  }
+                                }}
+                              >
+                                <span className="list-species-sticker" aria-hidden="true">
+                                  <SpeciesStickerArt dict={stickerDict} code={row.code} />
+                                </span>
+                                <div className="species-body">
+                                  <div className="species-main">
+                                    <strong>
+                                      <span title={row.displayName}>{row.displayName}</span>
+                                      {row.subEnglish && (
+                                        <span lang="en" className="block text-xs font-normal text-slate-700">
+                                          {row.subEnglish}
+                                        </span>
+                                      )}
+                                      {row.scientific && (
+                                        <i className="block text-xs font-normal text-slate-500">{row.scientific}</i>
+                                      )}
+                                    </strong>
+                                    {(row.date || row.loc || row.countryLabel) && (
+                                      <div className="lifelist-first-seen">
+                                        {row.date && <time>{row.date}</time>}
+                                        {(row.countryLabel || row.loc) && (
+                                          <span title={[row.countryLabel, row.loc].filter(Boolean).join(" · ")}>
+                                            {row.loc || row.countryLabel}
+                                          </span>
+                                        )}
+                                        {row.subId && (
+                                          <a
+                                            href={`https://ebird.org/checklist/${row.subId}`}
+                                            target="_blank"
+                                            rel="noopener noreferrer"
+                                            aria-label={`${row.displayName} ${L("eBird 체크리스트", "eBird checklist")}`}
+                                            title={L("eBird 체크리스트 열기", "Open eBird checklist")}
+                                            onClick={e => e.stopPropagation()}
+                                          >
+                                            <ExternalLink size={12} />
+                                          </a>
+                                        )}
+                                      </div>
                                     )}
                                   </div>
-                                )}
+                                </div>
                               </div>
                             </div>
-                          </div>
-                        </div>
-                      );
-                    })}
+                          );
+                        })}
+                      </div>
+                    ))
+                  )}
+                  {listLimit < taxonomicResults.length && (
+                    <div ref={listSentinelRef} style={{ height: 1 }} aria-hidden="true" />
+                  )}
+                </div>
+              </div>
+              {listSplitOpen && selectedListRow && (
+                <aside className="guide-split-detail" aria-label={selectedListRow.displayName}>
+                  <button
+                    type="button"
+                    className="guide-split-close"
+                    aria-label={L("닫기", "Close")}
+                    onClick={() => selectListSpecies(null)}
+                  >
+                    <X size={18} aria-hidden="true" />
+                  </button>
+                  <div ref={listDetailBodyRef} className="guide-split-species-body">
+                    <div className="guide-species guide-split-species-card" data-seen="true" data-expanded="true">
+                      {renderListSpeciesDetail(selectedListRow, true)}
+                    </div>
                   </div>
-                ))
-              )}
-              {listLimit < taxonomicResults.length && (
-                <div ref={listSentinelRef} style={{ height: 1 }} aria-hidden="true" />
+                </aside>
               )}
             </div>
           </div>
