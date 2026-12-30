@@ -47,7 +47,7 @@ import {
   type NavTab,
 } from "../lib/prefs";
 import { countryCodeOfSp, countryName } from "../lib/region-coords";
-import { scientificAliasesForCode, type FamilyInfo } from "../lib/species-lookup";
+import type { FamilyInfo } from "../lib/species-lookup";
 import {
   FONT_SCALE_MAX,
   FONT_SCALE_MIN,
@@ -129,6 +129,7 @@ export function LifeListSummary({
   const [listCountryFreq, setListCountryFreq] = useState<CountryFrequencyData | null | undefined>(null);
   const [guideRegions, setGuideRegions] = useState<Record<string, string> | null>(null);
   const [openListSpecies, setOpenListSpecies] = useState<string | null>(null);
+  const listSpeciesHistoryRef = useRef(false);
   const [image, expand] = useState<{ name: string; src: string; original?: string; sticker?: boolean }>();
   const preview = useRef<HTMLDialogElement>(null);
   const summarySectionRef = useRef<HTMLElement>(null);
@@ -148,7 +149,35 @@ export function LifeListSummary({
     import("../lib/species-lookup").then(setDictionary).catch(() => {});
   }, []);
 
+  const selectListSpecies = useCallback((nextKey: string | null) => {
+    if (nextKey !== null) {
+      try {
+        const baseState = window.history.state && typeof window.history.state === "object"
+          ? window.history.state
+          : {};
+        if (!listSpeciesHistoryRef.current) {
+          window.history.pushState({ ...baseState, listSpecies: nextKey }, "", window.location.href);
+          listSpeciesHistoryRef.current = true;
+        } else {
+          window.history.replaceState({ ...baseState, listSpecies: nextKey }, "", window.location.href);
+        }
+      } catch {}
+      setOpenListSpecies(nextKey);
+      return;
+    }
+    setOpenListSpecies(null);
+    if (listSpeciesHistoryRef.current) {
+      listSpeciesHistoryRef.current = false;
+      try {
+        if ((window.history.state as { listSpecies?: unknown } | null)?.listSpecies) {
+          window.history.back();
+        }
+      } catch {}
+    }
+  }, []);
+
   useEffect(() => {
+    listSpeciesHistoryRef.current = false;
     setOpenListSpecies(null);
     summarySectionRef.current?.scrollTo({ top: 0 });
   }, [tab]);
@@ -419,6 +448,11 @@ export function LifeListSummary({
       setTab(next.tab);
       setCountry(next.country);
       setYear(next.year);
+      const nextListKey = typeof (e.state as { listSpecies?: unknown } | null)?.listSpecies === "string"
+        ? (e.state as { listSpecies: string }).listSpecies
+        : null;
+      listSpeciesHistoryRef.current = Boolean(nextListKey);
+      setOpenListSpecies(nextListKey);
       setAppSettingsOpen(false);
       if (preview.current?.open) preview.current.close();
       expand(undefined);
@@ -503,6 +537,7 @@ export function LifeListSummary({
   }, [effectiveCountry, effectiveYear, selectedFamilies, query, lifeList.updatedAt, lifeList.sourceName]);
 
   useEffect(() => {
+    listSpeciesHistoryRef.current = false;
     setOpenListSpecies(null);
   }, [effectiveCountry, effectiveYear, selectedFamilies]);
 
@@ -823,6 +858,7 @@ export function LifeListSummary({
                           ? "https://ebird.org/hotspot/" + row.locId : undefined;
                         const firstChecklist = checklistUrl(row.subId);
                         const detailId = `list-detail-${row.key}`;
+                        const rowAliases = dictionary?.scientificAliasesForCode(row.code);
                         const names = (
                           <>
                             <strong>{row.displayName}</strong>
@@ -844,7 +880,7 @@ export function LifeListSummary({
                                   aria-label={L(`${row.displayName} 닫기`, `Close ${row.displayName}`)}
                                   aria-expanded={true}
                                   aria-controls={detailId}
-                                  onClick={() => setOpenListSpecies(null)}
+                                  onClick={() => selectListSpecies(null)}
                                 >
                                   <SpeciesStickerArt dict={stickerDict} code={row.code} />
                                 </button>
@@ -853,8 +889,9 @@ export function LifeListSummary({
                                 <div className="guide-observation-heading">
                                   <div className="guide-observation-name">
                                     <GuideSpeciesStatusRow
+                                      code={row.code}
                                       scientific={row.scientific}
-                                      scientificAliases={scientificAliasesForCode(row.code)}
+                                      scientificAliases={rowAliases}
                                       country={effectiveCountry}
                                       countryFreq={listCountryFreq}
                                       countryFreqLoading={listCountryFreq === undefined}
@@ -923,12 +960,13 @@ export function LifeListSummary({
                               </div>
                               <GuideSeasonBarChart
                                 scientific={row.scientific}
-                                scientificAliases={scientificAliasesForCode(row.code)}
+                                scientificAliases={rowAliases}
                                 country={effectiveCountry}
                               />
                               <GuideRangeMap
                                 name={row.displayName}
                                 scientific={row.scientific}
+                                scientificAliases={rowAliases}
                               />
                             </div>
                           </div>
@@ -941,11 +979,11 @@ export function LifeListSummary({
                             role="button"
                             tabIndex={0}
                             aria-expanded={false}
-                            onClick={() => setOpenListSpecies(row.key)}
+                            onClick={() => selectListSpecies(row.key)}
                             onKeyDown={e => {
                               if (e.key === "Enter" || e.key === " ") {
                                 e.preventDefault();
-                                setOpenListSpecies(row.key);
+                                selectListSpecies(row.key);
                               }
                             }}
                           >

@@ -8,6 +8,8 @@ import {
   gbifBasemapTileUrl,
   gbifDensityTileUrl,
   gbifMonthlyTileUrl,
+  gbifVerbatimMonthlyTileUrl,
+  gbifVerbatimTileUrl,
   isGbifMonthFiltered,
   isMonthInRange,
   loadGbifIucnCategory,
@@ -21,6 +23,7 @@ import {
   type IucnCode,
   type RarityTier,
 } from "../lib/gbif-range";
+import { loadStaticIucnCategory, peekStaticIucnCategory } from "../lib/species-iucn";
 import { useLang } from "../lib/i18n";
 import { countryName } from "../lib/region-coords";
 import { loadBirdPhoto } from "./bird-board";
@@ -322,50 +325,66 @@ function waitAbortable(ms: number, signal: AbortSignal): Promise<boolean> {
   });
 }
 
-export function GuideRangeMap({ name, scientific, monthRange }: {
+const WORLD_TILES_Z0: readonly { x: 0 | 1; y: 0 }[] = [
+  { x: 0, y: 0 }, { x: 1, y: 0 },
+];
+
+export function GuideRangeMap({ name, scientific, scientificAliases, monthRange }: {
   name: string;
   scientific?: string;
+  scientificAliases?: string[];
   monthRange?: GbifMonthRange | null;
 }) {
   const { L } = useLang();
   const [taxonKey, setTaxonKey] = useState<number | null>();
   const [emptyTiles, setEmptyTiles] = useState<Set<string>>(() => new Set());
-  const [monthlyTileUrls, setMonthlyTileUrls] = useState<Record<string, string>>({});
+  const [adhocTileUrls, setAdhocTileUrls] = useState<Record<string, string>>({});
   const [basemapFailed, setBasemapFailed] = useState(false);
 
+  const cleanScientific = scientific?.trim() ?? "";
+  const aliasesKey = scientificAliases?.join("|") ?? "";
   const monthly = Boolean(monthRange && isGbifMonthFiltered(monthRange));
   const rangeStart = monthly && monthRange ? monthRange.start : 0;
   const rangeEnd = monthly && monthRange ? monthRange.end : 0;
   const rangeKey = monthly ? `${rangeStart}-${rangeEnd}` : "all";
+  const useVerbatim = taxonKey === null && Boolean(cleanScientific);
+  const useAdhocFetch = (typeof taxonKey === "number" && monthly) || useVerbatim;
 
   useEffect(() => {
     let active = true;
     setTaxonKey(undefined);
     setEmptyTiles(new Set());
     setBasemapFailed(false);
-    void loadGbifTaxonKey(scientific).then(key => {
+    void loadGbifTaxonKey(cleanScientific || undefined, scientificAliases).then(key => {
       if (active) setTaxonKey(key);
     });
     return () => { active = false; };
-  }, [scientific]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cleanScientific, aliasesKey]);
 
   useEffect(() => {
     setEmptyTiles(new Set());
   }, [taxonKey, rangeKey]);
 
   useEffect(() => {
-    if (!monthly || typeof taxonKey !== "number") {
-      setMonthlyTileUrls({});
+    if (!useAdhocFetch) {
+      setAdhocTileUrls({});
       return;
     }
     const controller = new AbortController();
     const createdUrls: string[] = [];
     const activeRange: GbifMonthRange = { start: rangeStart, end: rangeEnd };
-    setMonthlyTileUrls({});
+    const sourceKey = typeof taxonKey === "number" ? String(taxonKey) : `v:${cleanScientific}`;
+    const tiles: readonly { x: number; y: number }[] = monthly ? MONTHLY_TILES : WORLD_TILES_Z0;
+    setAdhocTileUrls({});
 
-    const fetchTile = async (x: 0 | 1 | 2 | 3, y: 0 | 1) => {
-      const tileKey = `${taxonKey}-${rangeKey}-${x}-${y}`;
-      const url = gbifMonthlyTileUrl(taxonKey, x, y, activeRange);
+    const fetchTile = async (x: number, y: number) => {
+      const tileKey = `${sourceKey}-${rangeKey}-${x}-${y}`;
+      const url = typeof taxonKey === "number"
+        ? gbifMonthlyTileUrl(taxonKey, x as 0 | 1 | 2 | 3, y as 0 | 1, activeRange)
+        : monthly
+          ? gbifVerbatimMonthlyTileUrl(cleanScientific, x as 0 | 1 | 2 | 3, y as 0 | 1, activeRange)
+          : gbifVerbatimTileUrl(cleanScientific, x as 0 | 1);
       for (let attempt = 0; attempt < 2; attempt++) {
         if (controller.signal.aborted) return;
         try {
@@ -375,7 +394,7 @@ export function GuideRangeMap({ name, scientific, monthRange }: {
             if (controller.signal.aborted) return;
             const blobUrl = URL.createObjectURL(blob);
             createdUrls.push(blobUrl);
-            setMonthlyTileUrls(prev => ({ ...prev, [tileKey]: blobUrl }));
+            setAdhocTileUrls(prev => ({ ...prev, [tileKey]: blobUrl }));
             return;
           }
           if ((res.status === 503 || res.status === 429) && attempt === 0) {
@@ -392,8 +411,8 @@ export function GuideRangeMap({ name, scientific, monthRange }: {
 
     let nextIndex = 0;
     const worker = async () => {
-      while (nextIndex < MONTHLY_TILES.length && !controller.signal.aborted) {
-        const tile = MONTHLY_TILES[nextIndex++];
+      while (nextIndex < tiles.length && !controller.signal.aborted) {
+        const tile = tiles[nextIndex++];
         await fetchTile(tile.x, tile.y);
       }
     };
@@ -405,7 +424,7 @@ export function GuideRangeMap({ name, scientific, monthRange }: {
         URL.revokeObjectURL(blobUrl);
       }
     };
-  }, [monthly, taxonKey, rangeStart, rangeEnd, rangeKey]);
+  }, [useAdhocFetch, monthly, taxonKey, cleanScientific, rangeStart, rangeEnd, rangeKey]);
 
   const markEmpty = (tileKey: string) => {
     setEmptyTiles(prev => {
@@ -416,10 +435,13 @@ export function GuideRangeMap({ name, scientific, monthRange }: {
     });
   };
 
+  const sourceKey = typeof taxonKey === "number" ? String(taxonKey) : `v:${cleanScientific}`;
+  const canRenderMap = (typeof taxonKey === "number" || useVerbatim) && !basemapFailed;
+
   return (
     <figure className="guide-range-map">
       <div className="guide-range-map-frame">
-        {typeof taxonKey === "number" && !basemapFailed ? (
+        {canRenderMap ? (
           <>
             <div className="guide-range-map-layer" aria-hidden="true">
               <img src={gbifBasemapTileUrl(0)} alt="" loading="lazy" decoding="async"
@@ -431,14 +453,14 @@ export function GuideRangeMap({ name, scientific, monthRange }: {
               <div className="guide-range-map-layer guide-range-map-layer-z1" role="img"
                 aria-label={L(`${name} GBIF 관찰 분포 지도`, `${name} GBIF occurrence distribution map`)}>
                 {MONTHLY_TILES.map(({ x, y }) => {
-                  const tileKey = `${taxonKey}-${rangeKey}-${x}-${y}`;
-                  const blobUrl = monthlyTileUrls[tileKey];
+                  const tileKey = `${sourceKey}-${rangeKey}-${x}-${y}`;
+                  const blobUrl = adhocTileUrls[tileKey];
                   return blobUrl
                     ? <img key={tileKey} src={blobUrl} alt="" decoding="async" />
                     : <span key={tileKey} aria-hidden="true" />;
                 })}
               </div>
-            ) : (
+            ) : typeof taxonKey === "number" ? (
               <div className="guide-range-map-layer" role="img"
                 aria-label={L(`${name} GBIF 관찰 분포 지도`, `${name} GBIF occurrence distribution map`)}>
                 {([0, 1] as const).map(x => {
@@ -447,6 +469,17 @@ export function GuideRangeMap({ name, scientific, monthRange }: {
                     ? <img key={tileKey}
                         src={gbifDensityTileUrl(taxonKey, x)} alt="" loading="lazy" decoding="async"
                         referrerPolicy="no-referrer" onError={() => markEmpty(tileKey)} />
+                    : <span key={tileKey} aria-hidden="true" />;
+                })}
+              </div>
+            ) : (
+              <div className="guide-range-map-layer" role="img"
+                aria-label={L(`${name} GBIF 관찰 분포 지도`, `${name} GBIF occurrence distribution map`)}>
+                {WORLD_TILES_Z0.map(({ x, y }) => {
+                  const tileKey = `${sourceKey}-${rangeKey}-${x}-${y}`;
+                  const blobUrl = adhocTileUrls[tileKey];
+                  return blobUrl
+                    ? <img key={tileKey} src={blobUrl} alt="" decoding="async" />
                     : <span key={tileKey} aria-hidden="true" />;
                 })}
               </div>
@@ -495,6 +528,7 @@ export function SpeciesRarityTag({ tier }: { tier?: RarityTier | null }) {
 }
 
 export function GuideSpeciesStatusRow({
+  code,
   scientific,
   scientificAliases,
   country,
@@ -503,6 +537,7 @@ export function GuideSpeciesStatusRow({
   monthRange,
   familyContext,
 }: {
+  code?: string;
   scientific?: string;
   scientificAliases?: string[];
   country?: string;
@@ -512,7 +547,13 @@ export function GuideSpeciesStatusRow({
   familyContext?: string;
 }) {
   const { L } = useLang();
-  const [iucn, setIucn] = useState<IucnCode | null | undefined>(() => peekGbifIucnCategory(scientific));
+  const aliasesKey = scientificAliases?.join("|") ?? "";
+  const [iucn, setIucn] = useState<IucnCode | null | undefined>(() => {
+    const staticHit = peekStaticIucnCategory(code);
+    if (staticHit) return staticHit;
+    if (!code || staticHit === null) return peekGbifIucnCategory(scientific);
+    return undefined;
+  });
   const validCountry = country && country !== "XX" && /^[A-Z]{2}$/i.test(country.trim())
     ? country.trim().toUpperCase()
     : "";
@@ -537,15 +578,34 @@ export function GuideSpeciesStatusRow({
   ));
 
   useEffect(() => {
-    const cached = peekGbifIucnCategory(scientific);
-    setIucn(cached);
-    if (cached !== undefined) return;
     let active = true;
-    void loadGbifIucnCategory(scientific).then(code => {
-      if (active) setIucn(code);
-    });
+    const resolveIucn = async () => {
+      if (code) {
+        const peeked = peekStaticIucnCategory(code);
+        if (peeked) {
+          if (active) setIucn(peeked);
+          return;
+        }
+        if (peeked === undefined) {
+          if (active) setIucn(undefined);
+          const loaded = await loadStaticIucnCategory(code);
+          if (!active) return;
+          if (loaded) {
+            setIucn(loaded);
+            return;
+          }
+        }
+      }
+      const cached = peekGbifIucnCategory(scientific);
+      if (active) setIucn(cached);
+      if (cached !== undefined) return;
+      const fallbackCode = await loadGbifIucnCategory(scientific, scientificAliases);
+      if (active) setIucn(fallbackCode);
+    };
+    void resolveIucn();
     return () => { active = false; };
-  }, [scientific]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [code, scientific, aliasesKey]);
 
   useEffect(() => {
     if (!validCountry || !countryFreq || directCount !== undefined || !scientific) {
@@ -571,7 +631,7 @@ export function GuideSpeciesStatusRow({
   const rarityTier = validCountry && countryFreq && countryFreq.maxCount > 0 && resolvedCount !== null
     ? classifyRarity(resolvedCount, countryFreq.maxCount)
     : null;
-  const iucnLoading = Boolean(scientific) && iucn === undefined;
+  const iucnLoading = Boolean(code || scientific) && iucn === undefined;
   const rarityLoading = Boolean(validCountry) && (
     Boolean(countryFreqLoading)
     || (Boolean(countryFreq) && directCount === undefined && fallbackCount === undefined)

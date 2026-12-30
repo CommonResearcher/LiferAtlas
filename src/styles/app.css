@@ -4584,6 +4584,7 @@ dialog.bird-preview {
 .guide-family-progress progress::-webkit-progress-value { background: var(--guide-progress-fill, var(--atlas-accent)); border-radius: 0; }
 .guide-family-progress progress::-moz-progress-bar { background: var(--guide-progress-fill, var(--atlas-accent)); border-radius: 0; }
 .guide-family-drawer {
+  --guide-drawer-card-bg: #e1e9f0;
   grid-column: 1 / -1;
   min-width: 0;
   display: flex;
@@ -4592,17 +4593,21 @@ dialog.bird-preview {
   max-height: min(64dvh, 540px);
   border-inline-end: 1px solid var(--atlas-line);
   border-bottom: 1px solid var(--atlas-line);
-  background: #fff;
+  background: var(--guide-drawer-card-bg, #e1e9f0);
+}
+.guide-family-drawer[data-complete="true"] {
+  --guide-drawer-card-bg: #d7ebdc;
 }
 .guide-family-drawer > .guide-species-grid {
   border-top: 0;
+  background: var(--guide-drawer-card-bg, #e1e9f0);
 }
 .guide-species-grid {
   --guide-scroll-space: 0px;
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   align-content: start;
   gap: 0;
   overflow-x: hidden;
@@ -4621,13 +4626,16 @@ dialog.bird-preview {
   align-items: start;
   min-width: 0;
   gap: 8px;
-  padding: 8px 6px 10px;
+  padding: 6px 4px 8px;
   border: 0;
   border-inline-end: 1px solid var(--atlas-line);
   border-bottom: 1px solid var(--atlas-line);
   border-radius: 0;
   background: #fff;
   text-align: center;
+}
+.guide-family-drawer .guide-species:not([data-expanded="true"]) {
+  background: var(--guide-drawer-card-bg, #e1e9f0);
 }
 .guide-species[data-expanded="true"] {
   grid-column: 1 / -1;
@@ -4649,7 +4657,7 @@ dialog.bird-preview {
 }
 .guide-species-art {
   width: 100%;
-  height: 64px;
+  height: 56px;
   display: grid;
   grid-template: 100% / minmax(0, 1fr);
   place-items: center;
@@ -4671,6 +4679,11 @@ dialog.bird-preview {
   background: #fff;
   outline: 2px solid var(--atlas-accent);
   outline-offset: -2px;
+}
+.guide-family-drawer .guide-species:not([data-expanded="true"]) .guide-species-button,
+.guide-family-drawer .guide-species:not([data-expanded="true"]) .guide-species-button:hover:enabled,
+.guide-family-drawer .guide-species:not([data-expanded="true"]) .guide-species-button:focus-visible {
+  background: transparent;
 }
 .guide-species[data-expanded="true"] .guide-species-card { align-self: stretch; }
 .guide-species[data-expanded="true"] .guide-species-art { height: 100%; }
@@ -4820,6 +4833,17 @@ dialog.bird-preview {
 .guide-reference-details .guide-species-brand-link[data-brand="ebird"] img {
   height: 17px;
 }
+@media (max-width: 699px) {
+  .guide-species:not([data-expanded="true"]) .guide-species-art {
+    height: 48px;
+  }
+  .guide-species:not([data-expanded="true"]) strong {
+    font-size: .6875rem;
+  }
+  .guide-species:not([data-expanded="true"]) .guide-species-taxonomy {
+    font-size: .6rem;
+  }
+}
 @media (max-width: 999px) {
   .guide-family-drawer[data-species-open="true"] {
     max-height: calc(100dvh - 110px);
@@ -4827,7 +4851,7 @@ dialog.bird-preview {
 }
 @media (min-width: 700px) {
   .guide-panel:not([data-split-open="true"]) .guide-species-grid {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-columns: repeat(6, minmax(0, 1fr));
   }
 }
 @media (min-width: 1000px) {
@@ -4835,12 +4859,12 @@ dialog.bird-preview {
     max-height: min(64dvh, 580px);
   }
   .guide-panel:not([data-split-open="true"]) .guide-species-grid {
-    grid-template-columns: repeat(6, minmax(0, 1fr));
+    grid-template-columns: repeat(8, minmax(0, 1fr));
   }
 }
 @media (min-width: 1320px) {
   .guide-panel:not([data-split-open="true"]) .guide-species-grid {
-    grid-template-columns: repeat(7, minmax(0, 1fr));
+    grid-template-columns: repeat(10, minmax(0, 1fr));
   }
 }
 .guide-traits dl { margin: 0 0 3px; }
@@ -4902,21 +4926,6 @@ dialog.bird-preview {
   font-size: 0.6875rem;
   line-height: 1;
   white-space: nowrap;
-}
-.guide-species:not([data-expanded="true"]) .guide-species-card {
-  position: relative;
-}
-.guide-species:not([data-expanded="true"]) .guide-rarity-tag {
-  position: absolute;
-  top: 0;
-  inset-inline-end: 0;
-  z-index: 1;
-  height: auto;
-  padding: 1px 5px;
-  border-radius: 2px;
-  font-size: 0.58rem;
-  line-height: 1.3;
-  pointer-events: none;
 }
 .guide-season-chart {
   grid-column: 1 / -1;
@@ -5111,11 +5120,30 @@ dialog.bird-preview {
   font-size: .7rem;
   line-height: 1.2;
 }
+.guide-family-drawer .guide-species[data-selected="true"],
 .guide-species[data-selected="true"] {
-  background: #e1e9f0;
+  background: #405a73;
+  color: #fff;
 }
 .guide-species[data-selected="true"] .guide-species-button {
   background: transparent;
+}
+.guide-species[data-selected="true"] .guide-species-button:focus-visible {
+  outline-color: #fff;
+}
+.guide-species[data-selected="true"] strong {
+  color: #fff;
+}
+.guide-species[data-selected="true"] .guide-species-taxonomy {
+  color: rgb(255 255 255 / 78%);
+}
+.guide-species[data-selected="true"] .guide-recent-dot {
+  background: #6ee7b7;
+}
+.guide-species[data-selected="true"][data-seen="false"] .guide-species-art img,
+.guide-species[data-selected="true"][data-seen="false"] .guide-species-art svg {
+  filter: brightness(0) invert(1);
+  opacity: .45;
 }
 .guide-range-map-layer img {
   display: block;
