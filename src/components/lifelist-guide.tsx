@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { ChevronDown, ExternalLink, Search, X } from "lucide-react";
 import extinctSpeciesCodes from "bird-taxonomy/data/guide-extinct-species.json";
+import genusNamesKo from "../data/genus-names-ko.json";
 import {
   loadGbifCountryFrequencies,
   peekGbifCountryFrequencies,
@@ -32,6 +33,7 @@ import {
 
 const catalog = buildFamilyCatalog();
 const extinctSpecies = new Set(extinctSpeciesCodes);
+const GENUS_NAMES_KO: Record<string, string> = genusNamesKo;
 const sortOrders = ["taxonomy", "completion", "observation"] as const;
 const MONTH_NUMBERS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] as const;
 const MONTH_SHORT_EN = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"] as const;
@@ -576,13 +578,110 @@ export default function LifeListGuide({ items, worldwideItems, country, mobileAp
 
   const renderSpeciesGrid = (family: (typeof visibleFamilies)[number], title: string, detailId: string) => {
     const details = family.matches;
-    const activeIndex = details.findIndex(species => species.code === openSpecies);
     const inlineSpeciesCols = gridColumns * 2;
-    const inlineDetailAfterIndex = !isSplitDesktop && activeIndex >= 0
-      ? Math.min(details.length - 1, Math.floor(activeIndex / inlineSpeciesCols) * inlineSpeciesCols + inlineSpeciesCols - 1)
-      : -1;
-    const activeEntry = inlineDetailAfterIndex >= 0 ? details[activeIndex] : null;
-    const activeRecord = activeEntry ? seen.get(activeEntry.code) : undefined;
+    const halfCols = Math.floor(inlineSpeciesCols / 2);
+    type SpeciesGroup = { genus: string; species: typeof details };
+    const genusGroups: SpeciesGroup[] = [];
+    for (const species of details) {
+      const genus = (species.scientific ?? "").trim().split(/\s+/)[0] ?? "";
+      const last = genusGroups[genusGroups.length - 1];
+      if (last && last.genus === genus) {
+        last.species.push(species);
+      } else {
+        genusGroups.push({ genus, species: [species] });
+      }
+    }
+    const showGenusDividers = genusGroups.length > 0;
+    type RenderBlock =
+      | { kind: "single"; group: SpeciesGroup; groupIdx: number }
+      | { kind: "pair"; left: SpeciesGroup; right: SpeciesGroup; leftIdx: number; rightIdx: number };
+    const blocks: RenderBlock[] = [];
+    for (let i = 0; i < genusGroups.length; i++) {
+      const curr = genusGroups[i];
+      const next = genusGroups[i + 1];
+      if (showGenusDividers && next && curr.species.length <= halfCols && next.species.length <= halfCols) {
+        blocks.push({ kind: "pair", left: curr, right: next, leftIdx: i, rightIdx: i + 1 });
+        i++;
+      } else {
+        blocks.push({ kind: "single", group: curr, groupIdx: i });
+      }
+    }
+
+    const renderGenusDivider = (
+      genus: string,
+      key: string,
+      opts: { firstRow: boolean; side?: "left" | "right" },
+    ) => {
+      if (!genus) return null;
+      const koGenus = isKo ? GENUS_NAMES_KO[genus] : undefined;
+      const className = opts.side === "left"
+        ? "guide-genus-divider guide-genus-divider-left"
+        : opts.side === "right"
+          ? "guide-genus-divider guide-genus-divider-right"
+          : "guide-genus-divider";
+      const style = opts.side === "left"
+        ? { gridColumn: `1 / span ${halfCols}` }
+        : opts.side === "right"
+          ? { gridColumn: `${halfCols + 1} / span ${halfCols}` }
+          : undefined;
+      return (
+        <li
+          key={key}
+          className={className}
+          data-first-row={opts.firstRow || undefined}
+          style={style}
+        >
+          {koGenus && <span className="guide-genus-ko">{koGenus}</span>}
+          <i lang="la">{genus}</i>
+        </li>
+      );
+    };
+
+    const renderSpeciesTile = (species: (typeof details)[number], pairDivider = false) => {
+      const record = seen.get(species.code);
+      const selected = openSpecies === species.code;
+      const name = (isKo && species.korean) || species.english;
+      const recordId = "guide-record-" + species.code;
+      const sticker = <GuideSticker dict={dict} code={species.code} />;
+      const names = <>
+        <strong>
+          {recentSpecies.has(species.code) &&
+            <RecentObservationDot label={L("최근 30일 내 최초 관찰", "First seen in the last 30 days")} />}
+          {name}
+        </strong>
+        {extinctSpecies.has(species.code) &&
+          <span className="guide-species-taxonomy">{L("멸종", "Extinct")}</span>}
+        {(name !== species.english || species.scientific) && <span className="guide-species-taxonomy">
+          {name !== species.english && <span lang="en">{species.english}</span>}
+          {species.scientific && <i>{species.scientific}</i>}
+        </span>}
+      </>;
+      return (
+        <li
+          key={species.code}
+          className="guide-species"
+          data-seen={Boolean(record)}
+          data-expanded={false}
+          data-selected={selected || undefined}
+          data-pair-divider={pairDivider || undefined}
+          ref={isSplitDesktop && selected ? activeSpeciesCard : undefined}
+        >
+          <div className="guide-species-card">
+            <button type="button" className="guide-species-art guide-species-button"
+              aria-label={record
+                ? L(`${name} 관찰 기록`, `${name} observation details`)
+                : L(`${name} 종 정보`, `${name} species details`)}
+              aria-expanded={selected}
+              aria-controls={!isSplitDesktop && selected ? recordId : undefined}
+              onClick={() => selectSpecies(openSpecies === species.code ? null : species.code)}>
+              {sticker}
+            </button>
+            {names}
+          </div>
+        </li>
+      );
+    };
+
     return (
       <ul
         id={detailId}
@@ -591,54 +690,93 @@ export default function LifeListGuide({ items, worldwideItems, country, mobileAp
         tabIndex={0}
         style={{ gridTemplateColumns: `repeat(${inlineSpeciesCols}, minmax(0, 1fr))` }}
       >
-        {details.map((species, idx) => {
-          const record = seen.get(species.code);
-          const selected = openSpecies === species.code;
-          const name = (isKo && species.korean) || species.english;
-          const recordId = "guide-record-" + species.code;
-          const sticker = <GuideSticker dict={dict} code={species.code} />;
-          const names = <>
-            <strong>
-              {recentSpecies.has(species.code) &&
-                <RecentObservationDot label={L("최근 30일 내 최초 관찰", "First seen in the last 30 days")} />}
-              {name}
-            </strong>
-            {extinctSpecies.has(species.code) &&
-              <span className="guide-species-taxonomy">{L("멸종", "Extinct")}</span>}
-            {(name !== species.english || species.scientific) && <span className="guide-species-taxonomy">
-              {name !== species.english && <span lang="en">{species.english}</span>}
-              {species.scientific && <i>{species.scientific}</i>}
-            </span>}
-          </>;
+        {blocks.map((block, blockIdx) => {
+          const isFirstRow = blockIdx === 0;
+          if (block.kind === "pair") {
+            const leftGap = halfCols - block.left.species.length;
+            const rightGap = halfCols - block.right.species.length;
+            const pairActiveEntry = !isSplitDesktop
+              ? (block.left.species.find(species => species.code === openSpecies)
+                ?? block.right.species.find(species => species.code === openSpecies)
+                ?? null)
+              : null;
+            const pairActiveRecord = pairActiveEntry ? seen.get(pairActiveEntry.code) : undefined;
+            return (
+              <Fragment key={`pair-${block.leftIdx}-${block.left.genus}-${block.right.genus}`}>
+                {renderGenusDivider(block.left.genus, `genus-${block.leftIdx}-${block.left.genus}`, {
+                  firstRow: isFirstRow,
+                  side: "left",
+                })}
+                {renderGenusDivider(block.right.genus, `genus-${block.rightIdx}-${block.right.genus}`, {
+                  firstRow: isFirstRow,
+                  side: "right",
+                })}
+                {block.left.species.map((species, idx) =>
+                  renderSpeciesTile(species, leftGap === 0 && idx === block.left.species.length - 1),
+                )}
+                {leftGap > 0 && (
+                  <li
+                    className="guide-genus-gap guide-genus-gap-left"
+                    aria-hidden="true"
+                    style={{ gridColumn: `${block.left.species.length + 1} / span ${leftGap}` }}
+                  />
+                )}
+                {block.right.species.map(species => renderSpeciesTile(species))}
+                {rightGap > 0 && (
+                  <li
+                    className="guide-genus-gap"
+                    aria-hidden="true"
+                    style={{ gridColumn: `${halfCols + block.right.species.length + 1} / span ${rightGap}` }}
+                  />
+                )}
+                {pairActiveEntry && (
+                  <li
+                    key={`${pairActiveEntry.code}-detail`}
+                    className="guide-species"
+                    data-seen={Boolean(pairActiveRecord)}
+                    data-expanded={true}
+                    ref={activeSpeciesCard}
+                  >
+                    {renderSpeciesDetailContent(pairActiveEntry, pairActiveRecord, "guide-record-" + pairActiveEntry.code, false)}
+                  </li>
+                )}
+              </Fragment>
+            );
+          }
+
+          const { group, groupIdx } = block;
+          const groupActiveIndex = !isSplitDesktop
+            ? group.species.findIndex(species => species.code === openSpecies)
+            : -1;
+          const inlineDetailAfterIndex = groupActiveIndex >= 0
+            ? Math.min(
+              group.species.length - 1,
+              Math.floor(groupActiveIndex / inlineSpeciesCols) * inlineSpeciesCols + inlineSpeciesCols - 1,
+            )
+            : -1;
+          const activeEntry = inlineDetailAfterIndex >= 0 ? group.species[groupActiveIndex] : null;
+          const activeRecord = activeEntry ? seen.get(activeEntry.code) : undefined;
           return (
-            <Fragment key={species.code}>
-              <li className="guide-species" data-seen={Boolean(record)}
-                data-expanded={false} data-selected={selected || undefined}
-                ref={isSplitDesktop && selected ? activeSpeciesCard : undefined}>
-                <div className="guide-species-card">
-                  <button type="button" className="guide-species-art guide-species-button"
-                    aria-label={record
-                      ? L(`${name} 관찰 기록`, `${name} observation details`)
-                      : L(`${name} 종 정보`, `${name} species details`)}
-                    aria-expanded={selected}
-                    aria-controls={!isSplitDesktop && selected ? recordId : undefined}
-                    onClick={() => selectSpecies(openSpecies === species.code ? null : species.code)}>
-                    {sticker}
-                  </button>
-                  {names}
-                </div>
-              </li>
-              {idx === inlineDetailAfterIndex && activeEntry && (
-                <li
-                  key={`${activeEntry.code}-detail`}
-                  className="guide-species"
-                  data-seen={Boolean(activeRecord)}
-                  data-expanded={true}
-                  ref={activeSpeciesCard}
-                >
-                  {renderSpeciesDetailContent(activeEntry, activeRecord, "guide-record-" + activeEntry.code, false)}
-                </li>
-              )}
+            <Fragment key={`genus-${groupIdx}-${group.genus}`}>
+              {showGenusDividers && renderGenusDivider(group.genus, `genus-hdr-${groupIdx}-${group.genus}`, {
+                firstRow: isFirstRow,
+              })}
+              {group.species.map((species, idx) => (
+                <Fragment key={species.code}>
+                  {renderSpeciesTile(species)}
+                  {idx === inlineDetailAfterIndex && activeEntry && (
+                    <li
+                      key={`${activeEntry.code}-detail`}
+                      className="guide-species"
+                      data-seen={Boolean(activeRecord)}
+                      data-expanded={true}
+                      ref={activeSpeciesCard}
+                    >
+                      {renderSpeciesDetailContent(activeEntry, activeRecord, "guide-record-" + activeEntry.code, false)}
+                    </li>
+                  )}
+                </Fragment>
+              ))}
             </Fragment>
           );
         })}
