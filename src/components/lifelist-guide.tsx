@@ -1,5 +1,5 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { ChevronDown, ExternalLink, Search } from "lucide-react";
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { ChevronDown, ExternalLink, Search, X } from "lucide-react";
 import extinctSpeciesCodes from "../data/guide-extinct-species.json";
 import type { GbifMonthRange } from "../lib/gbif-range";
 import { buildFamilyCatalog } from "../lib/species-lookup";
@@ -10,14 +10,13 @@ import { loadStickerDict, type StickerDict } from "./bird-stickers";
 import type { SummarySpecies } from "./lifelist-summary";
 import {
   checklistUrl,
-  EbirdIcon,
   formatObservationDate,
   GuidePhoto,
   GuideRangeMap,
   GuideSettingsIcon,
   GuideTraits,
-  MerlinIcon,
   RegionGlobeIcon,
+  SpeciesBrandLinks,
   SpeciesCountIcon,
   SpeciesStickerArt as GuideSticker,
   TaxonomyTreeIcon,
@@ -87,7 +86,7 @@ export default function LifeListGuide({ items, worldwideItems, country, mobileAp
   const { L, lang, isKo } = useLang();
   const { fontScale } = useFontScale();
   const [dict, setDict] = useState<StickerDict | null>(null);
-  const [barMetrics, setBarMetrics] = useState({ closedWidth: 0, openWidth: 0, digitWidth: 8 });
+  const [barMetrics, setBarMetrics] = useState({ cardWidth: 0, digitWidth: 8 });
   const [regionLists, setRegionLists] = useState<Record<string, string> | null>();
   const [openFamily, setOpenFamily] = useState<number | null>();
   const [openSpecies, setOpenSpecies] = useState<string | null>(null);
@@ -110,10 +109,12 @@ export default function LifeListGuide({ items, worldwideItems, country, mobileAp
   const panel = useRef<HTMLElement>(null);
   const controls = useRef<HTMLDivElement>(null);
   const settingsRef = useRef<HTMLDivElement>(null);
+  const splitListRef = useRef<HTMLDivElement>(null);
+  const splitDetailBodyRef = useRef<HTMLDivElement>(null);
   const activeCard = useRef<HTMLElement>(null);
   const activeSpeciesCard = useRef<HTMLLIElement>(null);
   const columns = useSyncExternalStore(subscribeToGuideWidth, guideColumns, () => 2);
-  const expandedColumns = columns % 2 === 0 ? 2 : 3;
+  const isSplitDesktop = columns >= 4;
   const displayDate = (value?: string) => formatObservationDate(value, lang, L("기록 없음", "Unavailable"));
   const observationItems = worldwide ? worldwideItems : items;
   const seen = useMemo(() => new Map(
@@ -132,9 +133,12 @@ export default function LifeListGuide({ items, worldwideItems, country, mobileAp
     return codes;
   }, [recentStart, seen, today]);
   const region = country ? regionLists?.[country] : undefined;
+  const hasObservedFallback = Boolean(country && regionLists !== undefined && region === undefined && items.length > 0);
   const regionFamilies = useMemo(() => {
-    if (country && region === undefined) return [];
-    const regionalCodes = country ? new Set((region ?? "").split(" ")) : null;
+    if (country && region === undefined && !hasObservedFallback) return [];
+    const regionalCodes = country
+      ? new Set((region ?? "").split(" ").filter(Boolean))
+      : null;
     if (regionalCodes) {
       for (const item of items) {
         if (item.code) regionalCodes.add(item.code);
@@ -149,7 +153,7 @@ export default function LifeListGuide({ items, worldwideItems, country, mobileAp
       const total = eligible.length;
       return [{ ...family, species, count, total, complete: total > 0 && count === total }];
     });
-  }, [country, items, region, seen]);
+  }, [country, hasObservedFallback, items, region, seen]);
 
   const totals = regionFamilies.reduce((summary, family) => ({
     seen: summary.seen + family.count,
@@ -173,6 +177,16 @@ export default function LifeListGuide({ items, worldwideItems, country, mobileAp
     family.matches.some(species => extinctSpecies.has(species.code)));
   const expandedFamily = openFamily === undefined && searchTerm && visibleFamilies.length === 1
     ? visibleFamilies[0].index : openFamily;
+  const selectedSpeciesInfo = useMemo(() => {
+    if (!isSplitDesktop || !openSpecies) return null;
+    for (const family of regionFamilies) {
+      const species = family.species.find(bird => bird.code === openSpecies);
+      if (species) return { family, species };
+    }
+    return null;
+  }, [isSplitDesktop, openSpecies, regionFamilies]);
+  const splitOpen = selectedSpeciesInfo !== null;
+  const gridColumns = splitOpen ? 2 : columns;
   const hasOpenSpecies = Boolean(openSpecies && expandedFamily != null);
   const livingFamilies = visibleFamilies.filter(family => family.total > 0);
   const hasLivingFamilies = livingFamilies.length > 0;
@@ -218,6 +232,12 @@ export default function LifeListGuide({ items, worldwideItems, country, mobileAp
   };
 
   useEffect(() => {
+    setOpenFamily(undefined);
+    setOpenSpecies(null);
+    panel.current?.parentElement?.scrollTo({ top: 0 });
+  }, [country]);
+
+  useEffect(() => {
     if (!country || regionLists !== undefined) return;
     let active = true;
     import("../data/guide-regions.json")
@@ -249,9 +269,28 @@ export default function LifeListGuide({ items, worldwideItems, country, mobileAp
   }, [guideSettingsOpen]);
 
   useLayoutEffect(() => {
+    splitDetailBodyRef.current?.scrollTo({ top: 0 });
+  }, [openSpecies]);
+
+  useLayoutEffect(() => {
     const scroller = panel.current?.parentElement;
     const card = openSpecies ? activeSpeciesCard.current : null;
     const grid = card?.parentElement;
+    if (splitOpen) {
+      if (card && grid) {
+        const cardRect = card.getBoundingClientRect();
+        const gridRect = grid.getBoundingClientRect();
+        if (cardRect.top < gridRect.top) {
+          grid.scrollTop += cardRect.top - gridRect.top;
+        } else if (cardRect.bottom > gridRect.bottom) {
+          grid.scrollTop += cardRect.bottom - gridRect.bottom;
+        }
+      }
+      if (activeCard.current && splitListRef.current) {
+        return scrollCardToTop(splitListRef.current, activeCard.current, controls.current?.offsetHeight ?? 0);
+      }
+      return;
+    }
     if (card && grid) {
       const cleanGrid = scrollCardToTop(grid, card);
       const cleanOuter = scroller ? scrollCardToTop(scroller, card, controls.current?.offsetHeight ?? 0) : undefined;
@@ -262,31 +301,25 @@ export default function LifeListGuide({ items, worldwideItems, country, mobileAp
     }
     if (openFamily == null || !activeCard.current || !scroller) return;
     return scrollCardToTop(scroller, activeCard.current, controls.current?.offsetHeight ?? 0);
-  }, [expandedFamily, openFamily, openSpecies, columns]);
+  }, [expandedFamily, openFamily, openSpecies, columns, splitOpen]);
 
   useLayoutEffect(() => {
     const root = panel.current;
     if (!root || !hasLivingFamilies) return;
     const measure = () => {
-      const closedTotal = root.querySelector<HTMLElement>('.guide-family[data-open="false"] .guide-family-progress-total');
-      const openTotal = root.querySelector<HTMLElement>('.guide-family[data-open="true"] .guide-family-progress-total');
-      const closedBar = closedTotal?.closest<HTMLElement>(".guide-family-progress") ?? null;
-      const openBar = openTotal?.closest<HTMLElement>(".guide-family-progress") ?? null;
-      const sampleTotal = closedTotal ?? openTotal;
-      const sampleBar = closedBar ?? openBar;
+      const sampleTotal = root.querySelector<HTMLElement>(".guide-family .guide-family-progress-total");
+      const sampleBar = sampleTotal?.closest<HTMLElement>(".guide-family-progress") ?? null;
       if (!sampleBar) return;
       const totalText = sampleTotal?.textContent ?? "";
       const measuredDigit = sampleTotal && totalText.length
         ? sampleTotal.getBoundingClientRect().width / totalText.length
         : Number.parseFloat(getComputedStyle(sampleBar).fontSize) * 0.62;
       const next = {
-        closedWidth: closedBar?.clientWidth ?? 0,
-        openWidth: openBar?.clientWidth ?? 0,
+        cardWidth: sampleBar.clientWidth,
         digitWidth: measuredDigit > 0 ? measuredDigit : 8,
       };
       setBarMetrics(prev =>
-        prev.closedWidth === next.closedWidth &&
-        prev.openWidth === next.openWidth &&
+        prev.cardWidth === next.cardWidth &&
         Math.abs(prev.digitWidth - next.digitWidth) < 0.05
           ? prev
           : next,
@@ -297,14 +330,290 @@ export default function LifeListGuide({ items, worldwideItems, country, mobileAp
     const observer = new ResizeObserver(measure);
     observer.observe(root);
     return () => observer.disconnect();
-  }, [columns, expandedFamily, fontScale, hasLivingFamilies]);
+  }, [columns, expandedFamily, fontScale, hasLivingFamilies, splitOpen]);
 
   const heading = country
     ? countryName(country, lang)
     : L("전 세계", "World");
 
-  return (
-    <section ref={panel} className="guide-panel" data-species-open={hasOpenSpecies || undefined} aria-label={L("도감", "Field guide")}>
+  const renderProgress = (family: (typeof visibleFamilies)[number], title: string) => {
+    const { count, total, complete } = family;
+    const filledPercent = total ? 100 * count / total : 0;
+    const countDigits = String(count).length;
+    const totalDigits = String(total).length;
+    const labelDigits = countDigits + totalDigits;
+    const barWidth = barMetrics.cardWidth;
+    const fitsInside = barWidth > 0
+      ? (barWidth * count / total) >= countDigits * barMetrics.digitWidth + 13
+      : filledPercent >= countDigits * 7 + 8;
+    const countPosition = fitsInside
+      ? { insetInlineEnd: `max(calc(${100 - filledPercent}% + 5px), calc(${totalDigits}ch + 16px))` }
+      : { insetInlineStart: `min(calc(${filledPercent}% + 5px), calc(100% - ${labelDigits}ch - 16px))` };
+    return (
+      <span className="guide-family-progress">
+        {total > 0 ? <>
+          <progress aria-label={L(`${title} 관찰한 종`, `${title} species seen`)} value={count} max={total} />
+          <span aria-hidden="true" className="guide-family-progress-labels"
+            style={{ clipPath: `inset(0 0 0 ${filledPercent}%)` }}>
+            {count > 0 && !complete &&
+              <span className="guide-family-progress-count" style={countPosition}>{count}</span>}
+            <span className="guide-family-progress-total">{total}</span>
+          </span>
+          <span aria-hidden="true" className="guide-family-progress-labels guide-family-progress-labels-filled"
+            style={{ clipPath: `inset(0 ${100 - filledPercent}% 0 0)` }}>
+            {count > 0 && !complete &&
+              <span className="guide-family-progress-count" style={countPosition}>{count}</span>}
+            <span className="guide-family-progress-total">{total}</span>
+          </span>
+        </> : L("집계 제외", "Excluded from totals")}
+      </span>
+    );
+  };
+
+  const renderSpeciesDetailContent = (
+    species: (typeof regionFamilies)[number]["species"][number],
+    record: SummarySpecies | undefined,
+    recordId: string,
+    isSplitPane: boolean,
+    familyContext?: string,
+  ) => {
+    const name = (isKo && species.korean) || species.english;
+    const sticker = <GuideSticker dict={dict} code={species.code} />;
+    const firstYear = record?.date?.match(/^(\d{4})-/)?.[1];
+    const place = record?.loc || record?.countryLabel;
+    const locationUrl = record?.locId && /^L[0-9]+$/i.test(record.locId)
+      ? "https://ebird.org/hotspot/" + record.locId : undefined;
+    const firstChecklist = checklistUrl(record?.subId);
+    const names = <>
+      <strong>
+        {recentSpecies.has(species.code) &&
+          <RecentObservationDot label={L("최근 30일 내 최초 관찰", "First seen in the last 30 days")} />}
+        {name}
+      </strong>
+      {extinctSpecies.has(species.code) &&
+        <span className="guide-species-taxonomy">{L("멸종", "Extinct")}</span>}
+      {(name !== species.english || species.scientific) && <span className="guide-species-taxonomy">
+        {name !== species.english && <span lang="en">{species.english}</span>}
+        {species.scientific && <i>{species.scientific}</i>}
+      </span>}
+    </>;
+    return (
+      <>
+        <div className="guide-species-card">
+          {isSplitPane ? (
+            <div className="guide-species-art">{sticker}</div>
+          ) : (
+            <button type="button" className="guide-species-art guide-species-button"
+              aria-label={record
+                ? L(`${name} 관찰 기록`, `${name} observation details`)
+                : L(`${name} 종 정보`, `${name} species details`)}
+              aria-expanded={true} aria-controls={recordId}
+              onClick={() => setOpenSpecies(null)}>
+              {sticker}
+            </button>
+          )}
+        </div>
+        <div id={recordId} className="guide-observation">
+          <div className="guide-observation-heading">
+            <div className="guide-observation-name">
+              {familyContext && <span className="guide-split-species-family">{familyContext}</span>}
+              {names}
+            </div>
+            {record && (firstYear || record.observationCount !== undefined) && (
+              <div className="guide-observation-meta">
+                {firstYear && <span className="guide-first-year"
+                  aria-label={L(`최초 관찰 연도 ${firstYear}년`, `First seen in ${firstYear}`)}
+                  title={L("최초 관찰 연도", "First observed year")}>{firstYear}</span>}
+                {record.observationCount !== undefined && (
+                  <span className="guide-sighting-count"
+                    aria-label={L(`관찰 횟수 ${record.observationCount.toLocaleString(lang)}회`, `Sightings: ${record.observationCount.toLocaleString(lang)}`)}
+                    title={L("관찰 횟수", "Sightings")}>
+                    {isKo ? `${record.observationCount.toLocaleString(lang)}회` : `${record.observationCount.toLocaleString(lang)}×`}
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+          {record && <dl>
+            <div className="guide-observation-date">
+              <dt>{L("관찰 일자 :", "Observation date:")}</dt>
+              <dd>{firstChecklist
+                ? <a className="guide-observation-link" href={firstChecklist} target="_blank" rel="noopener noreferrer">
+                  <span>{displayDate(record.date)}</span><ExternalLink size={13} aria-hidden="true" />
+                </a>
+                : displayDate(record.date)}</dd>
+            </div>
+            <div className="guide-observation-location">
+              <dt>{L("관찰 장소 :", "Location:")}</dt>
+              <dd title={place}>{place && locationUrl
+                ? <a className="guide-observation-link" href={locationUrl} target="_blank" rel="noopener noreferrer">
+                  <span>{place}</span><ExternalLink size={13} aria-hidden="true" />
+                </a>
+                : place || L("기록 없음", "Unavailable")}</dd>
+            </div>
+          </dl>}
+        </div>
+        <div className="guide-reference-row">
+          <GuidePhoto name={name} english={species.english} scientific={species.scientific} expandPhoto={expandPhoto} />
+          <div className="guide-observation guide-reference-details">
+            <GuideTraits code={species.code} />
+            <SpeciesBrandLinks code={species.code} mobileApp={mobileApp} />
+          </div>
+        </div>
+        <GuideRangeMap name={name} scientific={species.scientific} monthRange={activeMonthRange} />
+      </>
+    );
+  };
+
+  const renderSpeciesGrid = (family: (typeof visibleFamilies)[number], title: string, detailId: string) => {
+    const details = [...family.matches];
+    const activeIndex = details.findIndex(species => species.code === openSpecies);
+    if (!isSplitDesktop && activeIndex >= 0) {
+      const inlineSpeciesCols = columns === 3 ? 4 : 3;
+      const [active] = details.splice(activeIndex, 1);
+      details.splice(activeIndex - activeIndex % inlineSpeciesCols, 0, active);
+    }
+    return (
+      <ul id={detailId} className="guide-species-grid" aria-label={title} tabIndex={0}>
+        {details.map(species => {
+          const record = seen.get(species.code);
+          const inlineExpanded = !isSplitDesktop && openSpecies === species.code;
+          const selected = isSplitDesktop && openSpecies === species.code;
+          const name = (isKo && species.korean) || species.english;
+          const recordId = "guide-record-" + species.code;
+          const sticker = <GuideSticker dict={dict} code={species.code} />;
+          const names = <>
+            <strong>
+              {recentSpecies.has(species.code) &&
+                <RecentObservationDot label={L("최근 30일 내 최초 관찰", "First seen in the last 30 days")} />}
+              {name}
+            </strong>
+            {extinctSpecies.has(species.code) &&
+              <span className="guide-species-taxonomy">{L("멸종", "Extinct")}</span>}
+            {(name !== species.english || species.scientific) && <span className="guide-species-taxonomy">
+              {name !== species.english && <span lang="en">{species.english}</span>}
+              {species.scientific && <i>{species.scientific}</i>}
+            </span>}
+          </>;
+          return (
+            <li key={species.code} className="guide-species" data-seen={Boolean(record)}
+              data-expanded={inlineExpanded} data-selected={selected || undefined}
+              ref={(inlineExpanded || selected) ? activeSpeciesCard : undefined}>
+              {inlineExpanded ? (
+                renderSpeciesDetailContent(species, record, recordId, false)
+              ) : (
+                <div className="guide-species-card">
+                  <button type="button" className="guide-species-art guide-species-button"
+                    aria-label={record
+                      ? L(`${name} 관찰 기록`, `${name} observation details`)
+                      : L(`${name} 종 정보`, `${name} species details`)}
+                    aria-expanded={selected}
+                    onClick={() => setOpenSpecies(openSpecies === species.code ? null : species.code)}>
+                    {sticker}
+                  </button>
+                  {names}
+                </div>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+    );
+  };
+
+  const sectionsMarkup = sections.map(({ key, heading, families }) => {
+    const openIndex = families.findIndex(family => family.index === expandedFamily);
+    const drawerAfterIndex = openIndex >= 0
+      ? Math.min(families.length - 1, Math.floor(openIndex / gridColumns) * gridColumns + gridColumns - 1)
+      : -1;
+    const openFamilyEntry = openIndex >= 0 ? families[openIndex] : null;
+    const openFamilyTitle = openFamilyEntry
+      ? ((isKo && openFamilyEntry.korean) || openFamilyEntry.english)
+      : "";
+    return (
+      <div key={key} className="guide-family-section" data-section={key}>
+        {heading && <h3>{heading}</h3>}
+        <div className="guide-grid" style={{ gridTemplateColumns: `repeat(${gridColumns}, minmax(0, 1fr))` }}>
+          {families.map((family, idx) => {
+            const open = expandedFamily === family.index;
+            const title = (isKo && family.korean) || family.english;
+            const { count, total, complete } = family;
+            const coverPool = total > 0
+              ? family.species.filter(species => !extinctSpecies.has(species.code))
+              : family.species;
+            const coverLimit = Math.min(7, 3 + Math.max(0, Math.ceil(Math.log2(coverPool.length / 6))));
+            const coverCount = Math.min(coverLimit, coverPool.length);
+            const proportionalSeen = total > 0 ? Math.round(coverCount * count / total) : 0;
+            const seenSlots = count > 0 && !complete
+              ? Math.min(coverCount - 1, Math.max(1, proportionalSeen)) : proportionalSeen;
+            const covers = [
+              ...pickCoverSpecies(coverPool.filter(species => total > 0 && seen.has(species.code)), seenSlots, dict)
+                .map(species => ({ code: species.code, observed: true })),
+              ...pickCoverSpecies(coverPool.filter(species => total === 0 || !seen.has(species.code)), coverCount - seenSlots, dict)
+                .map(species => ({ code: species.code, observed: false })),
+            ];
+            const detailId = "guide-family-" + family.index;
+            return (
+              <Fragment key={family.index}>
+                <article className="guide-family" data-open={open}
+                  data-complete={complete}
+                  ref={open ? activeCard : undefined}>
+                  <button type="button" className="guide-family-toggle" aria-expanded={open}
+                    aria-controls={open ? detailId : undefined}
+                    onClick={() => {
+                      setOpenFamily(open ? null : family.index);
+                      if (!isSplitDesktop) setOpenSpecies(null);
+                    }}>
+                    <span className="guide-cover" aria-hidden="true"
+                      style={{ gridTemplateColumns: `repeat(${Math.max(1, coverCount)}, minmax(0, 1fr))` }}>
+                      {covers.map(({ code, observed }) => (
+                        <span key={code} className="guide-cover-sticker" data-seen={observed}>
+                          <GuideSticker dict={dict} code={code} />
+                        </span>
+                      ))}
+                    </span>
+                    <span className="guide-family-heading">
+                      <span className="guide-family-names">
+                        <strong>
+                          {family.species.some(species => recentSpecies.has(species.code)) &&
+                            <RecentObservationDot label={L("최근 30일 내 처음 관찰한 종이 있는 과", "Family with a species first seen in the last 30 days")} />}
+                          {title}
+                        </strong>
+                        {isKo && family.korean && family.english !== title &&
+                          <span className="guide-family-english" lang="en" title={family.english}>{family.english}</span>}
+                      </span>
+                      <ChevronDown aria-hidden="true" />
+                    </span>
+                    {renderProgress(family, title)}
+                  </button>
+                </article>
+                {idx === drawerAfterIndex && openFamilyEntry && (
+                  <div
+                    className="guide-family-drawer"
+                    data-complete={openFamilyEntry.complete || undefined}
+                    data-species-open={(!isSplitDesktop && Boolean(openSpecies)) || undefined}
+                  >
+                    {renderSpeciesGrid(openFamilyEntry, openFamilyTitle, `guide-family-${openFamilyEntry.index}`)}
+                  </div>
+                )}
+              </Fragment>
+            );
+          })}
+        </div>
+      </div>
+    );
+  });
+
+  const selectedFamilyTitle = selectedSpeciesInfo
+    ? ((isKo && selectedSpeciesInfo.family.korean) || selectedSpeciesInfo.family.english)
+    : "";
+  const selectedSpeciesName = selectedSpeciesInfo
+    ? ((isKo && selectedSpeciesInfo.species.korean) || selectedSpeciesInfo.species.english)
+    : "";
+  const selectedRecord = selectedSpeciesInfo ? seen.get(selectedSpeciesInfo.species.code) : undefined;
+
+  const headerMarkup = (
+    <>
       <header className="guide-title">
         <h2>{onOpenRegion ? <button type="button" className="guide-region-trigger"
           aria-haspopup="dialog" aria-expanded={regionPickerOpen}
@@ -444,215 +753,52 @@ export default function LifeListGuide({ items, worldwideItems, country, mobileAp
       </p>}
       {country && regionLists === undefined
         ? <p>{L("지역 도감 준비 중…", "Loading regional field guide…")}</p>
-        : country && region === undefined
+        : country && region === undefined && !hasObservedFallback
           ? <p>{L("이 지역의 종 목록을 불러올 수 없습니다.", "The species checklist for this region is unavailable.")}</p>
           : !sections.length && <p>{filtering
             ? L("검색 및 필터 조건에 맞는 종이 없습니다.", "No species match your search and filters.")
             : completeOnly
             ? L("완성한 과가 없습니다.", "No completed families.")
             : L("표시할 과가 없습니다.", "No families to show.")}</p>}
-      {sections.map(({ key, heading, families }) => {
-        const orderedFamilies = [...families];
-        const openIndex = orderedFamilies.findIndex(family => family.index === expandedFamily);
-        if (openIndex >= 0 && sortOrder === "taxonomy") {
-          const lastStartInRow = Math.floor(openIndex / columns) * columns + columns - expandedColumns;
-          // Move the card ahead of its left neighbours if it would wrap to the next row.
-          const start = Math.min(openIndex, lastStartInRow);
-          const [expanded] = orderedFamilies.splice(openIndex, 1);
-          orderedFamilies.splice(start, 0, expanded);
-        }
-        return (
-          <div key={key} className="guide-family-section" data-section={key}>
-            {heading && <h3>{heading}</h3>}
-            <div className="guide-grid" style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}>
-              {orderedFamilies.map(family => {
-                const open = expandedFamily === family.index;
-                const title = (isKo && family.korean) || family.english;
-                const { count, total, complete } = family;
-                const filledPercent = total ? 100 * count / total : 0;
-                const countDigits = String(count).length;
-                const totalDigits = String(total).length;
-                const labelDigits = countDigits + totalDigits;
-                const barWidth = open ? barMetrics.openWidth : barMetrics.closedWidth;
-                const fitsInside = barWidth > 0
-                  ? (barWidth * count / total) >= countDigits * barMetrics.digitWidth + 13
-                  : filledPercent >= countDigits * 7 + 8;
-                const countPosition = fitsInside
-                  ? { insetInlineEnd: `max(calc(${100 - filledPercent}% + 5px), calc(${totalDigits}ch + 16px))` }
-                  : { insetInlineStart: `min(calc(${filledPercent}% + 5px), calc(100% - ${labelDigits}ch - 16px))` };
-                const coverPool = total > 0
-                  ? family.species.filter(species => !extinctSpecies.has(species.code))
-                  : family.species;
-                const coverLimit = Math.min(7, 3 + Math.max(0, Math.ceil(Math.log2(coverPool.length / 6))));
-                const coverCount = Math.min(coverLimit, coverPool.length);
-                const proportionalSeen = total > 0 ? Math.round(coverCount * count / total) : 0;
-                const seenSlots = count > 0 && !complete
-                  ? Math.min(coverCount - 1, Math.max(1, proportionalSeen)) : proportionalSeen;
-                const covers = open ? [] : [
-                  ...pickCoverSpecies(coverPool.filter(species => total > 0 && seen.has(species.code)), seenSlots, dict)
-                    .map(species => ({ code: species.code, observed: true })),
-                  ...pickCoverSpecies(coverPool.filter(species => total === 0 || !seen.has(species.code)), coverCount - seenSlots, dict)
-                    .map(species => ({ code: species.code, observed: false })),
-                ];
-                const detailId = "guide-family-" + family.index;
-                const details = open ? [...family.matches] : [];
-                const activeIndex = details.findIndex(species => species.code === openSpecies);
-                if (activeIndex >= 0) {
-                  const [active] = details.splice(activeIndex, 1);
-                  details.splice(activeIndex - activeIndex % 3, 0, active);
-                }
-                return (
-                  <article key={family.index} className="guide-family" data-open={open} data-complete={complete}
-                    data-species-open={(open && Boolean(openSpecies)) || undefined}
-                    style={open ? { gridColumn: `span ${expandedColumns}` } : undefined}
-                    ref={open ? activeCard : undefined}>
-                    <button type="button" className="guide-family-toggle" aria-expanded={open}
-                      aria-controls={open ? detailId : undefined}
-                      onClick={() => {
-                        setOpenFamily(open ? null : family.index);
-                        setOpenSpecies(null);
-                      }}>
-                      {!open && <span className="guide-cover" aria-hidden="true"
-                        style={{ gridTemplateColumns: `repeat(${Math.max(1, coverCount)}, minmax(0, 1fr))` }}>
-                        {covers.map(({ code, observed }) => (
-                          <span key={code} className="guide-cover-sticker" data-seen={observed}>
-                            <GuideSticker dict={dict} code={code} />
-                          </span>
-                        ))}
-                      </span>}
-                      <span className="guide-family-heading">
-                        <span className="guide-family-names">
-                          <strong>
-                            {family.species.some(species => recentSpecies.has(species.code)) &&
-                              <RecentObservationDot label={L("최근 30일 내 처음 관찰한 종이 있는 과", "Family with a species first seen in the last 30 days")} />}
-                            {title}
-                          </strong>
-                          {isKo && family.korean && family.english !== title &&
-                            <span className="guide-family-english" lang="en" title={family.english}>{family.english}</span>}
-                        </span>
-                        <ChevronDown aria-hidden="true" />
-                      </span>
-                      <span className="guide-family-progress">
-                        {total > 0 ? <>
-                          <progress aria-label={L(`${title} 관찰한 종`, `${title} species seen`)} value={count} max={total} />
-                          <span aria-hidden="true" className="guide-family-progress-labels"
-                            style={{ clipPath: `inset(0 0 0 ${filledPercent}%)` }}>
-                            {count > 0 && !complete &&
-                              <span className="guide-family-progress-count" style={countPosition}>{count}</span>}
-                            <span className="guide-family-progress-total">{total}</span>
-                          </span>
-                          <span aria-hidden="true" className="guide-family-progress-labels guide-family-progress-labels-filled"
-                            style={{ clipPath: `inset(0 ${100 - filledPercent}% 0 0)` }}>
-                            {count > 0 && !complete &&
-                              <span className="guide-family-progress-count" style={countPosition}>{count}</span>}
-                            <span className="guide-family-progress-total">{total}</span>
-                          </span>
-                        </> : L("집계 제외", "Excluded from totals")}
-                      </span>
-                    </button>
-                    {open && <ul id={detailId} className="guide-species-grid" aria-label={title} tabIndex={0}>
-                      {details.map(species => {
-                        const record = seen.get(species.code);
-                        const expanded = openSpecies === species.code;
-                        const name = (isKo && species.korean) || species.english;
-                        const recordId = "guide-record-" + species.code;
-                        const sticker = <GuideSticker dict={dict} code={species.code} />;
-                        const firstYear = record?.date?.match(/^(\d{4})-/)?.[1];
-                        const place = record?.loc || record?.countryLabel;
-                        const locationUrl = record?.locId && /^L[0-9]+$/i.test(record.locId)
-                          ? "https://ebird.org/hotspot/" + record.locId : undefined;
-                        const firstChecklist = checklistUrl(record?.subId);
-                        const speciesUrl = record?.url || (species.code
-                          ? (mobileApp ? "https://merlinbirds.org/species/" : "https://ebird.org/species/") + species.code
-                          : undefined);
-                        const names = <>
-                          <strong>
-                            {recentSpecies.has(species.code) &&
-                              <RecentObservationDot label={L("최근 30일 내 최초 관찰", "First seen in the last 30 days")} />}
-                            {name}
-                          </strong>
-                          {extinctSpecies.has(species.code) &&
-                            <span className="guide-species-taxonomy">{L("멸종", "Extinct")}</span>}
-                          {(name !== species.english || species.scientific) && <span className="guide-species-taxonomy">
-                            {name !== species.english && <span lang="en">{species.english}</span>}
-                            {species.scientific && <i>{species.scientific}</i>}
-                          </span>}
-                        </>;
-                        return (
-                          <li key={species.code} className="guide-species" data-seen={Boolean(record)} data-expanded={expanded}
-                            ref={expanded ? activeSpeciesCard : undefined}>
-                            <div className="guide-species-card">
-                              <button type="button" className="guide-species-art guide-species-button"
-                                aria-label={record
-                                  ? L(`${name} 관찰 기록`, `${name} observation details`)
-                                  : L(`${name} 종 정보`, `${name} species details`)}
-                                aria-expanded={expanded} aria-controls={expanded ? recordId : undefined}
-                                onClick={() => setOpenSpecies(expanded ? null : species.code)}>
-                                {sticker}
-                              </button>
-                              {!expanded && names}
-                            </div>
-                            {expanded && <div id={recordId} className="guide-observation">
-                              <div className="guide-observation-heading">
-                                <div className="guide-observation-name">{names}</div>
-                                {record && (firstYear || record.observationCount !== undefined) && (
-                                  <div className="guide-observation-meta">
-                                    {firstYear && <span className="guide-first-year"
-                                      aria-label={L(`최초 관찰 연도 ${firstYear}년`, `First seen in ${firstYear}`)}
-                                      title={L("최초 관찰 연도", "First observed year")}>{firstYear}</span>}
-                                    {record.observationCount !== undefined && (
-                                      <span className="guide-sighting-count"
-                                        aria-label={L(`관찰 횟수 ${record.observationCount.toLocaleString(lang)}회`, `Sightings: ${record.observationCount.toLocaleString(lang)}`)}
-                                        title={L("관찰 횟수", "Sightings")}>
-                                        {isKo ? `${record.observationCount.toLocaleString(lang)}회` : `${record.observationCount.toLocaleString(lang)}×`}
-                                      </span>
-                                    )}
-                                  </div>
-                                )}
-                              </div>
-                              {record && <dl>
-                                <div className="guide-observation-date">
-                                  <dt>{L("관찰 일자 :", "Observation date:")}</dt>
-                                  <dd>{firstChecklist
-                                    ? <a className="guide-observation-link" href={firstChecklist} target="_blank" rel="noopener noreferrer">
-                                      <span>{displayDate(record.date)}</span><ExternalLink size={13} aria-hidden="true" />
-                                    </a>
-                                    : displayDate(record.date)}</dd>
-                                </div>
-                                <div className="guide-observation-location">
-                                  <dt>{L("관찰 장소 :", "Location:")}</dt>
-                                  <dd title={place}>{place && locationUrl
-                                    ? <a className="guide-observation-link" href={locationUrl} target="_blank" rel="noopener noreferrer">
-                                      <span>{place}</span><ExternalLink size={13} aria-hidden="true" />
-                                    </a>
-                                    : place || L("기록 없음", "Unavailable")}</dd>
-                                </div>
-                              </dl>}
-                            </div>}
-                            {expanded && <div className="guide-reference-row">
-                              <GuidePhoto name={name} english={species.english} scientific={species.scientific} expandPhoto={expandPhoto} />
-                              <div className="guide-observation guide-reference-details">
-                                <GuideTraits code={species.code} />
-                                {speciesUrl && <a className="guide-species-brand-link" href={speciesUrl}
-                                  target={mobileApp ? undefined : "_blank"} rel="noopener noreferrer"
-                                  aria-label={mobileApp ? L("멀린 종 페이지", "Merlin species page") : L("eBird 종 페이지", "eBird species page")}
-                                  title={mobileApp ? L("멀린 종 페이지", "Merlin species page") : L("eBird 종 페이지", "eBird species page")}>
-                                  {mobileApp ? <MerlinIcon /> : <EbirdIcon />}
-                                </a>}
-                              </div>
-                            </div>}
-                            {expanded && <GuideRangeMap name={name} scientific={species.scientific} monthRange={activeMonthRange} />}
-                          </li>
-                        );
-                      })}
-                    </ul>}
-                  </article>
-                );
-              })}
+    </>
+  );
+
+  return (
+    <section ref={panel} className="guide-panel" data-species-open={hasOpenSpecies || undefined}
+      data-split-open={splitOpen || undefined} aria-label={L("도감", "Field guide")}>
+      {splitOpen && selectedSpeciesInfo ? (
+        <div className="guide-split">
+          <div ref={splitListRef} className="guide-split-left">
+            {headerMarkup}
+            <div className="guide-split-list">
+              {sectionsMarkup}
             </div>
           </div>
-        );
-      })}
+          <aside className="guide-split-detail" aria-label={selectedSpeciesName}>
+            <button type="button" className="guide-split-close"
+              aria-label={L("닫기", "Close")}
+              onClick={() => setOpenSpecies(null)}>
+              <X size={18} aria-hidden="true" />
+            </button>
+            <div ref={splitDetailBodyRef} className="guide-split-species-body">
+              <div className="guide-species guide-split-species-card" data-seen={Boolean(selectedRecord)} data-expanded="true">
+                {renderSpeciesDetailContent(
+                  selectedSpeciesInfo.species,
+                  selectedRecord,
+                  "guide-record-" + selectedSpeciesInfo.species.code,
+                  true,
+                  expandedFamily !== selectedSpeciesInfo.family.index ? selectedFamilyTitle : undefined,
+                )}
+              </div>
+            </div>
+          </aside>
+        </div>
+      ) : (
+        <>
+          {headerMarkup}
+          {sectionsMarkup}
+        </>
+      )}
     </section>
   );
 }

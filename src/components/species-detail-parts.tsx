@@ -1,5 +1,8 @@
 import { useEffect, useState } from "react";
 import { Bird } from "lucide-react";
+import ebirdLogo from "../assets/brands/ebird.svg";
+import birdsOfTheWorldLogo from "../assets/brands/birds-of-the-world.svg";
+import merlinLogo from "../assets/brands/merlin.svg";
 import {
   gbifBasemapTileUrl,
   gbifDensityTileUrl,
@@ -169,34 +172,58 @@ export function GuidePhoto({ name, english, scientific, expandPhoto }: {
 }
 
 export function EbirdIcon() {
-  return (
-    <svg viewBox="0 0 48 28" aria-hidden="true">
-      <rect x=".75" y=".75" width="46.5" height="26.5" rx="6.5" fill="#fff" stroke="#d7dfe6" strokeWidth="1.5" />
-      <text x="24" y="18.6" textAnchor="middle" fontFamily="Source Sans 3, Arial, sans-serif" fontWeight="700" fontSize="14.5" letterSpacing="-0.4">
-        <tspan fill="#388e47">e</tspan>
-        <tspan fill="#231f20">Bird</tspan>
-      </text>
-    </svg>
-  );
+  return <img src={ebirdLogo} alt="" aria-hidden="true" decoding="async" />;
 }
 
 export function MerlinIcon() {
+  return <img src={merlinLogo} alt="" aria-hidden="true" decoding="async" />;
+}
+
+export function BirdsOfTheWorldIcon() {
+  return <img src={birdsOfTheWorldLogo} alt="" aria-hidden="true" decoding="async" />;
+}
+
+export function SpeciesBrandLinks({ code, mobileApp }: { code?: string; mobileApp: boolean }) {
+  const { L } = useLang();
+  if (!code || !/^[a-z0-9]+$/i.test(code)) return null;
+
   return (
-    <svg viewBox="0 0 100 100" aria-hidden="true">
-      <rect x="2" y="2" width="96" height="96" rx="22" fill="#fff" stroke="#d7dfe6" strokeWidth="3.5" />
-      <polygon points="28,31 54,31 44,44" fill="#f7cf00" />
-      <path d="M68 41 L82 32.5 L72 44 Z" fill="#c91f25" />
-      <polygon points="81,31.5 94,35 81,35.5" fill="#231f20" />
-      <path
-        d="M7 29.5 L64 29.5 C67.5 26.8 72 26 76.5 27.4 L82.5 31.5 L67 41.5 C65 43.2 65 46 65 50 L65 76 C50 76 43 66 43 53 L43 42 C43 35.5 47 32 53 32 L12 32 C9 32 7.5 31 7 29.5 Z"
-        fill="#231f20"
-      />
-      <path d="M70 27.3 C74.8 25.8 79.6 27.5 82.8 31.3 L74.5 31.3 Z" fill="#c91f25" />
-      <path d="M48 40 C48 38.5 49.5 38 51 39 L60 45.5 L60 55 L49.5 48 C48.3 47.2 48 46 48 44.5 Z" fill="#fff" />
-      <path d="M82 31.8 L66.8 41.6 C65.4 42.6 65 44.5 65 47" fill="none" stroke="#fff" strokeWidth="2.6" strokeLinecap="round" />
-      <path d="M65 37 L72.5 32.5" stroke="#fff" strokeWidth="2.4" strokeLinecap="round" />
-      <circle cx="76.5" cy="31.5" r="1.6" fill="#fff" />
-    </svg>
+    <div className="guide-species-brand-links">
+      {mobileApp && (
+        <a
+          className="guide-species-brand-link"
+          data-brand="merlin"
+          href={`https://merlinbirds.org/species/${code}`}
+          rel="noopener noreferrer"
+          aria-label={L("멀린 종 페이지", "Merlin species page")}
+          title={L("멀린 종 페이지", "Merlin species page")}
+        >
+          <MerlinIcon />
+        </a>
+      )}
+      <a
+        className="guide-species-brand-link"
+        data-brand="ebird"
+        href={`https://ebird.org/species/${code}`}
+        target="_blank"
+        rel="noopener noreferrer"
+        aria-label={L("eBird 종 페이지", "eBird species page")}
+        title={L("eBird 종 페이지", "eBird species page")}
+      >
+        <EbirdIcon />
+      </a>
+      <a
+        className="guide-species-brand-link"
+        data-brand="bow"
+        href={`https://birdsoftheworld.org/bow/species/${code}/cur/introduction`}
+        target="_blank"
+        rel="noopener noreferrer"
+        aria-label={L("Birds of the World 종 페이지", "Birds of the World species page")}
+        title={L("Birds of the World 종 페이지", "Birds of the World species page")}
+      >
+        <BirdsOfTheWorldIcon />
+      </a>
+    </div>
   );
 }
 
