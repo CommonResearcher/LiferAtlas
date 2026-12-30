@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { ChevronDown, ExternalLink, Search, X } from "lucide-react";
+import { ChevronDown, Search, X } from "lucide-react";
 import extinctSpeciesCodes from "bird-taxonomy/data/guide-extinct-species.json";
 import genusNamesKo from "../data/genus-names-ko.json";
 import {
@@ -11,19 +11,22 @@ import {
 import { buildFamilyCatalog } from "bird-taxonomy/lookup";
 import { useFontScale } from "../lib/font-scale";
 import { useLang } from "../lib/i18n";
+import { loadBoolPref, savePref } from "../lib/prefs";
 import { countryName } from "bird-taxonomy/regions";
 import { loadStickerDict, type StickerDict } from "./bird-stickers";
 import type { SummarySpecies } from "./lifelist-summary";
 import {
-  checklistUrl,
-  formatObservationDate,
+  ExtinctBirdIcon,
+  GuideObservationDates,
   GuidePhoto,
   GuideRangeMap,
   GuideSeasonBarChart,
   GuideSettingsIcon,
+  GuideSizeScale,
   GuideSpeciesStatusRow,
   GuideTraits,
   RegionGlobeIcon,
+  resolveObservedMonths,
   SpeciesBrandLinks,
   SpeciesCountIcon,
   SpeciesStickerArt as GuideSticker,
@@ -103,7 +106,12 @@ export default function LifeListGuide({ items, worldwideItems, country, mobileAp
   const [sortOrder, setSortOrder] = useState<(typeof sortOrders)[number]>("taxonomy");
   const [groupUnseen, setGroupUnseen] = useState(false);
   const [worldwide, setWorldwide] = useState(false);
+  const [hideExtinct, setHideExtinct] = useState(() => loadBoolPref("guide.hideExtinct", false));
   const [completeOnly, setCompleteOnly] = useState(false);
+
+  useEffect(() => {
+    savePref("guide.hideExtinct", hideExtinct);
+  }, [hideExtinct]);
   const [guideSettingsOpen, setGuideSettingsOpen] = useState(false);
   const [monthFilterEnabled, setMonthFilterEnabled] = useState(false);
   const [rangeStartMonth, setRangeStartMonth] = useState(1);
@@ -129,7 +137,6 @@ export default function LifeListGuide({ items, worldwideItems, country, mobileAp
   const speciesHistoryPushedRef = useRef(false);
   const columns = useSyncExternalStore(subscribeToGuideWidth, guideColumns, () => 2);
   const isSplitDesktop = columns >= 4;
-  const displayDate = (value?: string) => formatObservationDate(value, lang, L("기록 없음", "Unavailable"));
   const observationItems = worldwide ? worldwideItems : items;
   const seen = useMemo(() => new Map(
     observationItems.flatMap(item => item.code ? [[item.code, item] as const] : []),
@@ -160,14 +167,15 @@ export default function LifeListGuide({ items, worldwideItems, country, mobileAp
     }
 
     return catalog.flatMap(family => {
-      const species = regionalCodes ? family.species.filter(bird => regionalCodes.has(bird.code)) : family.species;
+      const baseSpecies = regionalCodes ? family.species.filter(bird => regionalCodes.has(bird.code)) : family.species;
+      const species = hideExtinct ? baseSpecies.filter(bird => !extinctSpecies.has(bird.code)) : baseSpecies;
       if (!species.length) return [];
       const eligible = species.filter(bird => !extinctSpecies.has(bird.code));
       const count = eligible.filter(bird => seen.has(bird.code)).length;
       const total = eligible.length;
       return [{ ...family, species, count, total, complete: total > 0 && count === total }];
     });
-  }, [country, hasObservedFallback, items, region, seen]);
+  }, [country, hasObservedFallback, hideExtinct, items, region, seen]);
 
   const totals = regionFamilies.reduce((summary, family) => ({
     seen: summary.seen + family.count,
@@ -469,12 +477,10 @@ export default function LifeListGuide({ items, worldwideItems, country, mobileAp
     familyContext?: string,
   ) => {
     const name = (isKo && species.korean) || species.english;
-    const sticker = <GuideSticker dict={dict} code={species.code} />;
+    const isExtinct = extinctSpecies.has(species.code);
+    const sticker = <GuideSticker dict={dict} code={species.code} extinct={isExtinct} />;
     const firstYear = record?.date?.match(/^(\d{4})-/)?.[1];
-    const place = record?.loc || record?.countryLabel;
-    const locationUrl = record?.locId && /^L[0-9]+$/i.test(record.locId)
-      ? "https://ebird.org/hotspot/" + record.locId : undefined;
-    const firstChecklist = checklistUrl(record?.subId);
+    const observedMonths = resolveObservedMonths(record);
     const names = <>
       <strong>
         {recentSpecies.has(species.code) &&
@@ -534,24 +540,7 @@ export default function LifeListGuide({ items, worldwideItems, country, mobileAp
               </div>
             )}
           </div>
-          {record && <dl>
-            <div className="guide-observation-date">
-              <dt>{L("관찰 일자 :", "Observation date:")}</dt>
-              <dd>{firstChecklist
-                ? <a className="guide-observation-link" href={firstChecklist} target="_blank" rel="noopener noreferrer">
-                  <span>{displayDate(record.date)}</span><ExternalLink size={13} aria-hidden="true" />
-                </a>
-                : displayDate(record.date)}</dd>
-            </div>
-            <div className="guide-observation-location">
-              <dt>{L("관찰 장소 :", "Location:")}</dt>
-              <dd title={place}>{place && locationUrl
-                ? <a className="guide-observation-link" href={locationUrl} target="_blank" rel="noopener noreferrer">
-                  <span>{place}</span><ExternalLink size={13} aria-hidden="true" />
-                </a>
-                : place || L("기록 없음", "Unavailable")}</dd>
-            </div>
-          </dl>}
+          {record && <GuideObservationDates record={record} />}
         </div>
         <div className="guide-reference-row">
           <GuidePhoto name={name} english={species.english} scientific={species.scientific} expandPhoto={expandPhoto} />
@@ -560,11 +549,13 @@ export default function LifeListGuide({ items, worldwideItems, country, mobileAp
             <SpeciesBrandLinks code={species.code} mobileApp={mobileApp} />
           </div>
         </div>
+        <GuideSizeScale code={species.code} dict={dict} />
         <GuideSeasonBarChart
           scientific={species.scientific}
           scientificAliases={species.scientificAliases}
           country={country}
           monthRange={activeMonthRange}
+          observedMonths={observedMonths}
         />
         <GuideRangeMap
           name={name}
@@ -640,16 +631,17 @@ export default function LifeListGuide({ items, worldwideItems, country, mobileAp
     const renderSpeciesTile = (species: (typeof details)[number], pairDivider = false) => {
       const record = seen.get(species.code);
       const selected = openSpecies === species.code;
+      const isExtinct = extinctSpecies.has(species.code);
       const name = (isKo && species.korean) || species.english;
       const recordId = "guide-record-" + species.code;
-      const sticker = <GuideSticker dict={dict} code={species.code} />;
+      const sticker = <GuideSticker dict={dict} code={species.code} extinct={isExtinct} />;
       const names = <>
         <strong>
           {recentSpecies.has(species.code) &&
             <RecentObservationDot label={L("최근 30일 내 최초 관찰", "First seen in the last 30 days")} />}
           {name}
         </strong>
-        {extinctSpecies.has(species.code) &&
+        {isExtinct &&
           <span className="guide-species-taxonomy">{L("멸종", "Extinct")}</span>}
         {(name !== species.english || species.scientific) && <span className="guide-species-taxonomy">
           {name !== species.english && <span lang="en">{species.english}</span>}
@@ -661,6 +653,7 @@ export default function LifeListGuide({ items, worldwideItems, country, mobileAp
           key={species.code}
           className="guide-species"
           data-seen={Boolean(record)}
+          data-extinct={isExtinct || undefined}
           data-expanded={false}
           data-selected={selected || undefined}
           data-pair-divider={pairDivider || undefined}
@@ -734,6 +727,7 @@ export default function LifeListGuide({ items, worldwideItems, country, mobileAp
                     key={`${pairActiveEntry.code}-detail`}
                     className="guide-species"
                     data-seen={Boolean(pairActiveRecord)}
+                    data-extinct={extinctSpecies.has(pairActiveEntry.code) || undefined}
                     data-expanded={true}
                     ref={activeSpeciesCard}
                   >
@@ -769,6 +763,7 @@ export default function LifeListGuide({ items, worldwideItems, country, mobileAp
                       key={`${activeEntry.code}-detail`}
                       className="guide-species"
                       data-seen={Boolean(activeRecord)}
+                      data-extinct={extinctSpecies.has(activeEntry.code) || undefined}
                       data-expanded={true}
                       ref={activeSpeciesCard}
                     >
@@ -815,11 +810,13 @@ export default function LifeListGuide({ items, worldwideItems, country, mobileAp
               ...pickCoverSpecies(coverPool.filter(species => total === 0 || !seen.has(species.code)), coverCount - seenSlots, dict)
                 .map(species => ({ code: species.code, observed: false })),
             ];
+            const isExtinctFamily = total === 0;
             const detailId = "guide-family-" + family.index;
             return (
               <Fragment key={family.index}>
                 <article className="guide-family" data-open={open}
                   data-complete={complete}
+                  data-extinct={isExtinctFamily || undefined}
                   ref={open ? activeCard : undefined}>
                   <button type="button" className="guide-family-toggle" aria-expanded={open}
                     aria-controls={open ? detailId : undefined}
@@ -827,14 +824,22 @@ export default function LifeListGuide({ items, worldwideItems, country, mobileAp
                       setOpenFamily(open ? null : family.index);
                       if (!isSplitDesktop) selectSpecies(null);
                     }}>
-                    <span className="guide-cover" aria-hidden="true"
-                      style={{ gridTemplateColumns: `repeat(${Math.max(1, coverCount)}, minmax(0, 1fr))` }}>
-                      {covers.map(({ code, observed }) => (
-                        <span key={code} className="guide-cover-sticker" data-seen={observed}>
-                          <GuideSticker dict={dict} code={code} />
+                    {isExtinctFamily ? (
+                      <span className="guide-cover guide-cover-extinct" aria-hidden="true">
+                        <span className="guide-cover-sticker" data-seen="false">
+                          <ExtinctBirdIcon />
                         </span>
-                      ))}
-                    </span>
+                      </span>
+                    ) : (
+                      <span className="guide-cover" aria-hidden="true"
+                        style={{ gridTemplateColumns: `repeat(${Math.max(1, coverCount)}, minmax(0, 1fr))` }}>
+                        {covers.map(({ code, observed }) => (
+                          <span key={code} className="guide-cover-sticker" data-seen={observed}>
+                            <GuideSticker dict={dict} code={code} />
+                          </span>
+                        ))}
+                      </span>
+                    )}
                     <span className="guide-family-heading">
                       <span className="guide-family-names">
                         <strong>
@@ -969,6 +974,14 @@ export default function LifeListGuide({ items, worldwideItems, country, mobileAp
                 <span>{L("전 세계 관찰 기준", "Worldwide observations")}</span>
               </label>
               <label className="guide-settings-option">
+                <input type="checkbox" checked={hideExtinct} onChange={event => {
+                  setHideExtinct(event.target.checked);
+                  setOpenFamily(undefined);
+                  selectSpecies(null);
+                }} />
+                <span>{L("멸종 종 제외", "Exclude extinct species")}</span>
+              </label>
+              <label className="guide-settings-option">
                 <input
                   type="checkbox"
                   checked={monthFilterEnabled}
@@ -1049,7 +1062,12 @@ export default function LifeListGuide({ items, worldwideItems, country, mobileAp
               <X size={18} aria-hidden="true" />
             </button>
             <div ref={splitDetailBodyRef} className="guide-split-species-body">
-              <div className="guide-species guide-split-species-card" data-seen={Boolean(selectedRecord)} data-expanded="true">
+              <div
+                className="guide-species guide-split-species-card"
+                data-seen={Boolean(selectedRecord)}
+                data-extinct={extinctSpecies.has(selectedSpeciesInfo.species.code) || undefined}
+                data-expanded="true"
+              >
                 {renderSpeciesDetailContent(
                   selectedSpeciesInfo.species,
                   selectedRecord,

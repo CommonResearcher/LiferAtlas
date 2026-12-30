@@ -2841,7 +2841,7 @@ dialog.bird-preview {
 
 .map-style-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 0;
   padding: 0;
   margin-inline-end: -1px;
@@ -2896,10 +2896,6 @@ dialog.bird-preview {
   object-fit: cover;
   display: block;
   pointer-events: none;
-}
-
-.map-style-thumb[data-map-style="soft"] img {
-  filter: saturate(0.42) brightness(1.06) contrast(0.92);
 }
 
 .map-style-check {
@@ -3281,10 +3277,6 @@ dialog.bird-preview {
 
 .lifelist-map-stage .leaflet-container {
   font-family: var(--atlas-font);
-}
-
-.lifelist-map-stage[data-map-style="soft"] .leaflet-tile-pane {
-  filter: saturate(0.42) brightness(1.06) contrast(0.92);
 }
 
 .lifelist-map-icon {
@@ -4745,6 +4737,18 @@ dialog.bird-preview {
   filter: brightness(0);
   opacity: .22;
 }
+.guide-species-art svg.guide-extinct-icon {
+  width: 44px;
+  height: 44px;
+}
+.guide-species[data-expanded="true"] .guide-species-art svg.guide-extinct-icon {
+  width: 68px;
+  height: 68px;
+}
+.guide-cover-extinct .guide-cover-sticker svg.guide-extinct-icon {
+  width: 48px;
+  height: 48px;
+}
 .guide-species strong { font-weight: 400; color: var(--atlas-ink); font-size: .75rem; line-height: 1.2; overflow-wrap: anywhere; }
 .guide-species-taxonomy { color: var(--atlas-muted); font-size: .6875rem; line-height: 1.25; overflow-wrap: anywhere; }
 .guide-species-taxonomy > * { display: block; }
@@ -4782,28 +4786,26 @@ dialog.bird-preview {
   font-variant-numeric: tabular-nums;
 }
 .guide-observation-name strong { font-size: .875rem; }
-.guide-observation dl { display: grid; grid-template-columns: minmax(0, 1fr); gap: 5px; margin: 7px 0; }
+.guide-observation dl { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; margin: 7px 0; }
 .guide-observation dl > div { display: flex; min-width: 0; align-items: baseline; gap: 4px; }
-.guide-observation-date dd { white-space: nowrap; }
+.guide-observation-date-row dd {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
 .guide-observation dt { flex: none; font-size: .6875rem; white-space: nowrap; }
 .guide-observation dd { min-width: 0; margin: 0; color: var(--atlas-ink); }
-.guide-observation-location dd { flex: 1; }
-.guide-observation-location dd,
-.guide-observation-location .guide-observation-link span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 .guide-observation .guide-observation-link {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 3px;
-  max-width: 100%;
   color: inherit;
   font-weight: inherit;
   text-decoration: none;
 }
-.guide-observation-link svg { flex: none; align-self: center; }
+.guide-observation .guide-observation-link:hover,
+.guide-observation .guide-observation-link:focus-visible {
+  color: var(--atlas-accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
 .guide-reference-row {
   grid-column: 1 / -1;
   align-self: stretch;
@@ -4948,7 +4950,7 @@ dialog.bird-preview {
 .guide-iucn-badge[data-iucn="EN"] { background: #fc7f3f; color: #231f20; }
 .guide-iucn-badge[data-iucn="CR"] { background: #d81e05; color: #fff; }
 .guide-iucn-badge[data-iucn="EW"] { background: #542344; color: #fff; }
-.guide-iucn-badge[data-iucn="EX"] { background: #1a1a1a; color: #ff6b6b; }
+.guide-iucn-badge[data-iucn="EX"] { background: #1a1a1a; color: #fff; }
 .guide-iucn-badge[data-iucn="DD"] { background: #d1d1c6; color: #231f20; }
 .guide-rarity-tag {
   display: inline-flex;
@@ -4978,6 +4980,106 @@ dialog.bird-preview {
   line-height: 1;
   white-space: nowrap;
 }
+.guide-size-scale {
+  grid-column: 1 / -1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px 10px 7px;
+  border: 1px solid #e5e3de;
+  border-radius: 0;
+  background: #faf9f7;
+}
+.guide-size-header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.75rem;
+  line-height: 1.25;
+}
+.guide-size-header strong {
+  font-weight: 600;
+  color: var(--atlas-ink);
+}
+.guide-size-summary {
+  color: var(--atlas-accent);
+  font-size: 0.6875rem;
+  font-weight: 600;
+}
+.guide-size-grid {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 4px;
+  align-items: end;
+  padding-top: 2px;
+}
+.guide-size-step {
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  min-width: 0;
+}
+.guide-size-art {
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  width: 100%;
+}
+.guide-size-art img,
+.guide-size-art svg {
+  max-width: 100%;
+  height: 100%;
+  object-fit: contain;
+  object-position: bottom center;
+  filter: brightness(0);
+  opacity: 0.16;
+  transition: opacity .15s ease;
+}
+.guide-size-step[data-active="true"] .guide-size-art img,
+.guide-size-step[data-active="true"] .guide-size-art svg {
+  filter: brightness(0) saturate(100%) invert(29%) sepia(30%) saturate(750%) hue-rotate(167deg) brightness(90%) contrast(94%);
+  opacity: 1;
+}
+.guide-size-track {
+  position: relative;
+  height: 3px;
+  background: #e2e6ea;
+  margin: 2px 0 1px;
+}
+.guide-size-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: var(--atlas-accent);
+  opacity: 0.45;
+}
+.guide-size-marker {
+  position: absolute;
+  top: 50%;
+  width: 7px;
+  height: 7px;
+  background: var(--atlas-accent);
+  transform: translate(-50%, -50%);
+}
+.guide-size-labels {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 4px;
+  text-align: center;
+}
+.guide-size-label {
+  font-size: 0.625rem;
+  line-height: 1.1;
+  color: var(--atlas-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.guide-size-label[data-active="true"] {
+  color: var(--atlas-ink);
+  font-weight: 600;
+}
 .guide-season-chart {
   grid-column: 1 / -1;
   min-width: 0;
@@ -5003,8 +5105,26 @@ dialog.bird-preview {
 .guide-season-subtitle {
   color: var(--atlas-muted);
 }
-.guide-season-status {
+.guide-season-meta {
   margin-inline-start: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.guide-season-observed-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--atlas-muted);
+  font-size: 0.6875rem;
+}
+.guide-season-observed-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--atlas-accent);
+}
+.guide-season-status {
   color: var(--atlas-muted);
   font-size: 0.6875rem;
 }
@@ -5049,12 +5169,25 @@ dialog.bird-preview {
 .guide-season-bar[data-active="false"] {
   background: #cbd5dd;
 }
+.guide-season-observed-mark {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: transparent;
+}
+.guide-season-observed-mark[data-observed="true"] {
+  background: var(--atlas-accent);
+}
 .guide-season-month {
   font-size: 0.625rem;
   line-height: 1;
   color: var(--atlas-muted);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+}
+.guide-season-col[data-observed="true"] .guide-season-month {
+  color: var(--atlas-ink);
+  font-weight: 600;
 }
 .guide-range-map {
   grid-column: 1 / -1;

@@ -17,14 +17,15 @@ import { FamilyFilter, familyKey } from "./family-filter";
 import { BirdStickerPoster, loadStickerDict, type StickerDict, type StickerSpecies } from "./bird-stickers";
 import { LifeListTimeline } from "./lifelist-timeline";
 import {
-  checklistUrl,
-  formatObservationDate,
+  GuideObservationDates,
   GuidePhoto,
   GuideRangeMap,
   GuideSeasonBarChart,
+  GuideSizeScale,
   GuideSpeciesStatusRow,
   GuideTraits,
   RegionGlobeIcon,
+  resolveObservedMonths,
   SpeciesBrandLinks,
   SpeciesCountIcon,
   SpeciesStickerArt,
@@ -81,6 +82,16 @@ export type SummarySpecies = {
   countryLabel?: string;
   locId?: string;
   subId?: string;
+  latestDate?: string;
+  latestLoc?: string;
+  latestLocId?: string;
+  latestSubId?: string;
+  countryLatestDate?: string;
+  countryLatestLoc?: string;
+  countryLatestLocId?: string;
+  countryLatestSubId?: string;
+  observedMonths?: number[];
+  countryObservedMonths?: number[];
   lat?: number;
   lon?: number;
   order: number;
@@ -263,6 +274,16 @@ export function LifeListSummary({
         countryLabel: cLabel,
         locId: entry.locId,
         subId: entry.subId,
+        latestDate: entry.latestDate,
+        latestLoc: entry.latestLoc,
+        latestLocId: entry.latestLocId,
+        latestSubId: entry.latestSubId,
+        countryLatestDate: entry.countryLatestDate,
+        countryLatestLoc: entry.countryLatestLoc,
+        countryLatestLocId: entry.countryLatestLocId,
+        countryLatestSubId: entry.countryLatestSubId,
+        observedMonths: entry.observedMonths,
+        countryObservedMonths: entry.countryObservedMonths,
         lat: entry.lat,
         lon: entry.lon,
         order: entry.order ?? idx + 1,
@@ -277,13 +298,34 @@ export function LifeListSummary({
         ? lifeList.scientific.map((sci, i) => ({ sci, name: sci, order: i + 1 }))
         : lifeList.names.map((name, i) => ({ sci: "", name, order: i + 1 }));
 
+    const mergeSpecies = (prev: SummarySpecies, candidate: SummarySpecies): SummarySpecies => {
+      const preferCandidate = Boolean(candidate.date && (!prev.date || candidate.date < prev.date));
+      const base = preferCandidate ? candidate : prev;
+      const other = preferCandidate ? prev : candidate;
+      const baseLatest = base.latestDate ?? base.date;
+      const otherLatest = other.latestDate ?? other.date;
+      const useOtherLatest = Boolean(otherLatest && (!baseLatest || otherLatest > baseLatest));
+      const months = new Set<number>([
+        ...(resolveObservedMonths(base) ?? []),
+        ...(resolveObservedMonths(other) ?? []),
+      ]);
+      return {
+        ...base,
+        ...(useOtherLatest ? {
+          latestDate: other.latestDate ?? other.date,
+          latestLoc: other.latestDate ? other.latestLoc : other.loc,
+          latestLocId: other.latestDate ? other.latestLocId : other.locId,
+          latestSubId: other.latestDate ? other.latestSubId : other.subId,
+        } : {}),
+        ...(months.size > 0 ? { observedMonths: [...months].sort((a, b) => a - b) } : {}),
+      };
+    };
+
     const worldSeen = new Map<string, SummarySpecies>();
     rawEntries.forEach((entry, idx) => {
       const candidate = toSummarySpecies(entry, idx);
       const prev = worldSeen.get(candidate.key);
-      if (!prev || (candidate.date && (!prev.date || candidate.date < prev.date))) {
-        worldSeen.set(candidate.key, candidate);
-      }
+      worldSeen.set(candidate.key, prev ? mergeSpecies(prev, candidate) : candidate);
     });
     const worldList = [...worldSeen.values()];
 
@@ -296,12 +338,20 @@ export function LifeListSummary({
         byCountry.set(candidate.countryCode, map);
       }
       const prev = map.get(candidate.key);
-      if (!prev || (candidate.date && (!prev.date || candidate.date < prev.date))) {
-        map.set(candidate.key, candidate);
-      }
+      map.set(candidate.key, prev ? mergeSpecies(prev, candidate) : candidate);
     };
 
-    for (const s of worldList) addCountryCandidate({ ...s, observationCount: s.countryObservationCount });
+    for (const s of worldList) {
+      addCountryCandidate({
+        ...s,
+        observationCount: s.countryObservationCount,
+        latestDate: s.countryLatestDate,
+        latestLoc: s.countryLatestLoc,
+        latestLocId: s.countryLatestLocId,
+        latestSubId: s.countryLatestSubId,
+        observedMonths: s.countryObservedMonths,
+      });
+    }
     (lifeList.countryEntries ?? []).forEach((entry, idx) => {
       addCountryCandidate(toSummarySpecies(entry, idx));
     });
@@ -853,10 +903,6 @@ export function LifeListSummary({
                       const expanded = openListSpecies === row.key;
                       if (expanded) {
                         const firstYear = row.date?.match(/^(\d{4})-/)?.[1];
-                        const place = row.loc || row.countryLabel;
-                        const locationUrl = row.locId && /^L[0-9]+$/i.test(row.locId)
-                          ? "https://ebird.org/hotspot/" + row.locId : undefined;
-                        const firstChecklist = checklistUrl(row.subId);
                         const detailId = `list-detail-${row.key}`;
                         const rowAliases = dictionary?.scientificAliasesForCode(row.code);
                         const names = (
@@ -921,30 +967,7 @@ export function LifeListSummary({
                                     </div>
                                   )}
                                 </div>
-                                <dl>
-                                  <div className="guide-observation-date">
-                                    <dt>{L("관찰 일자 :", "Observation date:")}</dt>
-                                    <dd>
-                                      {firstChecklist ? (
-                                        <a className="guide-observation-link" href={firstChecklist} target="_blank" rel="noopener noreferrer">
-                                          <span>{formatObservationDate(row.date, lang, L("기록 없음", "Unavailable"))}</span>
-                                          <ExternalLink size={13} aria-hidden="true" />
-                                        </a>
-                                      ) : formatObservationDate(row.date, lang, L("기록 없음", "Unavailable"))}
-                                    </dd>
-                                  </div>
-                                  <div className="guide-observation-location">
-                                    <dt>{L("관찰 장소 :", "Location:")}</dt>
-                                    <dd title={place}>
-                                      {place && locationUrl ? (
-                                        <a className="guide-observation-link" href={locationUrl} target="_blank" rel="noopener noreferrer">
-                                          <span>{place}</span>
-                                          <ExternalLink size={13} aria-hidden="true" />
-                                        </a>
-                                      ) : place || L("기록 없음", "Unavailable")}
-                                    </dd>
-                                  </div>
-                                </dl>
+                                <GuideObservationDates record={row} />
                               </div>
                               <div className="guide-reference-row">
                                 <GuidePhoto
@@ -958,10 +981,12 @@ export function LifeListSummary({
                                   <SpeciesBrandLinks code={row.code} mobileApp={mobileApp} />
                                 </div>
                               </div>
+                              <GuideSizeScale code={row.code} dict={stickerDict} />
                               <GuideSeasonBarChart
                                 scientific={row.scientific}
                                 scientificAliases={rowAliases}
                                 country={effectiveCountry}
+                                observedMonths={resolveObservedMonths(row)}
                               />
                               <GuideRangeMap
                                 name={row.displayName}

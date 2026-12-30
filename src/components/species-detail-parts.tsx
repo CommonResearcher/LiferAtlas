@@ -27,7 +27,8 @@ import { loadStaticIucnCategory, peekStaticIucnCategory } from "bird-taxonomy/iu
 import { useLang } from "../lib/i18n";
 import { countryName } from "bird-taxonomy/regions";
 import { loadBirdPhoto } from "./bird-board";
-import { stickerUrlsForCode, type StickerDict } from "./bird-stickers";
+import { loadStickerDict, stickerUrlsForCode, type StickerDict } from "./bird-stickers";
+import { getCachedSizeDict, loadSizeDict, type SizeDict } from "../lib/species-sizes";
 
 export type ExpandPhoto = (image: { name: string; src: string; original?: string; sticker?: boolean }) => void;
 
@@ -85,6 +86,10 @@ export function checklistUrl(subId?: string) {
   return subId && /^S[0-9]+$/i.test(subId) ? "https://ebird.org/checklist/" + subId : undefined;
 }
 
+export function hotspotUrl(locId?: string) {
+  return locId && /^L[0-9]+$/i.test(locId) ? "https://ebird.org/hotspot/" + locId : undefined;
+}
+
 export function formatObservationDate(value: string | undefined, lang: string, fallback: string) {
   if (!value) return fallback;
   const parsed = new Date(value);
@@ -93,7 +98,129 @@ export function formatObservationDate(value: string | undefined, lang: string, f
     : value;
 }
 
-export function SpeciesStickerArt({ dict, code }: { dict: StickerDict | null; code?: string }) {
+export function resolveObservedMonths(record?: {
+  date?: string;
+  observedMonths?: number[];
+}): number[] | undefined {
+  if (!record) return undefined;
+  if (record.observedMonths && record.observedMonths.length > 0) return record.observedMonths;
+  const match = record.date?.match(/^\d{4}-(\d{2})-/);
+  if (!match) return undefined;
+  const month = Number(match[1]);
+  return month >= 1 && month <= 12 ? [month] : undefined;
+}
+
+export function GuideObservationDates({
+  record,
+}: {
+  record: {
+    date?: string;
+    loc?: string;
+    countryLabel?: string;
+    locId?: string;
+    subId?: string;
+    latestDate?: string;
+    latestLoc?: string;
+    latestLocId?: string;
+    latestSubId?: string;
+  };
+}) {
+  const { L, lang } = useLang();
+  const fallback = L("기록 없음", "Unavailable");
+  const firstChecklist = checklistUrl(record.subId);
+  const firstPlace = record.loc || record.countryLabel;
+  const firstHotspot = hotspotUrl(record.locId);
+
+  const hasDistinctLatest = Boolean(
+    record.latestDate && (
+      record.latestDate !== record.date
+      || (record.latestSubId && record.subId && record.latestSubId !== record.subId)
+      || (record.latestLoc && record.loc && record.latestLoc !== record.loc)
+    ),
+  );
+  const latestChecklist = checklistUrl(record.latestSubId);
+  const latestPlace = record.latestLoc || record.countryLabel;
+  const latestHotspot = hotspotUrl(record.latestLocId);
+
+  const renderDatePlace = (
+    date: string | undefined,
+    checklistHref: string | undefined,
+    place: string | undefined,
+    hotspotHref: string | undefined,
+  ) => (
+    <>
+      {checklistHref ? (
+        <a
+          className="guide-observation-link"
+          href={checklistHref}
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          {formatObservationDate(date, lang, fallback)}
+        </a>
+      ) : (
+        <span>{formatObservationDate(date, lang, fallback)}</span>
+      )}
+      {place && (
+        <>
+          {" ("}
+          {hotspotHref ? (
+            <a
+              className="guide-observation-link"
+              href={hotspotHref}
+              target="_blank"
+              rel="noopener noreferrer"
+              title={place}
+            >
+              {place}
+            </a>
+          ) : (
+            <span title={place}>{place}</span>
+          )}
+          {")"}
+        </>
+      )}
+    </>
+  );
+
+  return (
+    <dl className="guide-observation-dates">
+      <div className="guide-observation-date-row">
+        <dt>{L("첫 관찰 일자 :", "First observed:")}</dt>
+        <dd>{renderDatePlace(record.date, firstChecklist, firstPlace, firstHotspot)}</dd>
+      </div>
+      {hasDistinctLatest && (
+        <div className="guide-observation-date-row">
+          <dt>{L("최근 관찰 일자 :", "Last observed:")}</dt>
+          <dd>{renderDatePlace(record.latestDate, latestChecklist, latestPlace, latestHotspot)}</dd>
+        </div>
+      )}
+    </dl>
+  );
+}
+
+export function ExtinctBirdIcon() {
+  return (
+    <svg
+      className="guide-extinct-icon"
+      viewBox="0 0 24 24"
+      fill="currentColor"
+      aria-hidden="true"
+    >
+      <path d="M11 2.5h2v5h5v2.2h-5l-.45 11.8h-1.1L11 9.7H6V7.5h5v-5Z" />
+    </svg>
+  );
+}
+
+export function SpeciesStickerArt({
+  dict,
+  code,
+  extinct = false,
+}: {
+  dict: StickerDict | null;
+  code?: string;
+  extinct?: boolean;
+}) {
   const urls = dict && code ? stickerUrlsForCode(dict, code) : null;
   const [attempt, setAttempt] = useState(0);
 
@@ -101,10 +228,18 @@ export function SpeciesStickerArt({ dict, code }: { dict: StickerDict | null; co
     setAttempt(0);
   }, [code]);
 
-  return urls && attempt < 2 ? (
-    <img src={attempt === 0 ? urls.cdnUrl : urls.rawUrl} alt="" loading="lazy" decoding="async"
-      referrerPolicy="no-referrer" onError={() => setAttempt(prev => prev + 1)} />
-  ) : <Bird aria-hidden="true" />;
+  if (urls && attempt < 2) {
+    return (
+      <img src={attempt === 0 ? urls.cdnUrl : urls.rawUrl} alt="" loading="lazy" decoding="async"
+        referrerPolicy="no-referrer" onError={() => setAttempt(prev => prev + 1)} />
+    );
+  }
+
+  if (extinct) {
+    return <ExtinctBirdIcon />;
+  }
+
+  return <Bird aria-hidden="true" />;
 }
 
 export function GuideTraits({ code }: { code?: string }) {
@@ -152,6 +287,160 @@ export function GuideTraits({ code }: { code?: string }) {
         {habitat && <div><dt>{L("주요 서식지", "Primary habitat")}</dt><dd>{isKo ? habitatNames[habitat] ?? habitat : habitat}</dd></div>}
         {migrationLabel && <div><dt>{L("이동 유형", "Migration")}</dt><dd>{migrationLabel}</dd></div>}
       </dl>
+    </div>
+  );
+}
+
+const SIZE_ANCHORS = [
+  { code: "eutspa", size: 12.6, ko: "참새", en: "Sparrow", height: 22 },
+  { code: "palthr1", size: 20, ko: "지빠귀", en: "Thrush", height: 27 },
+  { code: "rocpig", size: 32, ko: "비둘기", en: "Pigeon", height: 32 },
+  { code: "carcro1", size: 42, ko: "까마귀", en: "Crow", height: 37 },
+  { code: "graher1", size: 59, ko: "왜가리", en: "Heron", height: 43 },
+  { code: "whoswa", size: 92, ko: "큰고니", en: "Swan", height: 48 },
+] as const;
+
+function SizeAnchorSticker({ dict, code }: { dict: StickerDict | null; code: string }) {
+  const urls = dict ? stickerUrlsForCode(dict, code) : null;
+  const [attempt, setAttempt] = useState(0);
+  if (urls && attempt < 2) {
+    return (
+      <img
+        src={attempt === 0 ? urls.cdnUrl : urls.rawUrl}
+        alt=""
+        loading="lazy"
+        decoding="async"
+        referrerPolicy="no-referrer"
+        onError={() => setAttempt(prev => prev + 1)}
+      />
+    );
+  }
+  return <Bird aria-hidden="true" />;
+}
+
+export function GuideSizeScale({
+  code,
+  dict,
+}: {
+  code?: string;
+  dict?: StickerDict | null;
+}) {
+  const { L, isKo } = useLang();
+  const [sizes, setSizes] = useState<SizeDict | null>(() => getCachedSizeDict());
+  const [fallbackDict, setFallbackDict] = useState<StickerDict | null>(null);
+  const activeDict = dict ?? fallbackDict;
+
+  useEffect(() => {
+    if (sizes) return;
+    let active = true;
+    void loadSizeDict().then(result => {
+      if (active && result) setSizes(result);
+    });
+    return () => { active = false; };
+  }, [sizes]);
+
+  useEffect(() => {
+    if (dict !== undefined) return;
+    let active = true;
+    void loadStickerDict().then(result => {
+      if (active) setFallbackDict(result);
+    });
+    return () => { active = false; };
+  }, [dict]);
+
+  const key = code?.toLowerCase();
+  const value = key && sizes && Object.hasOwn(sizes, key) ? sizes[key] : undefined;
+  if (value === undefined || !Number.isFinite(value) || value <= 0) return null;
+
+  const first = SIZE_ANCHORS[0];
+  const last = SIZE_ANCHORS[SIZE_ANCHORS.length - 1];
+  let pos = 0;
+  let activeIndices: number[] = [0];
+  let summary = "";
+
+  if (value <= first.size) {
+    pos = value < first.size * 0.78 ? 0 : 0;
+    activeIndices = [0];
+    summary = value < first.size * 0.78
+      ? L("참새보다 작음", "Smaller than a sparrow")
+      : L("참새 크기", "Sparrow-sized");
+  } else if (value >= last.size) {
+    pos = SIZE_ANCHORS.length - 1;
+    activeIndices = [SIZE_ANCHORS.length - 1];
+    summary = value > last.size * 1.25
+      ? L("큰고니보다 큼", "Larger than a swan")
+      : L("큰고니 크기", "Swan-sized");
+  } else {
+    for (let i = 0; i < SIZE_ANCHORS.length - 1; i++) {
+      const a = SIZE_ANCHORS[i];
+      const b = SIZE_ANCHORS[i + 1];
+      if (value >= a.size && value <= b.size) {
+        const t = (Math.log(value) - Math.log(a.size)) / (Math.log(b.size) - Math.log(a.size));
+        pos = i + t;
+        if (t < 0.32) {
+          activeIndices = [i];
+          summary = isKo ? `${a.ko} 크기` : `${a.en}-sized`;
+        } else if (t > 0.68) {
+          activeIndices = [i + 1];
+          summary = isKo ? `${b.ko} 크기` : `${b.en}-sized`;
+        } else {
+          activeIndices = [i, i + 1];
+          summary = isKo ? `${a.ko}~${b.ko} 크기` : `${a.en} to ${b.en}`;
+        }
+        break;
+      }
+    }
+  }
+
+  const activeSet = new Set(activeIndices);
+  // Center of first col is 1/12 (8.333%), center of last col is 11/12 (91.667%)
+  const markerPercent = ((pos + 0.5) / SIZE_ANCHORS.length) * 100;
+
+  return (
+    <div
+      className="guide-size-scale"
+      role="group"
+      aria-label={L(`크기 비교: ${summary}`, `Size comparison: ${summary}`)}
+    >
+      <div className="guide-size-header">
+        <strong>{L("크기 비교", "Relative size")}</strong>
+        <span className="guide-size-summary">{summary}</span>
+      </div>
+      <div className="guide-size-grid">
+        {SIZE_ANCHORS.map((anchor, idx) => {
+          const active = activeSet.has(idx);
+          return (
+            <div
+              key={anchor.code}
+              className="guide-size-step"
+              data-active={active || undefined}
+            >
+              <span
+                className="guide-size-art"
+                style={{ height: `${anchor.height}px` }}
+                aria-hidden="true"
+              >
+                <SizeAnchorSticker dict={activeDict} code={anchor.code} />
+              </span>
+            </div>
+          );
+        })}
+      </div>
+      <div className="guide-size-track" aria-hidden="true">
+        <span className="guide-size-fill" style={{ width: `${markerPercent}%` }} />
+        <span className="guide-size-marker" style={{ left: `${markerPercent}%` }} />
+      </div>
+      <div className="guide-size-labels">
+        {SIZE_ANCHORS.map((anchor, idx) => (
+          <span
+            key={anchor.code}
+            className="guide-size-label"
+            data-active={activeSet.has(idx) || undefined}
+          >
+            {isKo ? anchor.ko : anchor.en}
+          </span>
+        ))}
+      </div>
     </div>
   );
 }
@@ -668,11 +957,13 @@ export function GuideSeasonBarChart({
   scientificAliases,
   country,
   monthRange,
+  observedMonths,
 }: {
   scientific?: string;
   scientificAliases?: string[];
   country?: string;
   monthRange?: GbifMonthRange | null;
+  observedMonths?: number[];
 }) {
   const { L, lang, isKo } = useLang();
   const validCountry = country && country !== "XX" && /^[A-Z]{2}$/i.test(country.trim())
@@ -685,6 +976,8 @@ export function GuideSeasonBarChart({
   const rangeStart = filtered && monthRange ? monthRange.start : 0;
   const rangeEnd = filtered && monthRange ? monthRange.end : 0;
   const activeRange = filtered ? { start: rangeStart, end: rangeEnd } : null;
+  const observedSet = new Set(observedMonths ?? []);
+  const hasObserved = observedSet.size > 0;
 
   useEffect(() => {
     const cached = peekGbifMonthlyCounts(scientific, validCountry);
@@ -712,26 +1005,43 @@ export function GuideSeasonBarChart({
       <div className="guide-season-header">
         <strong>{regionLabel}</strong>
         <span className="guide-season-subtitle">{L("출현 빈도", "Seasonal frequency")}</span>
-        {months === undefined ? (
-          <span className="guide-season-status" role="status">{L("로딩 중…", "Loading…")}</span>
-        ) : (!months || total === 0) ? (
-          <span className="guide-season-status" role="status">{L("기록 없음", "No records")}</span>
-        ) : null}
+        <span className="guide-season-meta">
+          {hasObserved && (
+            <span className="guide-season-observed-legend">
+              <span className="guide-season-observed-dot" aria-hidden="true" />
+              {L("내 관찰", "Observed")}
+            </span>
+          )}
+          {months === undefined ? (
+            <span className="guide-season-status" role="status">{L("로딩 중…", "Loading…")}</span>
+          ) : (!months || total === 0) ? (
+            <span className="guide-season-status" role="status">{L("기록 없음", "No records")}</span>
+          ) : null}
+        </span>
       </div>
       <div className="guide-season-bars">
         {Array.from({ length: 12 }, (_, idx) => {
           const monthNum = idx + 1;
           const count = months?.[idx] ?? 0;
           const inRange = isMonthInRange(monthNum, activeRange);
+          const userObserved = observedSet.has(monthNum);
           const heightStyle = count > 0 && max > 0
             ? { height: `max(2px, ${Math.round((count / max) * 100)}%)` }
             : { height: "0px" };
           const monthLabel = isKo ? `${monthNum}월` : MONTH_SHORT_EN_CHART[idx];
-          const tip = months
+          const baseTip = months
             ? `${monthLabel}: ${count.toLocaleString(lang)}${isKo ? "건" : " records"}`
             : monthLabel;
+          const tip = userObserved
+            ? `${baseTip} · ${L("내 관찰", "Observed")}`
+            : baseTip;
           return (
-            <div key={monthNum} className="guide-season-col" title={tip}>
+            <div
+              key={monthNum}
+              className="guide-season-col"
+              data-observed={userObserved || undefined}
+              title={tip}
+            >
               <span className="guide-season-track" aria-hidden="true">
                 <span
                   className="guide-season-bar"
@@ -739,6 +1049,13 @@ export function GuideSeasonBarChart({
                   style={heightStyle}
                 />
               </span>
+              {hasObserved && (
+                <span
+                  className="guide-season-observed-mark"
+                  data-observed={userObserved ? "true" : "false"}
+                  aria-hidden="true"
+                />
+              )}
               <span className="guide-season-month">{isKo ? `${monthNum}월` : MONTH_SHORT_EN_CHART[idx]}</span>
             </div>
           );
