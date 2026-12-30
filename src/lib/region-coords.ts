@@ -137,6 +137,7 @@ const regionDisplayEn =
 export function countryName(code: string, lang: Lang = "ko"): string {
   const cc = code.trim().toUpperCase();
   if (!cc) return "";
+  if (cc === "XX") return lang === "en" ? "High Seas" : "공해";
   try {
     const display = lang === "en" ? regionDisplayEn : regionDisplayKo;
     return display?.of(cc) ?? cc;

@@ -18,13 +18,12 @@ import { BirdStickerPoster, loadStickerDict, type StickerDict, type StickerSpeci
 import { LifeListTimeline } from "./lifelist-timeline";
 import {
   checklistUrl,
-  EbirdIcon,
   formatObservationDate,
   GuidePhoto,
   GuideRangeMap,
   GuideTraits,
-  MerlinIcon,
   RegionGlobeIcon,
+  SpeciesBrandLinks,
   SpeciesCountIcon,
   SpeciesStickerArt,
 } from "./species-detail-parts";
@@ -82,8 +81,11 @@ export type SummarySpecies = {
 
 const hasHangul = (s: string) => /[가-힣]/.test(s.normalize("NFC"));
 
+const normalizeRegionQuery = (value: string) => value.trim().toLowerCase().replace(/\s+/g, "");
+
 function countryFlag(code: string): string {
   const cc = code.trim().toUpperCase();
+  if (cc === "XX") return "🌊";
   if (!/^[A-Z]{2}$/.test(cc)) return "";
   return String.fromCodePoint(0x1f1e6 + cc.charCodeAt(0) - 65, 0x1f1e6 + cc.charCodeAt(1) - 65);
 }
@@ -117,9 +119,11 @@ export function LifeListSummary({
   const [country, setCountry] = useState(initialNav.country);
   const [year, setYear] = useState(initialNav.year);
   const [stickerDict, setStickerDict] = useState<StickerDict | null>(null);
+  const [guideRegions, setGuideRegions] = useState<Record<string, string> | null>(null);
   const [openListSpecies, setOpenListSpecies] = useState<string | null>(null);
   const [image, expand] = useState<{ name: string; src: string; original?: string; sticker?: boolean }>();
   const preview = useRef<HTMLDialogElement>(null);
+  const summarySectionRef = useRef<HTMLElement>(null);
   const appSettingsRef = useRef<HTMLDialogElement>(null);
   const regionDialogRef = useRef<HTMLDialogElement>(null);
   const yearDialogRef = useRef<HTMLDialogElement>(null);
@@ -138,6 +142,7 @@ export function LifeListSummary({
 
   useEffect(() => {
     setOpenListSpecies(null);
+    summarySectionRef.current?.scrollTo({ top: 0 });
   }, [tab]);
 
   useEffect(() => {
@@ -277,7 +282,29 @@ export function LifeListSummary({
     return list.sort((a, b) => b.count - a.count || a.label.localeCompare(b.label, lang));
   }, [countrySpeciesMap, lang]);
 
-  const effectiveCountry = country && countrySpeciesMap.has(country) ? country : "";
+  const isAllowedCountry = useCallback(
+    (code: string, targetTab: NavTab) => {
+      if (!code) return false;
+      if (countrySpeciesMap.has(code)) return true;
+      if (targetTab !== "guide") return false;
+      return guideRegions ? Object.hasOwn(guideRegions, code) : /^[A-Z]{2}$/.test(code);
+    },
+    [countrySpeciesMap, guideRegions],
+  );
+
+  useEffect(() => {
+    if (guideRegions !== null) return;
+    const needsGuideRegions =
+      tab === "guide" && (regionModalOpen || (Boolean(country) && !countrySpeciesMap.has(country)));
+    if (!needsGuideRegions) return;
+    let active = true;
+    import("../data/guide-regions.json")
+      .then(({ default: data }) => { if (active) setGuideRegions(data); })
+      .catch(() => {});
+    return () => { active = false; };
+  }, [tab, regionModalOpen, country, countrySpeciesMap, guideRegions]);
+
+  const effectiveCountry = isAllowedCountry(country, tab) ? country : "";
 
   const activeSpecies = useMemo(
     () => (effectiveCountry ? (countrySpeciesMap.get(effectiveCountry) ?? []) : worldSpecies),
@@ -300,7 +327,7 @@ export function LifeListSummary({
       const prev = navRef.current;
       const nextTab = patch.tab ?? prev.tab;
       const rawCountry = patch.country !== undefined ? patch.country : prev.country;
-      const nextCountry = rawCountry && countrySpeciesMap.has(rawCountry) ? rawCountry : "";
+      const nextCountry = isAllowedCountry(rawCountry, nextTab) ? rawCountry : "";
       let nextYear = patch.year !== undefined ? patch.year : prev.year;
       if (nextYear) {
         const pool = nextCountry ? (countrySpeciesMap.get(nextCountry) ?? []) : worldSpecies;
@@ -321,7 +348,7 @@ export function LifeListSummary({
         else window.history.replaceState(next, "", hash);
       } catch {}
     },
-    [countrySpeciesMap, worldSpecies],
+    [countrySpeciesMap, isAllowedCountry, worldSpecies],
   );
 
   const handleTabChange = useCallback((nextTab: NavTab) => navigate({ tab: nextTab }), [navigate]);
@@ -442,7 +469,7 @@ export function LifeListSummary({
 
   const [listLimit, setListLimit] = useState(120);
   const listSentinelRef = useRef<HTMLDivElement>(null);
-  const birdListRef = useRef<HTMLDivElement>(null);
+  const listContentHeaderRef = useRef<HTMLDivElement>(null);
   const activeListRowRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -454,10 +481,11 @@ export function LifeListSummary({
   }, [effectiveCountry, effectiveYear, selectedFamilies]);
 
   useLayoutEffect(() => {
-    const scroller = birdListRef.current;
+    const scroller = summarySectionRef.current;
     const row = openListSpecies ? activeListRowRef.current : null;
     if (!scroller || !row) return;
-    const target = Math.max(0, scroller.scrollTop + row.getBoundingClientRect().top - scroller.getBoundingClientRect().top - scroller.clientTop);
+    const topOffset = listContentHeaderRef.current?.offsetHeight ?? 0;
+    const target = Math.max(0, scroller.scrollTop + row.getBoundingClientRect().top - scroller.getBoundingClientRect().top - scroller.clientTop - topOffset);
     const extraSpace = Math.max(0, Math.ceil(target + scroller.clientHeight - scroller.scrollHeight));
     if (extraSpace) scroller.style.setProperty("--list-scroll-space", `${extraSpace}px`);
     scroller.scrollTop = target;
@@ -540,12 +568,35 @@ export function LifeListSummary({
     "world".includes(regionQuery.trim().toLowerCase());
 
   const visibleCountryOptions = useMemo(() => {
-    const q = regionQuery.trim().toLowerCase();
+    const q = normalizeRegionQuery(regionQuery);
     if (!q) return countryOptions;
     return countryOptions.filter(
-      o => o.label.toLowerCase().includes(q) || o.code.toLowerCase().includes(q),
+      o =>
+        normalizeRegionQuery(o.label).includes(q) ||
+        normalizeRegionQuery(countryName(o.code, "ko")).includes(q) ||
+        normalizeRegionQuery(countryName(o.code, "en")).includes(q) ||
+        o.code.toLowerCase().includes(q),
     );
   }, [countryOptions, regionQuery]);
+
+  const unvisitedCountryOptions = useMemo(() => {
+    const q = normalizeRegionQuery(regionQuery);
+    if (tab !== "guide" || !q || !guideRegions) return [];
+    const list: { code: string; label: string }[] = [];
+    for (const code of Object.keys(guideRegions)) {
+      if (countrySpeciesMap.has(code)) continue;
+      const labelKo = countryName(code, "ko");
+      const labelEn = countryName(code, "en");
+      if (
+        normalizeRegionQuery(labelKo).includes(q) ||
+        normalizeRegionQuery(labelEn).includes(q) ||
+        code.toLowerCase().includes(q)
+      ) {
+        list.push({ code, label: lang === "en" ? labelEn : labelKo });
+      }
+    }
+    return list.sort((a, b) => a.label.localeCompare(b.label, lang));
+  }, [tab, regionQuery, guideRegions, countrySpeciesMap, lang]);
 
   const filterLabel = [activeCountryLabel, effectiveYear ? (isKo ? `${effectiveYear}년` : effectiveYear) : ""]
     .filter(Boolean)
@@ -590,7 +641,7 @@ export function LifeListSummary({
         </div>
       )}
 
-      <section className="lifelist-summary-section">
+      <section ref={summarySectionRef} className="lifelist-summary-section">
         {tab !== "guide" && <div className="toolbar">
           <div className="toolbar-global-filters" role="region" aria-label={L("지역·연도·과 필터", "Region, year and family filters")}>
             {countryOptions.length > 0 && (
@@ -662,7 +713,7 @@ export function LifeListSummary({
           <Suspense fallback={<p className="sticker-loading">{L("도감 준비 중…", "Loading field guide…")}</p>}>
             <LifeListGuide items={activeSpecies} worldwideItems={worldSpecies} country={effectiveCountry}
               mobileApp={mobileApp} expandPhoto={expand}
-              onOpenRegion={countryOptions.length > 0 ? () => setRegionModalOpen(true) : undefined}
+              onOpenRegion={() => setRegionModalOpen(true)}
               regionPickerOpen={regionModalOpen} />
           </Suspense>
         ) : tab === "stickers" ? (
@@ -683,8 +734,8 @@ export function LifeListSummary({
             )}
           </div>
         ) : (
-          <div className="bird-panel" data-species-open={openListSpecies ? "true" : undefined}>
-            <div className="list-content-header">
+          <div className="bird-panel bird-panel-list" data-species-open={openListSpecies ? "true" : undefined}>
+            <div ref={listContentHeaderRef} className="list-content-header">
               <label className="guide-search">
                 <Search size={15} aria-hidden="true" />
                 <input
@@ -703,7 +754,7 @@ export function LifeListSummary({
               </p>
             )}
 
-            <div ref={birdListRef} className="bird-list">
+            <div className="bird-list">
               {!filtered.length ? (
                 <p>{L("조건에 맞는 관찰 종이 없습니다.", "No matching species found.")}</p>
               ) : (
@@ -830,18 +881,7 @@ export function LifeListSummary({
                                 />
                                 <div className="guide-observation guide-reference-details">
                                   <GuideTraits code={row.code} />
-                                  {row.url && (
-                                    <a
-                                      className="guide-species-brand-link"
-                                      href={row.url}
-                                      target={mobileApp ? undefined : "_blank"}
-                                      rel="noopener noreferrer"
-                                      aria-label={mobileApp ? L("멀린 종 페이지", "Merlin species page") : L("eBird 종 페이지", "eBird species page")}
-                                      title={mobileApp ? L("멀린 종 페이지", "Merlin species page") : L("eBird 종 페이지", "eBird species page")}
-                                    >
-                                      {mobileApp ? <MerlinIcon /> : <EbirdIcon />}
-                                    </a>
-                                  )}
+                                  <SpeciesBrandLinks code={row.code} mobileApp={mobileApp} />
                                 </div>
                               </div>
                               <GuideRangeMap
@@ -977,9 +1017,11 @@ export function LifeListSummary({
               <div className="min-w-0">
                 <h2>{L("지역 선택", "Select Region")}</h2>
                 <small>
-                  {isKo
-                    ? `현재: ${activeCountryLabel} · ${activeSpecies.length}종`
-                    : `Current: ${activeCountryLabel} · ${activeSpecies.length} species`}
+                  {effectiveCountry && !countrySpeciesMap.has(effectiveCountry)
+                    ? (isKo ? `현재: ${activeCountryLabel} · 미방문` : `Current: ${activeCountryLabel} · Not visited`)
+                    : isKo
+                      ? `현재: ${activeCountryLabel} · ${activeSpecies.length}종`
+                      : `Current: ${activeCountryLabel} · ${activeSpecies.length} species`}
                 </small>
               </div>
               <button
@@ -992,14 +1034,18 @@ export function LifeListSummary({
               </button>
             </header>
 
-            {countryOptions.length > 6 && (
+            {(tab === "guide" || countryOptions.length > 6) && (
               <div className="filter-picker-search">
                 <label className="guide-search">
                   <Search size={15} aria-hidden="true" />
                   <input
                     type="search"
                     aria-label={L("지역 검색", "Search region")}
-                    placeholder={L("국가 이름 또는 코드 검색", "Search country name or code")}
+                    placeholder={
+                      tab === "guide"
+                        ? L("국가 이름 또는 코드 검색 (미방문 국가 포함)", "Search country name or code (incl. unvisited)")
+                        : L("국가 이름 또는 코드 검색", "Search country name or code")
+                    }
                     value={regionQuery}
                     onChange={e => setRegionQuery(e.target.value)}
                   />
@@ -1058,10 +1104,39 @@ export function LifeListSummary({
                   );
                 })}
 
+                {unvisitedCountryOptions.map(opt => {
+                  const selected = effectiveCountry === opt.code;
+                  const flag = countryFlag(opt.code);
+                  return (
+                    <button
+                      key={opt.code}
+                      type="button"
+                      role="radio"
+                      aria-checked={selected}
+                      className={selected ? "filter-picker-card is-unvisited is-selected" : "filter-picker-card is-unvisited"}
+                      onClick={() => {
+                        handleCountryChange(opt.code);
+                        setRegionModalOpen(false);
+                      }}
+                    >
+                      <span className="filter-picker-badge" aria-hidden="true">
+                        {flag || opt.code}
+                      </span>
+                      <strong className="filter-picker-label">{opt.label}</strong>
+                      <small className="filter-picker-count">{L("미방문", "Not visited")}</small>
+                    </button>
+                  );
+                })}
+
                 {regionQuery.trim() &&
                   visibleCountryOptions.length === 0 &&
+                  unvisitedCountryOptions.length === 0 &&
                   !worldMatchesRegionQuery && (
-                    <p className="map-family-empty">{L("일치하는 지역이 없습니다.", "No matching regions.")}</p>
+                    <p className="map-family-empty">
+                      {tab === "guide" && !guideRegions
+                        ? L("지역 목록 불러오는 중…", "Loading regions…")
+                        : L("일치하는 지역이 없습니다.", "No matching regions.")}
+                    </p>
                   )}
               </div>
             </div>
