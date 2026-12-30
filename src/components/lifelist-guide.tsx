@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { ChevronDown, Search, X } from "lucide-react";
 import extinctSpeciesCodes from "bird-taxonomy/data/guide-extinct-species.json";
+import { orderForFamily, type BirdOrder } from "../data/bird-orders";
 import genusNamesKo from "../data/genus-names-ko.json";
 import {
   loadGbifCountryFrequencies,
@@ -187,10 +188,23 @@ export default function LifeListGuide({ items, worldwideItems, country, mobileAp
   const filtering = Boolean(searchTerm);
   const visibleFamilies = useMemo(() => regionFamilies.flatMap(family => {
     if (completeOnly && !family.complete) return [];
-    const matches = filtering ? family.species.filter(species =>
-      [species.korean, species.english, species.scientific]
-        .some(name => name && normalizeSearch(name).includes(searchTerm)),
-    ) : family.species;
+    if (!filtering) return [{ ...family, matches: family.species }];
+    const order = orderForFamily(family.scientific);
+    const familyMatched = [family.korean, family.english, family.scientific]
+      .some(name => name && normalizeSearch(name).includes(searchTerm));
+    const orderMatched =
+      (searchTerm.endsWith("목") && normalizeSearch(order.korean).includes(searchTerm))
+      || (searchTerm.includes("formes") && normalizeSearch(order.scientific).includes(searchTerm))
+      || [order.korean, order.english, order.scientific].some(name => normalizeSearch(name) === searchTerm);
+    if (familyMatched || orderMatched) {
+      return [{ ...family, matches: family.species }];
+    }
+    const matches = family.species.filter(species => {
+      const genus = (species.scientific ?? "").trim().split(/\s+/)[0] ?? "";
+      const genusKo = genus ? GENUS_NAMES_KO[genus] : undefined;
+      return [species.korean, species.english, species.scientific, genusKo]
+        .some(name => name && normalizeSearch(name).includes(searchTerm));
+    });
     return matches.length ? [{ ...family, matches }] : [];
   }), [regionFamilies, completeOnly, filtering, searchTerm]);
   const matchCount = visibleFamilies.reduce((count, family) =>
@@ -372,9 +386,27 @@ export default function LifeListGuide({ items, worldwideItems, country, mobileAp
   }, [openSpecies]);
 
   useLayoutEffect(() => {
+    const root = panel.current;
+    const bar = controls.current;
+    if (!root) return;
+    const syncControlsHeight = () => {
+      const h = bar ? Math.round(bar.getBoundingClientRect().height) : 0;
+      root.style.setProperty("--guide-controls-height", `${h}px`);
+    };
+    syncControlsHeight();
+    if (!bar || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(syncControlsHeight);
+    observer.observe(bar);
+    return () => observer.disconnect();
+  }, [columns, fontScale, splitOpen, regionFamilies.length]);
+
+  useLayoutEffect(() => {
     const scroller = panel.current?.parentElement;
     const card = openSpecies ? activeSpeciesCard.current : null;
     const grid = card?.parentElement;
+    const orderHeaderHeight = (el: HTMLElement | null) =>
+      el?.closest(".guide-order-group")?.querySelector<HTMLElement>(".guide-order-divider")?.offsetHeight ?? 0;
+    const controlsHeight = controls.current?.offsetHeight ?? 0;
     if (splitOpen) {
       if (card && grid) {
         const cardRect = card.getBoundingClientRect();
@@ -386,20 +418,30 @@ export default function LifeListGuide({ items, worldwideItems, country, mobileAp
         }
       }
       if (activeCard.current && splitListRef.current) {
-        return scrollCardToTop(splitListRef.current, activeCard.current, controls.current?.offsetHeight ?? 0);
+        return scrollCardToTop(
+          splitListRef.current,
+          activeCard.current,
+          controlsHeight + orderHeaderHeight(activeCard.current),
+        );
       }
       return;
     }
     if (card && grid) {
       const cleanGrid = scrollCardToTop(grid, card);
-      const cleanOuter = scroller ? scrollCardToTop(scroller, card, controls.current?.offsetHeight ?? 0) : undefined;
+      const cleanOuter = scroller
+        ? scrollCardToTop(scroller, card, controlsHeight + orderHeaderHeight(card))
+        : undefined;
       return () => {
         cleanGrid();
         cleanOuter?.();
       };
     }
     if (openFamily == null || !activeCard.current || !scroller) return;
-    return scrollCardToTop(scroller, activeCard.current, controls.current?.offsetHeight ?? 0);
+    return scrollCardToTop(
+      scroller,
+      activeCard.current,
+      controlsHeight + orderHeaderHeight(activeCard.current),
+    );
   }, [expandedFamily, openFamily, openSpecies, columns, splitOpen]);
 
   useLayoutEffect(() => {
@@ -780,100 +822,189 @@ export default function LifeListGuide({ items, worldwideItems, country, mobileAp
   };
 
   const sectionsMarkup = sections.map(({ key, heading, families }) => {
-    const openIndex = families.findIndex(family => family.index === expandedFamily);
-    const drawerAfterIndex = openIndex >= 0
-      ? Math.min(families.length - 1, Math.floor(openIndex / gridColumns) * gridColumns + gridColumns - 1)
-      : -1;
-    const openFamilyEntry = openIndex >= 0 ? families[openIndex] : null;
-    const openFamilyTitle = openFamilyEntry
-      ? ((isKo && openFamilyEntry.korean) || openFamilyEntry.english)
-      : "";
+    const showOrderDividers = sortOrder === "taxonomy" && families.length > 0;
+    const renderFamilyCard = (family: (typeof families)[number], orderDivider = false) => {
+      const open = expandedFamily === family.index;
+      const title = (isKo && family.korean) || family.english;
+      const { count, total, complete } = family;
+      const coverPool = total > 0
+        ? family.species.filter(species => !extinctSpecies.has(species.code))
+        : family.species;
+      const coverLimit = Math.min(7, 3 + Math.max(0, Math.ceil(Math.log2(coverPool.length / 6))));
+      const coverCount = Math.min(coverLimit, coverPool.length);
+      const proportionalSeen = total > 0 ? Math.round(coverCount * count / total) : 0;
+      const seenSlots = count > 0 && !complete
+        ? Math.min(coverCount - 1, Math.max(1, proportionalSeen)) : proportionalSeen;
+      const covers = [
+        ...pickCoverSpecies(coverPool.filter(species => total > 0 && seen.has(species.code)), seenSlots, dict)
+          .map(species => ({ code: species.code, observed: true })),
+        ...pickCoverSpecies(coverPool.filter(species => total === 0 || !seen.has(species.code)), coverCount - seenSlots, dict)
+          .map(species => ({ code: species.code, observed: false })),
+      ];
+      const isExtinctFamily = total === 0;
+      const detailId = "guide-family-" + family.index;
+      return (
+        <article
+          key={family.index}
+          className="guide-family"
+          data-open={open}
+          data-complete={complete}
+          data-extinct={isExtinctFamily || undefined}
+          data-order-divider={orderDivider || undefined}
+          ref={open ? activeCard : undefined}
+        >
+          <button type="button" className="guide-family-toggle" aria-expanded={open}
+            aria-controls={open ? detailId : undefined}
+            onClick={() => {
+              setOpenFamily(open ? null : family.index);
+              if (!isSplitDesktop) selectSpecies(null);
+            }}>
+            {isExtinctFamily ? (
+              <span className="guide-cover guide-cover-extinct" aria-hidden="true">
+                <span className="guide-cover-sticker" data-seen="false">
+                  <ExtinctBirdIcon />
+                </span>
+              </span>
+            ) : (
+              <span className="guide-cover" aria-hidden="true"
+                style={{ gridTemplateColumns: `repeat(${Math.max(1, coverCount)}, minmax(0, 1fr))` }}>
+                {covers.map(({ code, observed }) => (
+                  <span key={code} className="guide-cover-sticker" data-seen={observed}>
+                    <GuideSticker dict={dict} code={code} />
+                  </span>
+                ))}
+              </span>
+            )}
+            <span className="guide-family-heading">
+              <span className="guide-family-names">
+                <strong>
+                  {family.species.some(species => recentSpecies.has(species.code)) &&
+                    <RecentObservationDot label={L("최근 30일 내 처음 관찰한 종이 있는 과", "Family with a species first seen in the last 30 days")} />}
+                  {title}
+                </strong>
+                {isKo && family.korean && family.english !== title &&
+                  <span className="guide-family-english" lang="en" title={family.english}>{family.english}</span>}
+              </span>
+              <ChevronDown aria-hidden="true" />
+            </span>
+            {renderProgress(family, title)}
+          </button>
+        </article>
+      );
+    };
+
+    const renderDrawer = (entry: (typeof families)[number]) => {
+      const entryTitle = (isKo && entry.korean) || entry.english;
+      return (
+        <div
+          key={`drawer-${entry.index}`}
+          className="guide-family-drawer"
+          data-complete={entry.complete || undefined}
+          data-species-open={(!isSplitDesktop && Boolean(openSpecies)) || undefined}
+        >
+          {renderSpeciesGrid(entry, entryTitle, `guide-family-${entry.index}`)}
+        </div>
+      );
+    };
+
+    if (!showOrderDividers) {
+      const openIndex = families.findIndex(family => family.index === expandedFamily);
+      const drawerAfterIndex = openIndex >= 0
+        ? Math.min(families.length - 1, Math.floor(openIndex / gridColumns) * gridColumns + gridColumns - 1)
+        : -1;
+      const openFamilyEntry = openIndex >= 0 ? families[openIndex] : null;
+      return (
+        <div key={key} className="guide-family-section" data-section={key}>
+          {heading && <h3>{heading}</h3>}
+          <div className="guide-grid" style={{ gridTemplateColumns: `repeat(${gridColumns}, minmax(0, 1fr))` }}>
+            {families.map((family, idx) => (
+              <Fragment key={family.index}>
+                {renderFamilyCard(family)}
+                {idx === drawerAfterIndex && openFamilyEntry && renderDrawer(openFamilyEntry)}
+              </Fragment>
+            ))}
+          </div>
+        </div>
+      );
+    }
+
+    type OrderGroup = { order: BirdOrder; families: typeof families };
+    const orderGroups: OrderGroup[] = [];
+    for (const family of families) {
+      const order = orderForFamily(family.scientific);
+      const last = orderGroups[orderGroups.length - 1];
+      if (last && last.order.scientific === order.scientific) {
+        last.families.push(family);
+      } else {
+        orderGroups.push({ order, families: [family] });
+      }
+    }
+
+    const renderOrderHeader = (order: BirdOrder, headerKey: string, firstRow: boolean) => {
+      const orderLabel = isKo ? order.korean : order.english;
+      return (
+        <div
+          key={headerKey}
+          className="guide-order-divider"
+          data-first-row={firstRow || undefined}
+          title={`${orderLabel} (${order.scientific})`}
+        >
+          <span className="guide-order-name">{orderLabel}</span>
+          <i lang="la">{order.scientific}</i>
+        </div>
+      );
+    };
+
     return (
       <div key={key} className="guide-family-section" data-section={key}>
         {heading && <h3>{heading}</h3>}
-        <div className="guide-grid" style={{ gridTemplateColumns: `repeat(${gridColumns}, minmax(0, 1fr))` }}>
-          {families.map((family, idx) => {
-            const open = expandedFamily === family.index;
-            const title = (isKo && family.korean) || family.english;
-            const { count, total, complete } = family;
-            const coverPool = total > 0
-              ? family.species.filter(species => !extinctSpecies.has(species.code))
-              : family.species;
-            const coverLimit = Math.min(7, 3 + Math.max(0, Math.ceil(Math.log2(coverPool.length / 6))));
-            const coverCount = Math.min(coverLimit, coverPool.length);
-            const proportionalSeen = total > 0 ? Math.round(coverCount * count / total) : 0;
-            const seenSlots = count > 0 && !complete
-              ? Math.min(coverCount - 1, Math.max(1, proportionalSeen)) : proportionalSeen;
-            const covers = [
-              ...pickCoverSpecies(coverPool.filter(species => total > 0 && seen.has(species.code)), seenSlots, dict)
-                .map(species => ({ code: species.code, observed: true })),
-              ...pickCoverSpecies(coverPool.filter(species => total === 0 || !seen.has(species.code)), coverCount - seenSlots, dict)
-                .map(species => ({ code: species.code, observed: false })),
-            ];
-            const isExtinctFamily = total === 0;
-            const detailId = "guide-family-" + family.index;
-            return (
-              <Fragment key={family.index}>
-                <article className="guide-family" data-open={open}
-                  data-complete={complete}
-                  data-extinct={isExtinctFamily || undefined}
-                  ref={open ? activeCard : undefined}>
-                  <button type="button" className="guide-family-toggle" aria-expanded={open}
-                    aria-controls={open ? detailId : undefined}
-                    onClick={() => {
-                      setOpenFamily(open ? null : family.index);
-                      if (!isSplitDesktop) selectSpecies(null);
-                    }}>
-                    {isExtinctFamily ? (
-                      <span className="guide-cover guide-cover-extinct" aria-hidden="true">
-                        <span className="guide-cover-sticker" data-seen="false">
-                          <ExtinctBirdIcon />
-                        </span>
-                      </span>
-                    ) : (
-                      <span className="guide-cover" aria-hidden="true"
-                        style={{ gridTemplateColumns: `repeat(${Math.max(1, coverCount)}, minmax(0, 1fr))` }}>
-                        {covers.map(({ code, observed }) => (
-                          <span key={code} className="guide-cover-sticker" data-seen={observed}>
-                            <GuideSticker dict={dict} code={code} />
-                          </span>
-                        ))}
-                      </span>
+        {orderGroups.map((group, groupIdx) => {
+          const isFirstRow = groupIdx === 0;
+          const localOpenIdx = group.families.findIndex(f => f.index === expandedFamily);
+          const drawerAfterIdx = localOpenIdx >= 0
+            ? Math.min(
+              group.families.length - 1,
+              Math.floor(localOpenIdx / gridColumns) * gridColumns + gridColumns - 1,
+            )
+            : -1;
+          const openEntry = localOpenIdx >= 0 ? group.families[localOpenIdx] : null;
+          const trailingCols = group.families.length % gridColumns === 0
+            ? 0
+            : gridColumns - (group.families.length % gridColumns);
+
+          return (
+            <div key={`order-${groupIdx}-${group.order.scientific}`} className="guide-order-group">
+              {renderOrderHeader(group.order, `order-hdr-${groupIdx}-${group.order.scientific}`, isFirstRow)}
+              <div className="guide-grid" style={{ gridTemplateColumns: `repeat(${gridColumns}, minmax(0, 1fr))` }}>
+                {group.families.map((family, idx) => (
+                  <Fragment key={family.index}>
+                    {renderFamilyCard(family)}
+                    {idx === group.families.length - 1 && trailingCols > 0 && (
+                      <div
+                        className="guide-order-card-gap"
+                        style={{ gridColumn: `span ${trailingCols}` }}
+                        aria-hidden="true"
+                      />
                     )}
-                    <span className="guide-family-heading">
-                      <span className="guide-family-names">
-                        <strong>
-                          {family.species.some(species => recentSpecies.has(species.code)) &&
-                            <RecentObservationDot label={L("최근 30일 내 처음 관찰한 종이 있는 과", "Family with a species first seen in the last 30 days")} />}
-                          {title}
-                        </strong>
-                        {isKo && family.korean && family.english !== title &&
-                          <span className="guide-family-english" lang="en" title={family.english}>{family.english}</span>}
-                      </span>
-                      <ChevronDown aria-hidden="true" />
-                    </span>
-                    {renderProgress(family, title)}
-                  </button>
-                </article>
-                {idx === drawerAfterIndex && openFamilyEntry && (
-                  <div
-                    className="guide-family-drawer"
-                    data-complete={openFamilyEntry.complete || undefined}
-                    data-species-open={(!isSplitDesktop && Boolean(openSpecies)) || undefined}
-                  >
-                    {renderSpeciesGrid(openFamilyEntry, openFamilyTitle, `guide-family-${openFamilyEntry.index}`)}
-                  </div>
-                )}
-              </Fragment>
-            );
-          })}
-        </div>
+                    {idx === drawerAfterIdx && openEntry && renderDrawer(openEntry)}
+                  </Fragment>
+                ))}
+              </div>
+            </div>
+          );
+        })}
       </div>
     );
   });
 
   const selectedFamilyTitle = selectedSpeciesInfo
-    ? ((isKo && selectedSpeciesInfo.family.korean) || selectedSpeciesInfo.family.english)
+    ? (() => {
+      const fam = selectedSpeciesInfo.family;
+      const famTitle = (isKo && fam.korean) || fam.english;
+      const order = orderForFamily(fam.scientific);
+      const orderTitle = isKo ? order.korean : order.english;
+      return `${orderTitle} · ${famTitle}`;
+    })()
     : "";
   const selectedSpeciesName = selectedSpeciesInfo
     ? ((isKo && selectedSpeciesInfo.species.korean) || selectedSpeciesInfo.species.english)
@@ -917,12 +1048,14 @@ export default function LifeListGuide({ items, worldwideItems, country, mobileAp
         <label className="guide-search">
           <Search size={16} aria-hidden="true" />
           <input type="search" value={query}
-            aria-label={L("도감 종 검색", "Search field guide species")}
-            placeholder={L("한국어명, 영문명, 학명 검색", "Search Korean, English or scientific names")}
+            aria-label={L("도감 종·과 검색", "Search field guide species and families")}
+            placeholder={L("종, 과, 영문명, 학명 검색", "Search species, family, or scientific names")}
             onChange={event => {
               setQuery(event.target.value);
               setOpenFamily(undefined);
-              selectSpecies(null);
+              if (!isSplitDesktop && openSpecies) {
+                setOpenSpecies(null);
+              }
             }} />
         </label>
         <select className="guide-sort-select" value={sortOrder}
@@ -1047,14 +1180,14 @@ export default function LifeListGuide({ items, worldwideItems, country, mobileAp
   return (
     <section ref={panel} className="guide-panel" data-species-open={hasOpenSpecies || undefined}
       data-split-open={splitOpen || undefined} aria-label={L("도감", "Field guide")}>
-      {splitOpen && selectedSpeciesInfo ? (
-        <div className="guide-split">
-          <div ref={splitListRef} className="guide-split-left">
-            {headerMarkup}
-            <div className="guide-split-list">
-              {sectionsMarkup}
-            </div>
+      <div className="guide-split">
+        <div ref={splitListRef} className="guide-split-left">
+          {headerMarkup}
+          <div className="guide-split-list">
+            {sectionsMarkup}
           </div>
+        </div>
+        {splitOpen && selectedSpeciesInfo && (
           <aside className="guide-split-detail" aria-label={selectedSpeciesName}>
             <button type="button" className="guide-split-close"
               aria-label={L("닫기", "Close")}
@@ -1078,13 +1211,8 @@ export default function LifeListGuide({ items, worldwideItems, country, mobileAp
               </div>
             </div>
           </aside>
-        </div>
-      ) : (
-        <>
-          {headerMarkup}
-          {sectionsMarkup}
-        </>
-      )}
+        )}
+      </div>
     </section>
   );
 }

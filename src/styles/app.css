@@ -1167,6 +1167,7 @@ select::picker-icon {
   border-radius: 4px;
   background: transparent;
   color: rgb(255 255 255 / 68%);
+  font-weight: 400;
 }
 .summary-tabs button:hover:enabled,
 .summary-app-settings:hover:enabled {
@@ -1239,6 +1240,10 @@ select::picker-icon {
   -webkit-overflow-scrolling: touch;
   padding-block-end: var(--list-scroll-space, 0px);
 }
+.lifelist-summary-section:has(> .bird-panel-list[data-split-open="true"]) {
+  overflow: hidden;
+  padding-block-end: 0;
+}
 .bird-panel {
   flex: 1;
   min-height: 0;
@@ -1250,13 +1255,51 @@ select::picker-icon {
 .bird-panel-list {
   flex: 1 0 auto;
 }
-.bird-panel-list > .list-content-header {
+.bird-panel-list[data-split-open="true"] {
+  flex: 1 1 0;
+  height: 100%;
+  overflow: hidden;
+}
+.list-split {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.list-split-left {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.list-split-left > .toolbar,
+.list-split-left > .list-content-header,
+.list-split-left > .guide-match-count {
+  flex: none;
+}
+.bird-panel-list[data-split-open="true"] .list-split {
+  flex: 1 1 0;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  overflow: hidden;
+}
+@media (min-width: 1320px) {
+  .bird-panel-list[data-split-open="true"] .list-split {
+    grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  }
+}
+.bird-panel-list[data-split-open="true"] .list-split-left {
+  min-height: 0;
+  overflow-x: clip;
+  overflow-y: auto;
+  border-inline-end: 1px solid var(--atlas-line);
+}
+.bird-panel-list .list-content-header {
   position: sticky;
   top: 0;
   z-index: 5;
 }
 .bird-panel-list .family-header {
-  top: 57px;
+  top: var(--list-controls-height, 57px);
 }
 
 .bird-tools,
@@ -1565,12 +1608,12 @@ select::picker-icon {
   -webkit-overflow-scrolling: touch;
   padding-block-end: var(--list-scroll-space, 0px);
 }
-.bird-panel-list > .bird-list {
+.bird-panel-list .bird-list {
   flex: 1 0 auto;
   overflow: visible;
   padding-block-end: 0;
 }
-.bird-panel[data-species-open="true"] .family-header {
+.bird-panel:not([data-split-open="true"])[data-species-open="true"] .family-header {
   position: static;
 }
 
@@ -1592,17 +1635,18 @@ select::picker-icon {
   grid-column: 1 / -1;
   position: sticky;
   top: 0;
-  z-index: 1;
+  z-index: 4;
   display: flex;
   align-items: baseline;
   justify-content: space-between;
   gap: 10px;
-  padding: 7px 16px;
-  background: var(--atlas-accent-wash);
-  border-top: 1px solid var(--atlas-accent-line);
-  border-bottom: 1px solid var(--atlas-accent-line);
-  color: var(--atlas-accent-ink);
-  font-size: 0.8125rem;
+  padding: 5px 14px;
+  background: #f1f3f5;
+  border-top: 1px solid #cfd6dd;
+  border-bottom: 1px solid var(--atlas-line);
+  color: var(--atlas-ink);
+  font-size: 0.72rem;
+  line-height: 1.35;
 }
 
 .family-group:first-child .family-header {
@@ -1618,20 +1662,20 @@ select::picker-icon {
 }
 
 .family-title strong {
-  font-size: 0.84375rem;
-  font-weight: 400;
-  color: var(--atlas-accent-ink);
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--atlas-ink);
 }
 
 .family-sub {
-  font-size: 0.75rem;
+  font-size: 0.72rem;
   color: var(--atlas-muted);
   font-weight: 400;
 }
 
 .family-count {
   flex: none;
-  font-size: 0.75rem;
+  font-size: 0.72rem;
   font-weight: 400;
   color: var(--atlas-muted);
   font-variant-numeric: tabular-nums;
@@ -1646,6 +1690,33 @@ select::picker-icon {
   align-content: start;
   font-size: 0.875rem;
   overflow-wrap: anywhere;
+  background: #fff;
+}
+
+.family-group .bird-row:not([data-selected="true"]):not([data-expanded="true"]) .list-species-summary:hover {
+  background: #faf9f7;
+}
+
+.family-group .bird-row[data-selected="true"] {
+  background: #405a73;
+  color: #fff;
+}
+
+.family-group .bird-row[data-selected="true"] .list-species-summary:focus-visible {
+  outline-color: #fff;
+}
+
+.family-group .bird-row[data-selected="true"] .species-main strong,
+.family-group .bird-row[data-selected="true"] .species-main strong span:first-child {
+  color: #fff;
+}
+
+.family-group .bird-row[data-selected="true"] .species-main strong span:not(:first-child),
+.family-group .bird-row[data-selected="true"] .species-main strong i,
+.family-group .bird-row[data-selected="true"] .lifelist-first-seen,
+.family-group .bird-row[data-selected="true"] .lifelist-first-seen time,
+.family-group .bird-row[data-selected="true"] .lifelist-first-seen a {
+  color: rgb(255 255 255 / 78%);
 }
 
 .family-header + .bird-row {
@@ -1657,7 +1728,7 @@ select::picker-icon {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .family-group .bird-row:nth-child(odd of .bird-row) {
-    border-right: 1px solid var(--atlas-accent-line);
+    border-right: 1px solid var(--atlas-line);
   }
   .family-header + .bird-row + .bird-row {
     border-top: 0;
@@ -4408,7 +4479,8 @@ dialog.bird-preview {
   color: var(--atlas-muted);
   font-size: .75rem;
 }
-.guide-panel > p { padding-inline: var(--guide-panel-padding); }
+.guide-panel > p,
+.guide-split-left > p { padding-inline: var(--guide-panel-padding); }
 .guide-family-section + .guide-family-section { margin-top: 22px; }
 .guide-family-section h3 {
   margin: 0 0 10px;
@@ -4433,6 +4505,57 @@ dialog.bird-preview {
 }
 .guide-family-section h3 + .guide-grid {
   border-top: 1px solid var(--atlas-line);
+}
+.guide-order-group {
+  display: flex;
+  flex-direction: column;
+}
+.guide-order-divider {
+  position: sticky;
+  inset-block-start: var(--guide-controls-height, 57px);
+  z-index: 4;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 6px;
+  row-gap: 0;
+  padding: 5px 10px;
+  border-top: 1px solid #cfd6dd;
+  border-bottom: 1px solid var(--atlas-line);
+  background: #f1f3f5;
+  color: var(--atlas-ink);
+  font-size: 0.72rem;
+  line-height: 1.35;
+  text-align: start;
+}
+.guide-order-divider[data-first-row="true"] {
+  border-top: 0;
+}
+.guide-family-section h3 + .guide-order-group > .guide-order-divider {
+  border-top: 1px solid var(--atlas-line);
+}
+.guide-order-group + .guide-order-group > .guide-order-divider {
+  margin-top: -1px;
+}
+.guide-order-name {
+  font-weight: 600;
+  color: var(--atlas-ink);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.guide-order-divider i {
+  font-style: italic;
+  font-weight: 400;
+  color: var(--atlas-muted);
+  white-space: nowrap;
+}
+.guide-order-card-gap {
+  border-inline-end: 1px solid var(--atlas-line);
+  border-bottom: 1px solid var(--atlas-line);
+  background: #faf9f7;
 }
 .guide-family {
   min-width: 0;
@@ -4791,7 +4914,25 @@ dialog.bird-preview {
 .guide-observation-date-row dd {
   flex: 1;
   min-width: 0;
-  overflow-wrap: anywhere;
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+}
+.guide-observation-date-val {
+  flex: none;
+  white-space: nowrap;
+}
+.guide-observation-place-wrap {
+  display: inline-flex;
+  align-items: baseline;
+  min-width: 0;
+  flex: 0 1 auto;
+}
+.guide-observation-place {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .guide-observation dt { flex: none; font-size: .6875rem; white-space: nowrap; }
 .guide-observation dd { min-width: 0; margin: 0; color: var(--atlas-ink); }
@@ -4985,35 +5126,17 @@ dialog.bird-preview {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 5px;
-  padding: 8px 10px 7px;
+  gap: 6px;
+  padding: 8px 10px 9px;
   border: 1px solid #e5e3de;
   border-radius: 0;
   background: #faf9f7;
-}
-.guide-size-header {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: 0.75rem;
-  line-height: 1.25;
-}
-.guide-size-header strong {
-  font-weight: 600;
-  color: var(--atlas-ink);
-}
-.guide-size-summary {
-  color: var(--atlas-accent);
-  font-size: 0.6875rem;
-  font-weight: 600;
 }
 .guide-size-grid {
   display: grid;
   grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 4px;
   align-items: end;
-  padding-top: 2px;
 }
 .guide-size-step {
   display: flex;
@@ -5046,7 +5169,6 @@ dialog.bird-preview {
   position: relative;
   height: 3px;
   background: #e2e6ea;
-  margin: 2px 0 1px;
 }
 .guide-size-fill {
   position: absolute;
@@ -5061,24 +5183,6 @@ dialog.bird-preview {
   height: 7px;
   background: var(--atlas-accent);
   transform: translate(-50%, -50%);
-}
-.guide-size-labels {
-  display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
-  gap: 4px;
-  text-align: center;
-}
-.guide-size-label {
-  font-size: 0.625rem;
-  line-height: 1.1;
-  color: var(--atlas-muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.guide-size-label[data-active="true"] {
-  color: var(--atlas-ink);
-  font-weight: 600;
 }
 .guide-season-chart {
   grid-column: 1 / -1;
@@ -5223,22 +5327,26 @@ dialog.bird-preview {
   overflow: hidden;
   padding-bottom: 0;
 }
-.guide-split-left {
-  min-width: 0;
-  min-height: 0;
+.guide-split {
   display: flex;
   flex-direction: column;
-  overflow-x: clip;
-  overflow-y: auto;
-  border-inline-end: 1px solid var(--atlas-line);
-  padding-bottom: calc(var(--guide-panel-padding) + var(--guide-scroll-space, 0px));
+  min-width: 0;
+}
+.guide-split-left {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
 }
 .guide-split-left > .guide-title,
 .guide-split-left > .guide-search-controls,
 .guide-split-left > .guide-match-count {
   flex: none;
 }
-.guide-split {
+.guide-split-list {
+  flex: 0 0 auto;
+  min-width: 0;
+}
+.guide-panel[data-split-open="true"] .guide-split {
   flex: 1 1 0;
   min-height: 0;
   display: grid;
@@ -5246,13 +5354,16 @@ dialog.bird-preview {
   overflow: hidden;
 }
 @media (min-width: 1320px) {
-  .guide-split {
+  .guide-panel[data-split-open="true"] .guide-split {
     grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
   }
 }
-.guide-split-list {
-  flex: 0 0 auto;
-  min-width: 0;
+.guide-panel[data-split-open="true"] .guide-split-left {
+  min-height: 0;
+  overflow-x: clip;
+  overflow-y: auto;
+  border-inline-end: 1px solid var(--atlas-line);
+  padding-bottom: calc(var(--guide-panel-padding) + var(--guide-scroll-space, 0px));
 }
 .guide-panel[data-split-open="true"] .guide-family-drawer {
   max-height: min(68dvh, 620px);

@@ -246,7 +246,7 @@ export default function LifeListMap({
   const [sizes, setSizes] = useState<SizeDict | null>(() => getCachedSizeDict());
   const [stickerSize, setStickerSize] = useState(() => Math.round(loadNumberPref("map.stickerSize", 60, 24, 120)));
   const [sizeWeight, setSizeWeight] = useState(() => Math.round(loadNumberPref("map.sizeWeight", 50, 0, 100)));
-  const [restGap, setRestGap] = useState(() => loadNumberPref("map.restGap", DEFAULT_REST_GAP, 0.55, 1.8));
+  const [restGap, setRestGap] = useState(() => loadNumberPref("map.restGap", DEFAULT_REST_GAP, 0, 1.8));
   const [restScale, setRestScale] = useState(() =>
     Math.round(loadNumberPref("map.restScale", DEFAULT_REST_SCALE, 30, 120)),
   );
@@ -1655,7 +1655,7 @@ export default function LifeListMap({
               </div>
 
               <div className="map-settings-section">
-                <h4>{L("접힌 그룹 (기본)", "Collapsed Group")}</h4>
+                <h4>{L("접힌 상태 (기본)", "Collapsed State")}</h4>
                 <label className="map-settings-slider-row">
                   <span>{L("크기", "Size")}</span>
                   <input
@@ -1674,7 +1674,7 @@ export default function LifeListMap({
                   <input
                     type="range"
                     aria-label={L("접힘 간격", "Collapsed spacing")}
-                    min={0.55}
+                    min={0}
                     max={1.8}
                     step={0.05}
                     value={restGap}

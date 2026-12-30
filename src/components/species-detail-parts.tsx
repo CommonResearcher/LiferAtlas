@@ -151,7 +151,7 @@ export function GuideObservationDates({
     <>
       {checklistHref ? (
         <a
-          className="guide-observation-link"
+          className="guide-observation-link guide-observation-date-val"
           href={checklistHref}
           target="_blank"
           rel="noopener noreferrer"
@@ -159,14 +159,14 @@ export function GuideObservationDates({
           {formatObservationDate(date, lang, fallback)}
         </a>
       ) : (
-        <span>{formatObservationDate(date, lang, fallback)}</span>
+        <span className="guide-observation-date-val">{formatObservationDate(date, lang, fallback)}</span>
       )}
       {place && (
-        <>
-          {" ("}
+        <span className="guide-observation-place-wrap">
+          <span aria-hidden="true">(</span>
           {hotspotHref ? (
             <a
-              className="guide-observation-link"
+              className="guide-observation-link guide-observation-place"
               href={hotspotHref}
               target="_blank"
               rel="noopener noreferrer"
@@ -175,10 +175,10 @@ export function GuideObservationDates({
               {place}
             </a>
           ) : (
-            <span title={place}>{place}</span>
+            <span className="guide-observation-place" title={place}>{place}</span>
           )}
-          {")"}
-        </>
+          <span aria-hidden="true">)</span>
+        </span>
       )}
     </>
   );
@@ -402,18 +402,16 @@ export function GuideSizeScale({
       role="group"
       aria-label={L(`크기 비교: ${summary}`, `Size comparison: ${summary}`)}
     >
-      <div className="guide-size-header">
-        <strong>{L("크기 비교", "Relative size")}</strong>
-        <span className="guide-size-summary">{summary}</span>
-      </div>
       <div className="guide-size-grid">
         {SIZE_ANCHORS.map((anchor, idx) => {
           const active = activeSet.has(idx);
+          const label = isKo ? anchor.ko : anchor.en;
           return (
             <div
               key={anchor.code}
               className="guide-size-step"
               data-active={active || undefined}
+              title={label}
             >
               <span
                 className="guide-size-art"
@@ -429,17 +427,6 @@ export function GuideSizeScale({
       <div className="guide-size-track" aria-hidden="true">
         <span className="guide-size-fill" style={{ width: `${markerPercent}%` }} />
         <span className="guide-size-marker" style={{ left: `${markerPercent}%` }} />
-      </div>
-      <div className="guide-size-labels">
-        {SIZE_ANCHORS.map((anchor, idx) => (
-          <span
-            key={anchor.code}
-            className="guide-size-label"
-            data-active={activeSet.has(idx) || undefined}
-          >
-            {isKo ? anchor.ko : anchor.en}
-          </span>
-        ))}
       </div>
     </div>
   );
