@@ -23,9 +23,9 @@ import {
   type IucnCode,
   type RarityTier,
 } from "../lib/gbif-range";
-import { loadStaticIucnCategory, peekStaticIucnCategory } from "../lib/species-iucn";
+import { loadStaticIucnCategory, peekStaticIucnCategory } from "bird-taxonomy/iucn";
 import { useLang } from "../lib/i18n";
-import { countryName } from "../lib/region-coords";
+import { countryName } from "bird-taxonomy/regions";
 import { loadBirdPhoto } from "./bird-board";
 import { stickerUrlsForCode, type StickerDict } from "./bird-stickers";
 
@@ -117,7 +117,7 @@ export function GuideTraits({ code }: { code?: string }) {
     }
     let active = true;
     setTraits(undefined);
-    import("../data/species-traits.json").then(({ default: data }) => {
+    import("bird-taxonomy/data/species-traits.json").then(({ default: data }) => {
       if (active) setTraits((data as unknown as Record<string, SpeciesTraits>)[code] ?? null);
     }).catch(() => {
       if (active) setTraits(null);

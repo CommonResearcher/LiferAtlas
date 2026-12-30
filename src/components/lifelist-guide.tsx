@@ -1,16 +1,16 @@
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { ChevronDown, ExternalLink, Search, X } from "lucide-react";
-import extinctSpeciesCodes from "../data/guide-extinct-species.json";
+import extinctSpeciesCodes from "bird-taxonomy/data/guide-extinct-species.json";
 import {
   loadGbifCountryFrequencies,
   peekGbifCountryFrequencies,
   type CountryFrequencyData,
   type GbifMonthRange,
 } from "../lib/gbif-range";
-import { buildFamilyCatalog } from "../lib/species-lookup";
+import { buildFamilyCatalog } from "bird-taxonomy/lookup";
 import { useFontScale } from "../lib/font-scale";
 import { useLang } from "../lib/i18n";
-import { countryName } from "../lib/region-coords";
+import { countryName } from "bird-taxonomy/regions";
 import { loadStickerDict, type StickerDict } from "./bird-stickers";
 import type { SummarySpecies } from "./lifelist-summary";
 import {
@@ -329,7 +329,7 @@ export default function LifeListGuide({ items, worldwideItems, country, mobileAp
   useEffect(() => {
     if (!country || regionLists !== undefined) return;
     let active = true;
-    import("../data/guide-regions.json")
+    import("bird-taxonomy/data/guide-regions.json")
       .then(({ default: data }) => { if (active) setRegionLists(data); })
       .catch(() => { if (active) setRegionLists(null); });
     return () => { active = false; };

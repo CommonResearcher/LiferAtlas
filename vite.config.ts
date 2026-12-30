@@ -10,10 +10,10 @@ export default defineConfig({
       output: {
         manualChunks: {
           leaflet: ["leaflet"],
-          "species-index": ["./src/data/species-index.json"],
-          "species-taxonomy": ["./src/data/species-taxonomy.json"],
-          "species-stickers": ["./src/data/species-stickers.json"],
-          "species-sizes": ["./src/data/species-sizes.json"],
+          "species-index": ["bird-taxonomy/data/species-index.json"],
+          "species-taxonomy": ["bird-taxonomy/data/species-taxonomy.json"],
+          "species-stickers": ["bird-taxonomy/data/species-stickers.json"],
+          "species-sizes": ["bird-taxonomy/data/species-sizes.json"],
         },
       },
     },
