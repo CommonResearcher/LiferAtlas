@@ -4,7 +4,7 @@ import { useLang } from "../lib/i18n";
 import { loadStickerDict, stickerUrlsForCode, type StickerDict } from "./bird-stickers";
 import { FilterBarsIcon } from "./species-detail-parts";
 import type { SummarySpecies } from "./lifelist-summary";
-import type { FamilyInfo } from "../lib/species-lookup";
+import type { FamilyInfo } from "bird-taxonomy/lookup";
 
 type FamilyOption = {
   key: string;

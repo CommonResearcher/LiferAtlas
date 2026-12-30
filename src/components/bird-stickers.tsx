@@ -841,7 +841,7 @@ let stickerDictPromise: Promise<StickerDict | null> | null = null;
 export function loadStickerDict(): Promise<StickerDict | null> {
   if (cachedStickerDict) return Promise.resolve(cachedStickerDict);
   if (!stickerDictPromise) {
-    stickerDictPromise = import("../data/species-stickers.json")
+    stickerDictPromise = import("bird-taxonomy/data/species-stickers.json")
       .then(mod => {
         cachedStickerDict = (mod.default ?? mod) as unknown as StickerDict;
         return cachedStickerDict;

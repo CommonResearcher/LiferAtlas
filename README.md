@@ -37,16 +37,19 @@ npm run build
 - 지도 타일: Esri, [OpenStreetMap contributors](https://www.openstreetmap.org/copyright)
 - 조류 사진: Wikipedia / Wikimedia Commons (각 문서의 CC 라이선스를 따름)
 - 관찰 분포 지도: [GBIF](https://www.gbif.org/) (Maps API / Species API)
-- 국제 보전 등급(IUCN): [The IUCN Red List of Threatened Species](https://www.iucnredlist.org/) (Version 2026-1, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), GBIF DwC-A 미러에서 `scripts/species-iucn.py`로 추출해 `src/data/species-iucn.json`에 내장)
+- 공용 조류 분류·보전·생태·지역 체크리스트 데이터: [CommonResearcher/bird-taxonomy](https://github.com/CommonResearcher/bird-taxonomy) (Git 패키지로 참조)
+- 국제 보전 등급(IUCN): [The IUCN Red List of Threatened Species](https://www.iucnredlist.org/) (Version 2026-1, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/))
 - 본 프로젝트는 eBird / Cornell Lab of Ornithology와 무관한 비영리·비공식 도구입니다.
 
 ## 도감의 지역 기준
 
-도감의 전체 종 수와 분류표는 eBird 공식 분류 목록을 기준으로 표시합니다. 국가별 체크리스트(`src/data/guide-regions.json`)는 무료 eBird API 키(`EBIRD_API_KEY`)를 사용해 공식 `v2/product/spplist/{regionCode}` 엔드포인트로 동기화할 수 있습니다. 키는 운영 웹앱에 포함되지 않으며 로컬 실행 또는 GitHub Actions 시크릿으로만 사용합니다.
+도감의 전체 종 수, 분류표, 국가별 체크리스트(`guide-regions.json`), IUCN 등급(`species-iucn.json`), 생태 특성(`species-traits.json`), 상대 크기(`species-sizes.json`), 스티커 매핑(`species-stickers.json`), 멸종 종 목록(`guide-extinct-species.json`) 및 eBird 동기화 워크플로(`sync-ebird.yml`)는 모두 공용 저장소 [bird-taxonomy](https://github.com/CommonResearcher/bird-taxonomy)에서 관리합니다.
 
-- **GitHub Actions (권장)**: 저장소 `Settings → Secrets and variables → Actions`에 `EBIRD_API_KEY`를 등록한 뒤 **Sync eBird Data** 워크플로(`.github/workflows/sync-ebird.yml`)를 실행하면 `species-index.json`, `species-taxonomy.json`, `guide-regions.json`을 최신화하고 `develop` 대상 PR을 생성합니다.
-- **로컬 실행**: `EBIRD_API_KEY=... python3 scripts/guide-regions.py --ebird` (특정 국가만 갱신하려면 `--countries KR,JP`)
-- **기존 BirdRecognitionKit 변환(레거시)**: `python3 scripts/guide-regions.py <BirdRecognitionKit의 Engine/Resources 경로>`
+데이터를 최신 버전으로 반영할 때는 `package.json`의 `bird-taxonomy` 태그를 올린 뒤 `npm install`을 실행합니다.
+
+```json
+"bird-taxonomy": "github:CommonResearcher/bird-taxonomy#v0.1.0"
+```
 
 ## 여행 플래너 연동
 
@@ -54,10 +57,8 @@ npm run build
 
 ### 도감 종 상세 데이터
 
-종의 평균 체중, 날개 길이, 먹이, 활동 방식, 주요 서식지, 이동 유형은 [AVONET (Tobias et al., 2022)](https://doi.org/10.1111/ele.13898)(CC BY 4.0)의 eBird 종별 데이터(`AVONET2_eBird`)를 우선 사용하고, 없는 항목은 BirdLife 종별 데이터(`AVONET1_BirdLife`)로 보완합니다. 앱의 eBird 종 코드에서 현재 학명을 우선 사용하고, 일치하는 항목이 없으면 동일 종으로 확인된 이전 학명만 사용합니다. `scripts/species-traits.py`에 `ELEData.zip`(또는 `AVONET_Supplementary_dataset_1.xlsx`)을 넘겨 추출하고 `src/data/species-traits.json`에 저장합니다. AVONET에서 추정치로 표시한 측정값은 제외합니다.
-
-이전 학명은 [AviList v2025](https://www.avilist.org/)와 AVONET 간 공식 Avibase ID 1:1 일치 쌍, [GBIF 분류표](https://www.gbif.org/dataset/d7dddbf4-2cf0-4f39-9b2a-bb099caae36c), [Clements 분류 개정 내역](https://www.birds.cornell.edu/clementschecklist/updates-and-corrections-october-2026-page-2/), [Avibase 분류 비교](https://avibase.bsc-eoc.org/compare.jsp?lang=EN&source1=avilist&source2=avilist&version1=AVILIST2025&version2=AVILIST2026) 등에서 같은 종으로 확인한 쌍만 스크립트에 기록합니다.
+종의 평균 체중, 날개 길이, 먹이, 활동 방식, 주요 서식지, 이동 유형은 `bird-taxonomy`에 포함된 [AVONET (Tobias et al., 2022)](https://doi.org/10.1111/ele.13898)(CC BY 4.0) 기반 데이터(`species-traits.json`)를 사용합니다.
 
 관찰 횟수는 전체 eBird 관찰 기록에서 해당 종을 기록한 체크리스트 수입니다. 체크리스트 ID가 없는 기록은 행 단위로 집계합니다. 예전에 가져온 전체 기록은 ZIP 또는 CSV를 다시 불러와야 횟수가 표시됩니다.
 
-도감의 종 수와 과별 완료 집계에서는 [eBird 분류표 v2026](https://www.birds.cornell.edu/clementschecklist/introduction/updateindex/october-2025/2026-citation-checklist-downloads/)에서 `extinct`로 표시된 종을 제외합니다. 목록과 검색에는 멸종 종도 표시합니다. `guide-extinct-species.json`은 [rOpenSci의 분류표 CSV](https://packages.ropensci.org/rebird/data/tax/csv)에서 `category=species`, `extinct=TRUE`인 종 코드를 추출한 목록입니다.
+도감의 종 수와 과별 완료 집계에서는 [eBird 분류표 v2026](https://www.birds.cornell.edu/clementschecklist/introduction/updateindex/october-2025/2026-citation-checklist-downloads/)에서 `extinct`로 표시된 종을 제외합니다. 목록과 검색에는 멸종 종도 표시합니다.

@@ -19,7 +19,7 @@ import {
 } from "lucide-react";
 import { loadStickerDict, stickerUrlsForCode, type StickerDict } from "./bird-stickers";
 import { GuideSettingsIcon } from "./species-detail-parts";
-import { coordsForRegion } from "../lib/region-coords";
+import { coordsForRegion } from "bird-taxonomy/regions";
 import {
   getCachedSizeDict,
   loadSizeDict,

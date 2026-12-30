@@ -10,7 +10,7 @@ export function getCachedSizeDict(): SizeDict | null {
 export function loadSizeDict(): Promise<SizeDict | null> {
   if (cachedSizeDict) return Promise.resolve(cachedSizeDict);
   if (!sizeDictPromise) {
-    sizeDictPromise = import("../data/species-sizes.json")
+    sizeDictPromise = import("bird-taxonomy/data/species-sizes.json")
       .then(mod => {
         cachedSizeDict = (mod.default ?? mod) as unknown as SizeDict;
         return cachedSizeDict;

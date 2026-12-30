@@ -46,8 +46,8 @@ import {
   type NavState,
   type NavTab,
 } from "../lib/prefs";
-import { countryCodeOfSp, countryName } from "../lib/region-coords";
-import type { FamilyInfo } from "../lib/species-lookup";
+import { countryCodeOfSp, countryName } from "bird-taxonomy/regions";
+import type { FamilyInfo } from "bird-taxonomy/lookup";
 import {
   FONT_SCALE_MAX,
   FONT_SCALE_MIN,
@@ -120,7 +120,7 @@ export function LifeListSummary({
   const [regionModalOpen, setRegionModalOpen] = useState(false);
   const [regionQuery, setRegionQuery] = useState("");
   const [yearModalOpen, setYearModalOpen] = useState(false);
-  const [dictionary, setDictionary] = useState<typeof import("../lib/species-lookup")>();
+  const [dictionary, setDictionary] = useState<typeof import("bird-taxonomy/lookup")>();
   const [mobileApp, setMobileApp] = useState(false);
   const [query, setQuery] = useState("");
   const [country, setCountry] = useState(initialNav.country);
@@ -146,7 +146,7 @@ export function LifeListSummary({
       /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) ||
         (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1),
     );
-    import("../lib/species-lookup").then(setDictionary).catch(() => {});
+    import("bird-taxonomy/lookup").then(setDictionary).catch(() => {});
   }, []);
 
   const selectListSpecies = useCallback((nextKey: string | null) => {
@@ -335,7 +335,7 @@ export function LifeListSummary({
       tab === "guide" && (regionModalOpen || (Boolean(country) && !countrySpeciesMap.has(country)));
     if (!needsGuideRegions) return;
     let active = true;
-    import("../data/guide-regions.json")
+    import("bird-taxonomy/data/guide-regions.json")
       .then(({ default: data }) => { if (active) setGuideRegions(data); })
       .catch(() => {});
     return () => { active = false; };
