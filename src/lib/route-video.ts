@@ -849,41 +849,11 @@ export async function exportRouteVideo(opts: {
       const maxW = aspect.id === "16:9" ? Math.min(160, Math.round(logW * 0.26)) : Math.round(logW * 0.34);
       const maxH = aspect.id === "16:9" ? Math.round(logH * 0.38) : Math.round(logH * 0.24);
       const ratio = Math.min(maxW / natW, maxH / natH);
-      const drawW = Math.max(36, Math.round(natW * ratio));
-      const drawH = Math.max(36, Math.round(natH * ratio));
-      const caption = active.caption?.trim() ?? "";
-      const captionH = caption ? Math.round(14 * Math.min(1.25, fontScale) + 6) : 0;
-      const pad = 3;
-      const cardW = drawW + pad * 2;
-      const cardH = drawH + pad * 2 + captionH;
-
+      const drawW = Math.max(1, Math.round(natW * ratio));
+      const drawH = Math.max(1, Math.round(natH * ratio));
       const bx = Math.round(aspect.deadSide + hudInset);
-      const by = Math.round(logH - aspect.deadBottom - hudInset - cardH);
-
-      ctx.save();
-      ctx.shadowColor = isDark ? "rgba(0, 0, 0, 0.55)" : "rgba(15, 23, 42, 0.24)";
-      ctx.shadowBlur = 12;
-      ctx.shadowOffsetY = 3;
-      drawRoundedRect(ctx, bx, by, cardW, cardH, 2);
-      ctx.fillStyle = isDark ? "rgba(7, 15, 28, 0.88)" : "rgba(255, 255, 255, 0.94)";
-      ctx.fill();
-      ctx.shadowColor = "transparent";
-      ctx.shadowBlur = 0;
-      ctx.shadowOffsetY = 0;
-      ctx.strokeStyle = isDark ? "rgba(255, 255, 255, 0.32)" : "rgba(15, 23, 42, 0.22)";
-      ctx.lineWidth = 1;
-      ctx.stroke();
-
-      ctx.drawImage(img, bx + pad, by + pad, drawW, drawH);
-
-      if (caption) {
-        ctx.font = `400 ${8.5 * Math.min(1.25, fontScale)}px ${CANVAS_FONT}`;
-        ctx.fillStyle = isDark ? "#f8fafc" : "#1e293b";
-        ctx.textAlign = "left";
-        ctx.textBaseline = "middle";
-        ctx.fillText(caption, bx + pad + 2, by + pad + drawH + captionH / 2 + 0.5, drawW - 4);
-      }
-      ctx.restore();
+      const by = Math.round(logH - aspect.deadBottom - hudInset - drawH);
+      ctx.drawImage(img, bx, by, drawW, drawH);
     };
 
     const drawPolarFade = (ctx: CanvasRenderingContext2D, mapTopY: number, mapBottomY: number, fadeU: number) => {

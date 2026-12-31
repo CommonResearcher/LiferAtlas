@@ -2500,16 +2500,12 @@ export default function LifeListRoutes({
 
               {/* Optional bottom-left photo overlay (persists until next photo or hide cue; fades out into finale) */}
               {activeEvent?.activePhoto?.photoId && routePhotos[activeEvent.activePhoto.photoId] && (
-                <div
+                <img
                   className="routes-hud-photo"
                   style={finaleFadeU > 0 ? { opacity: Math.max(0, 1 - finaleFadeU) } : undefined}
-                >
-                  <img
-                    src={routePhotos[activeEvent.activePhoto.photoId].dataUrl}
-                    alt={activeEvent.activePhoto.caption || L("경로 사진", "Route photo")}
-                  />
-                  {activeEvent.activePhoto.caption && <span>{activeEvent.activePhoto.caption}</span>}
-                </div>
+                  src={routePhotos[activeEvent.activePhoto.photoId].dataUrl}
+                  alt={activeEvent.activePhoto.caption || L("경로 사진", "Route photo")}
+                />
               )}
 
               {/* Optional preview-only Instagram Reels safe-zone guide (9:16 only) */}
