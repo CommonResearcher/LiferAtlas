@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { Bird, ExternalLink, X } from "lucide-react";
 import { loadStickerDict, stickerUrlsForCode, type StickerDict } from "./bird-stickers";
 import { GuideSettingsIcon } from "./species-detail-parts";
-import { loadBoolPref, loadNumberPref, savePref } from "../lib/prefs";
+import { loadBoolPref, loadNumberPref, parseSelectedYears, savePref } from "../lib/prefs";
 import { useLang } from "../lib/i18n";
 import type { SummarySpecies } from "./lifelist-summary";
 
@@ -168,15 +168,19 @@ export function LifeListTimeline({
     const now = new Date();
     const todayYear = now.getFullYear();
     const todayMonth = now.getMonth() + 1;
-    const pickedYear = selectedYear ? Number(selectedYear) : 0;
-    const minYear = pickedYear || Number(minIso.slice(0, 4));
+    const pickedYears = parseSelectedYears(selectedYear).map(Number);
+    const hasPickedYears = pickedYears.length > 0;
+    const minYear = hasPickedYears ? pickedYears[0] : Number(minIso.slice(0, 4));
     const minMonth = Number(minIso.slice(5, 7));
     const maxDataYear = Number(maxIso.slice(0, 4));
     const maxDataMonth = Number(maxIso.slice(5, 7));
-    const topYear = pickedYear || Math.max(todayYear, maxDataYear);
+    const topYear = hasPickedYears ? pickedYears[pickedYears.length - 1] : Math.max(todayYear, maxDataYear);
 
     const yearList: number[] = [];
-    if (reverseOrder) {
+    if (hasPickedYears) {
+      const sorted = [...pickedYears].sort((a, b) => (reverseOrder ? b - a : a - b));
+      yearList.push(...sorted);
+    } else if (reverseOrder) {
       for (let y = topYear; y >= minYear; y--) yearList.push(y);
     } else {
       for (let y = minYear; y <= topYear; y++) yearList.push(y);
@@ -186,13 +190,13 @@ export function LifeListTimeline({
     for (const y of yearList) {
       const topMonth =
         y === topYear
-          ? pickedYear
+          ? hasPickedYears
             ? y === todayYear
               ? Math.max(todayMonth, maxDataMonth)
               : 12
             : Math.max(y === todayYear ? todayMonth : 1, y === maxDataYear ? maxDataMonth : 1)
           : 12;
-      const bottomMonth = y === minYear ? (pickedYear ? 1 : minMonth) : 1;
+      const bottomMonth = y === minYear ? (hasPickedYears ? 1 : minMonth) : 1;
       const monthSeq: number[] = [];
       if (reverseOrder) {
         for (let m = topMonth; m >= bottomMonth; m--) monthSeq.push(m);

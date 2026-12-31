@@ -28,7 +28,7 @@ import {
   speciesSizeCm,
   type SizeDict,
 } from "../lib/species-sizes";
-import { loadNumberPref, savePref } from "../lib/prefs";
+import { formatYearSelection, loadNumberPref, savePref } from "../lib/prefs";
 import { containRect, loadCorsStickerImage } from "../lib/sticker-loader";
 import {
   canExportVideo,
@@ -44,11 +44,15 @@ import {
 import { VideoDurationDialog } from "./video-duration-dialog";
 import { useLang } from "../lib/i18n";
 import {
+  buildTileUrl,
+  disposeCorsTile,
+  loadCorsTile,
   loadMapStyle,
   MAP_STYLE_KEY,
   MAP_STYLES,
   previewTileUrl,
   toPacificLon,
+  type CorsTileImage,
   type MapStyleId,
 } from "../lib/map-styles";
 import type { SummarySpecies } from "./lifelist-summary";
@@ -72,24 +76,15 @@ type SavedMapVideo = {
   filename: string;
 };
 
-function loadCorsMapTile(url: string): Promise<HTMLImageElement | null> {
-  return new Promise(resolve => {
-    const img = new Image();
-    img.crossOrigin = "anonymous";
-    img.onload = () => resolve(img);
-    img.onerror = () => resolve(null);
-    img.src = url;
+async function runPool<T>(tasks: (() => Promise<T>)[], limit: number): Promise<void> {
+  let nextIdx = 0;
+  const workers = Array.from({ length: Math.min(limit, tasks.length) }, async () => {
+    while (nextIdx < tasks.length) {
+      const i = nextIdx++;
+      await tasks[i]();
+    }
   });
-}
-
-function buildTileUrl(cfg: { url: string; subdomains?: string }, z: number, x: number, y: number): string {
-  const subs = cfg.subdomains;
-  const s = subs ? subs[Math.abs(x + y) % subs.length] : "a";
-  return cfg.url
-    .replace("{s}", s)
-    .replace("{z}", String(z))
-    .replace("{x}", String(x))
-    .replace("{y}", String(y));
+  await Promise.all(workers);
 }
 
 function drawRoundedRectPath(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) {
@@ -421,6 +416,7 @@ export default function LifeListMap({
       maxZoom: cfg.maxZoom,
       ...(cfg.maxNativeZoom ? { maxNativeZoom: cfg.maxNativeZoom } : {}),
       ...(cfg.subdomains ? { subdomains: cfg.subdomains } : {}),
+      crossOrigin: "anonymous",
       attribution: cfg.attribution,
     });
     layer.on("tileerror", () => setFailed(true));
@@ -1128,61 +1124,176 @@ export default function LifeListMap({
       const settledCtx = settledCanvas.getContext("2d");
       if (!settledCtx) throw new Error("Canvas context unavailable");
 
-      baseMapCtx.fillStyle = "#e6edf1";
+      baseMapCtx.fillStyle = MAP_STYLES[mapStyle].isDark ? "#08111e" : "#e6edf1";
       baseMapCtx.fillRect(0, 0, outW, outH);
 
       const zoom = map.getZoom();
       const cfg = MAP_STYLES[mapStyle];
       const maxNative = cfg.maxNativeZoom ?? cfg.maxZoom;
       const tileZ = Math.max(0, Math.min(maxNative, Math.round(zoom)));
-      const tileScale = Math.pow(2, zoom - tileZ);
-      const tileCssSize = 256 * tileScale;
-      const nTiles = 1 << tileZ;
       const pxBounds = map.getPixelBounds();
       const originX = pxBounds.min?.x ?? 0;
       const originY = pxBounds.min?.y ?? 0;
 
-      const txMin = Math.floor(originX / tileCssSize);
-      const txMax = Math.floor((originX + cssSize.x - 1) / tileCssSize);
-      const tyMin = Math.max(0, Math.floor(originY / tileCssSize));
-      const tyMax = Math.min(nTiles - 1, Math.floor((originY + cssSize.y - 1) / tileCssSize));
+      type TileSpec = { z: number; wrappedX: number; ty: number; dx: number; dy: number; dw: number; dh: number };
+      const collectLayerTiles = (z: number): TileSpec[] => {
+        const tileScale = Math.pow(2, zoom - z);
+        const tileCssSize = 256 * tileScale;
+        const nTiles = Math.pow(2, z);
+        const txMin = Math.floor(originX / tileCssSize);
+        const txMax = Math.floor((originX + cssSize.x - 1) / tileCssSize);
+        const tyMin = Math.max(0, Math.floor(originY / tileCssSize));
+        const tyMax = Math.min(nTiles - 1, Math.floor((originY + cssSize.y - 1) / tileCssSize));
+        const list: TileSpec[] = [];
+        for (let ty = tyMin; ty <= tyMax; ty++) {
+          for (let tx = txMin; tx <= txMax; tx++) {
+            const wrappedX = ((tx % nTiles) + nTiles) % nTiles;
+            list.push({
+              z,
+              wrappedX,
+              ty,
+              dx: (tx * tileCssSize - originX) * sx,
+              dy: (ty * tileCssSize - originY) * sy,
+              dw: tileCssSize * sx + 0.6,
+              dh: tileCssSize * sy + 0.6,
+            });
+          }
+        }
+        return list;
+      };
 
-      const tileJobs: Promise<void>[] = [];
-      for (let ty = tyMin; ty <= tyMax; ty++) {
-        for (let tx = txMin; tx <= txMax; tx++) {
-          const wrappedX = ((tx % nTiles) + nTiles) % nTiles;
-          const url = buildTileUrl(cfg, tileZ, wrappedX, ty);
-          const fallbackUrl = buildTileUrl(MAP_STYLES.blank, Math.min(tileZ, MAP_STYLES.blank.maxZoom), wrappedX, ty);
-          const dx = (tx * tileCssSize - originX) * sx;
-          const dy = (ty * tileCssSize - originY) * sy;
-          const dw = tileCssSize * sx + 0.6;
-          const dh = tileCssSize * sy + 0.6;
-          tileJobs.push(
-            loadCorsMapTile(url)
-              .then(img => img ?? (mapStyle !== "blank" ? loadCorsMapTile(fallbackUrl) : null))
-              .then(img => {
-                if (!img || abort.cancelled) return;
-                baseMapCtx.save();
-                baseMapCtx.imageSmoothingEnabled = true;
-                baseMapCtx.imageSmoothingQuality = "high";
-                baseMapCtx.drawImage(img, dx, dy, dw, dh);
-                baseMapCtx.restore();
-                img.src = "";
-              }),
+      const coarseZ = tileZ >= 3 ? Math.max(1, tileZ - 2) : -1;
+      const coarseSpecs = coarseZ >= 0 ? collectLayerTiles(coarseZ) : [];
+      const exactSpecs = collectLayerTiles(tileZ);
+      const totalPrep = exactSpecs.length + total;
+      let loadedCount = 0;
+      let lastProgAt = 0;
+      const bumpPrep = () => {
+        loadedCount++;
+        const now = performance.now();
+        if (loadedCount === totalPrep || now - lastProgAt > 80) {
+          lastProgAt = now;
+          setVideoState({ phase: "prep", loaded: loadedCount, total: totalPrep });
+        }
+      };
+      setVideoState({ phase: "prep", loaded: 0, total: totalPrep });
+
+      const tileConcurrency = isTouchMobile ? 6 : 10;
+      const loadSpecTile = async (spec: TileSpec, forceReload = false): Promise<CorsTileImage | null> => {
+        const url = buildTileUrl(cfg, spec.z, spec.wrappedX, spec.ty);
+        const primary = await loadCorsTile(url, {
+          retries: forceReload ? 1 : 2,
+          forceReload,
+          isCancelled: () => abort.cancelled,
+        });
+        if (primary || abort.cancelled) return primary;
+        if (mapStyle !== "blank") {
+          const fallbackUrl = buildTileUrl(
+            MAP_STYLES.blank,
+            Math.min(spec.z, MAP_STYLES.blank.maxZoom),
+            spec.wrappedX,
+            spec.ty,
           );
+          return loadCorsTile(fallbackUrl, {
+            retries: 1,
+            forceReload: true,
+            isCancelled: () => abort.cancelled,
+          });
+        }
+        return null;
+      };
+
+      const drawMapTile = (img: CorsTileImage, spec: TileSpec) => {
+        baseMapCtx.save();
+        baseMapCtx.imageSmoothingEnabled = true;
+        baseMapCtx.imageSmoothingQuality = "high";
+        if (cfg.isDark && "filter" in baseMapCtx) {
+          baseMapCtx.filter = "brightness(0.50) contrast(1.12) saturate(0.72)";
+        }
+        baseMapCtx.drawImage(img, spec.dx, spec.dy, spec.dw, spec.dh);
+        baseMapCtx.restore();
+      };
+
+      let drawnTiles = 0;
+
+      // 1a. Load coarse fallback layer first so no tile seam ever stays blank
+      if (coarseSpecs.length) {
+        const coarseResults: (CorsTileImage | null)[] = new Array(coarseSpecs.length).fill(null);
+        await runPool(
+          coarseSpecs.map((spec, idx) => async () => {
+            if (abort.cancelled) return;
+            coarseResults[idx] = await loadSpecTile(spec);
+          }),
+          tileConcurrency,
+        );
+        if (abort.cancelled) {
+          for (const t of coarseResults) disposeCorsTile(t);
+          return;
+        }
+        for (let i = 0; i < coarseSpecs.length; i++) {
+          const img = coarseResults[i];
+          if (img) {
+            drawMapTile(img, coarseSpecs[i]);
+            disposeCorsTile(img);
+            drawnTiles++;
+          }
         }
       }
 
-      // 2. Simultaneously pack all chronological bird stickers into the 1-2 atlas canvases
+      // 1b. Load exact visible tiles (with second-pass reload retry for any failed mobile tiles)
+      const exactResults: (CorsTileImage | null)[] = new Array(exactSpecs.length).fill(null);
+      const failedExact: number[] = [];
+      await runPool(
+        exactSpecs.map((spec, idx) => async () => {
+          if (abort.cancelled) return;
+          const img = await loadSpecTile(spec);
+          if (img) {
+            exactResults[idx] = img;
+          } else {
+            failedExact.push(idx);
+          }
+          bumpPrep();
+        }),
+        tileConcurrency,
+      );
+      if (abort.cancelled) {
+        for (const t of exactResults) disposeCorsTile(t);
+        return;
+      }
+      if (failedExact.length) {
+        await runPool(
+          failedExact.map(idx => async () => {
+            if (abort.cancelled) return;
+            exactResults[idx] = await loadSpecTile(exactSpecs[idx], true);
+          }),
+          4,
+        );
+      }
+      if (abort.cancelled) {
+        for (const t of exactResults) disposeCorsTile(t);
+        return;
+      }
+      for (let i = 0; i < exactSpecs.length; i++) {
+        const img = exactResults[i];
+        if (img) {
+          drawMapTile(img, exactSpecs[i]);
+          disposeCorsTile(img);
+          drawnTiles++;
+        }
+      }
+      if (drawnTiles === 0) {
+        throw new Error("Map tiles failed to load");
+      }
+
+      // 2. Pack all chronological bird stickers into the 1-2 atlas canvases with bounded concurrency
       const { totalMs: TOTAL_MS, introMs: INTRO_MS, revealMs: REVEAL_MS, popMs: POP_MS } =
         computeVideoTimings(durationSec);
 
-      let loadedCount = 0;
-      let lastProgAt = 0;
       const birds: AnimBird[] = new Array(total);
       const mapSpriteCache = spriteCacheRef.current;
 
-      const spriteJobs = inFrame.map((entry, idx) => {
+      const spriteTasks = inFrame.map((entry, idx) => async () => {
+        if (abort.cancelled) return;
         const atlasIdx = Math.floor(idx / cellsPerAtlas);
         const localIdx = idx % cellsPerAtlas;
         const usedInAtlas = Math.min(cellsPerAtlas, total - atlasIdx * cellsPerAtlas);
@@ -1206,12 +1317,7 @@ export default function LifeListMap({
             settled: false,
             extraRotSign: idx % 2 === 0 ? -1 : 1,
           };
-          loadedCount++;
-          const now = performance.now();
-          if (loadedCount === total || now - lastProgAt > 80) {
-            lastProgAt = now;
-            setVideoState({ phase: "prep", loaded: loadedCount, total });
-          }
+          bumpPrep();
         };
 
         // Copy directly from already-cached map sprite into our atlas (zero network!)
@@ -1221,32 +1327,30 @@ export default function LifeListMap({
           actx.imageSmoothingQuality = "high";
           actx.drawImage(cached, ax, ay, cellPx, cellPx);
           finishBird(true);
-          return Promise.resolve();
+          return;
         }
 
         const urls = dict ? stickerUrlsForCode(dict, entry.item.code) : null;
-        const p = urls ? loadCorsStickerImage(urls.cdnUrl, urls.rawUrl) : Promise.resolve(null);
-        return p.then(img => {
-          if (abort.cancelled) {
-            if (img) img.src = "";
-            return;
-          }
-          let ok = false;
-          if (img && img.naturalWidth > 0 && img.naturalHeight > 0) {
-            const fit = containRect(img.naturalWidth, img.naturalHeight, cellPx);
-            actx.imageSmoothingEnabled = true;
-            actx.imageSmoothingQuality = "high";
-            actx.drawImage(img, ax + fit.x, ay + fit.y, fit.w, fit.h);
-            img.src = "";
-            ok = true;
-          } else if (img) {
-            img.src = "";
-          }
-          finishBird(ok);
-        });
+        const img = urls ? await loadCorsStickerImage(urls.cdnUrl, urls.rawUrl) : null;
+        if (abort.cancelled) {
+          if (img) img.src = "";
+          return;
+        }
+        let ok = false;
+        if (img && img.naturalWidth > 0 && img.naturalHeight > 0) {
+          const fit = containRect(img.naturalWidth, img.naturalHeight, cellPx);
+          actx.imageSmoothingEnabled = true;
+          actx.imageSmoothingQuality = "high";
+          actx.drawImage(img, ax + fit.x, ay + fit.y, fit.w, fit.h);
+          img.src = "";
+          ok = true;
+        } else if (img) {
+          img.src = "";
+        }
+        finishBird(ok);
       });
 
-      await Promise.all([...tileJobs, ...spriteJobs]);
+      await runPool(spriteTasks, isTouchMobile ? 8 : 16);
       if (abort.cancelled) return;
 
       const resetPlaybackState = () => {
@@ -1307,7 +1411,7 @@ export default function LifeListMap({
         outCtx.setTransform(sx, 0, 0, sy, 0, 0);
         const padX = 12;
         const padY = 12;
-        const dateText = formatHudDate(latest?.item.date) || (year ? (isKo ? `${year}년` : year) : "LiferAtlas");
+        const dateText = formatHudDate(latest?.item.date) || (year ? formatYearSelection(year, isKo) : "LiferAtlas");
         const countText = isKo ? `${revealedCount}종` : `${revealedCount} sp.`;
         const subText = latest ? latest.item.displayName : L("관찰 기록 타임랩스", "Life List Time-lapse");
 
@@ -1416,7 +1520,7 @@ export default function LifeListMap({
       if (abort.cancelled || !encoded || !encoded.blob.size) return;
 
       const { blob, ext } = encoded;
-      const regionTag = [country || L("전세계", "World"), year ? (isKo ? `${year}년` : year) : ""].filter(Boolean).join("-");
+      const regionTag = [country || L("전세계", "World"), year ? year.replaceAll(",", "-") : ""].filter(Boolean).join("-");
       const safeTag = regionTag.replace(/[\\/:*?"<>|]/g, "-");
       const filename = `LiferAtlas-${isKo ? "지도" : "map"}_${safeTag}.${ext}`;
       const blobUrl = URL.createObjectURL(blob);

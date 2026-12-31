@@ -156,13 +156,24 @@ export function parseCoordPair(rawLat: unknown, rawLon: unknown): { lat: number;
 function isNonSpeciesRow(name: string, sci: string): boolean {
   const combined = `${name} ${sci}`;
   if (/(?:^|\s)sp\.?(?:\s|$|\()/i.test(sci) || /\bsp\.(?:\s|$)/i.test(name)) return true;
-  if (name.includes("/") || sci.includes("/")) return true;
-  if (/\s[x×]\s/i.test(name) || /\s[x×]\s/i.test(sci)) return true;
   if (/\(\s*domestic\b/i.test(combined)) return true;
   if (sci) {
-    const words = sci.replace(/\[[^\]]*\]/g, " ").replace(/\([^)]*\)/g, " ").trim().split(/\s+/).filter(Boolean);
+    const cleanSci = sci.replace(/\[[^\]]*\]/g, " ").replace(/\([^)]*\)/g, " ").trim();
+    const words = cleanSci.split(/\s+/).filter(Boolean);
     if (words.length < 2) return true;
+    // Slash in genus or species epithet -> uncertain species slash (e.g. "Larus vegae/mongolicus").
+    // Slash only in subspecies epithet (words[2+], e.g. "Acanthis flammea flammea/rostrata") is an identifiable subspecies (issf) of a certain species!
+    if (words[0].includes("/") || words[1].includes("/")) return true;
+    // Inter-species hybrid ("Genus sp1 x sp2" or "Genus1 sp1 x Genus2 sp2" or "Genus x sp").
+    // Intraspecific intergrade ("Anas crecca crecca x carolinensis", x at index >= 3) belongs to a single certain species.
+    const w1 = words[1].toLowerCase();
+    const w2 = words[2]?.toLowerCase();
+    if (w1 === "x" || w1 === "×" || w2 === "x" || w2 === "×") return true;
+    if (/\(\s*hybrid\s*\)/i.test(combined)) return true;
+    return false;
   }
+  if (name.includes("/")) return true;
+  if (/\s[x×]\s/i.test(name)) return true;
   return false;
 }
 

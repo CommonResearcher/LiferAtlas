@@ -1,11 +1,19 @@
 import type Leaflet from "leaflet";
 import type { Lang } from "./i18n";
-import { MAP_STYLES, toPacificLon, type MapStyleId } from "./map-styles";
+import {
+  buildTileUrl,
+  disposeCorsTile,
+  loadCorsTile,
+  MAP_STYLES,
+  toPacificLon,
+  type CorsTileImage,
+  type MapStyleId,
+} from "./map-styles";
 import { computeCumulativeHudStats, type RouteDetailMode, type RoutePoint, type RouteStory } from "./route-engine";
 import {
   buildPlaybackPlan,
+  easeEventProgress,
   easeInOutCubic,
-  easeOutCubic,
   latToMercY,
   lonToMercX,
   sampleCamera,
@@ -31,45 +39,6 @@ const CANVAS_FONT =
 const LOG_W = 360;
 const LOG_H = 640;
 
-async function loadCorsTile(url: string, retries = 2): Promise<HTMLImageElement | null> {
-  const attemptLoad = () =>
-    new Promise<HTMLImageElement | null>(resolve => {
-      const img = new Image();
-      img.crossOrigin = "anonymous";
-      img.onload = () => {
-        if (typeof img.decode === "function") {
-          img
-            .decode()
-            .then(() => resolve(img))
-            .catch(() => resolve(img));
-        } else {
-          resolve(img);
-        }
-      };
-      img.onerror = () => resolve(null);
-      img.src = url;
-    });
-
-  for (let attempt = 0; attempt <= retries; attempt++) {
-    const img = await attemptLoad();
-    if (img) return img;
-    if (attempt < retries) {
-      await new Promise(r => setTimeout(r, 250 * (attempt + 1)));
-    }
-  }
-  return null;
-}
-
-function buildTileUrl(cfg: { url: string; subdomains?: string }, z: number, x: number, y: number): string {
-  const subs = cfg.subdomains;
-  const s = subs ? subs[Math.abs(x + y) % subs.length] : "a";
-  return cfg.url
-    .replace("{s}", s)
-    .replace("{z}", String(z))
-    .replace("{x}", String(x))
-    .replace("{y}", String(y));
-}
-
 function drawRoundedRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) {
   const rr = Math.min(r, w / 2, h / 2);
   ctx.beginPath();
@@ -86,21 +55,18 @@ function formatHudDate(iso?: string): string {
   return iso.replaceAll("-", ".");
 }
 
-function pickTierZoom(camZoom: number, tiers: number[]): number {
-  let best = tiers[0];
-  for (const t of tiers) {
-    if (t <= Math.ceil(camZoom)) best = t;
-  }
-  return best;
-}
-
-function visibleTilesForCamera(cam: CameraState, tierZ: number): { z: number; x: number; y: number }[] {
+function visibleTilesForCamera(
+  cam: CameraState,
+  tierZ: number,
+  logicalW = LOG_W,
+  logicalH = LOG_H,
+): { z: number; x: number; y: number }[] {
   const nTiles = Math.pow(2, tierZ);
   const worldPx = 256 * Math.pow(2, cam.zoom);
   const centerX = lonToMercX(cam.pacLon) * worldPx;
   const centerY = latToMercY(cam.lat) * worldPx;
-  const halfW = LOG_W / 2;
-  const halfH = LOG_H / 2;
+  const halfW = logicalW / 2;
+  const halfH = logicalH / 2;
   const tileCss = 256 * Math.pow(2, cam.zoom - tierZ);
 
   const txMin = Math.floor((centerX - halfW) / tileCss);
@@ -115,6 +81,86 @@ function visibleTilesForCamera(cam: CameraState, tierZ: number): { z: number; x:
     }
   }
   return out;
+}
+
+/**
+ * Warms the browser's CORS HTTP cache with exact Leaflet tile URLs for every steady scene
+ * in a playback plan so live 2D playback renders crisply without waiting on tiles mid-motion.
+ */
+export async function prewarmLeafletTilesForPlan(
+  mapStyle: MapStyleId,
+  plan: ReturnType<typeof buildPlaybackPlan>,
+  abort: VideoAbortHandle,
+  onProgress: (pct: number) => void,
+  isTouchMobile = false,
+): Promise<void> {
+  const cfg = MAP_STYLES[mapStyle];
+  const maxNative = cfg.maxNativeZoom ?? cfg.maxZoom;
+  const urls = new Set<string>();
+
+  const addCamAtZoom = (cam: CameraState, z: number) => {
+    const cz = Math.max(1, Math.min(maxNative, z));
+    const n = Math.pow(2, cz);
+    for (const t of visibleTilesForCamera(cam, cz, 420, 740)) {
+      const wx = ((t.x % n) + n) % n;
+      urls.add(buildTileUrl(cfg, cz, wx, t.y));
+    }
+  };
+
+  // Deduplicate steady scene cameras + overview
+  const seenCam = new Set<string>();
+  const steady: CameraState[] = [];
+  for (let i = 0; i < plan.samples.length; i++) {
+    const cam = plan.samples[i];
+    const prev = i > 0 ? plan.samples[i - 1] : cam;
+    const next = i < plan.samples.length - 1 ? plan.samples[i + 1] : cam;
+    const isSteady =
+      Math.abs(cam.zoom - prev.zoom) < 0.02 &&
+      Math.abs(cam.zoom - next.zoom) < 0.02 &&
+      Math.abs(cam.lat - prev.lat) < 0.02 &&
+      Math.abs(cam.pacLon - prev.pacLon) < 0.02;
+    if (!isSteady) continue;
+    const ck = `${cam.lat.toFixed(2)}|${cam.pacLon.toFixed(2)}|${cam.zoom.toFixed(2)}`;
+    if (!seenCam.has(ck)) {
+      seenCam.add(ck);
+      steady.push(cam);
+    }
+  }
+  steady.push(plan.overview);
+
+  // Warm Leaflet's exact tile zoom (round(zoom) and ceil(zoom)) for every scene
+  for (const cam of steady) {
+    const z0 = Math.round(cam.zoom);
+    const z1 = Math.ceil(cam.zoom);
+    addCamAtZoom(cam, z0);
+    if (z1 !== z0) addCamAtZoom(cam, z1);
+  }
+  // Base z=2 so wide overview transitions never show blank tiles
+  for (let ty = 0; ty < 4; ty++) {
+    for (let tx = 0; tx < 4; tx++) {
+      urls.add(buildTileUrl(cfg, Math.min(2, maxNative), tx, ty));
+    }
+  }
+
+  const list = [...urls];
+  const total = Math.max(1, list.length);
+  let done = 0;
+  const tasks = list.map(url => async () => {
+    if (abort.cancelled) return;
+    try {
+      const resp = await fetch(url, { mode: "cors", credentials: "omit", cache: "force-cache" }).catch(() =>
+        fetch(url, { mode: "cors", credentials: "omit" }),
+      );
+      if (resp.ok) {
+        await resp.arrayBuffer();
+      }
+    } catch {
+      // Ignore individual prewarm failures
+    }
+    done++;
+    onProgress(Math.round((done / total) * 100));
+  });
+  await runWithConcurrency(tasks, isTouchMobile ? 6 : 10);
 }
 
 async function runWithConcurrency<T>(tasks: (() => Promise<T>)[], limit: number): Promise<void> {
@@ -177,7 +223,7 @@ export async function exportRouteVideo(opts: {
   const cfg = MAP_STYLES[mapStyle];
   const isDark = Boolean(cfg.isDark);
   const useGlobe = viewMode === "globe";
-  const tileCache = new Map<string, HTMLImageElement>();
+  const tileCache = new Map<string, CorsTileImage>();
   const outCanvas = document.createElement("canvas");
   outCanvas.width = outW;
   outCanvas.height = outH;
@@ -186,85 +232,202 @@ export async function exportRouteVideo(opts: {
 
   const globeRenderer = useGlobe ? new GlobeRenderer() : null;
   const globeStore = useGlobe ? new GlobeTileStore() : null;
-  let globeDetailCapZ = 8;
+  let globeDetailCapZ = 10;
+  let finale2DCanvas: HTMLCanvasElement | null = null;
+  let finale2DCtx: CanvasRenderingContext2D | null = null;
+  if (useGlobe) {
+    finale2DCanvas = document.createElement("canvas");
+    finale2DCanvas.width = outW;
+    finale2DCanvas.height = outH;
+    finale2DCtx = finale2DCanvas.getContext("2d");
+  }
 
   const maxNative = cfg.maxNativeZoom ?? cfg.maxZoom;
-  const rawTiers = [2, 4, 6, 8, 10];
+  const rawTiers = [2, 4, 6, 8, 10, 12];
   const tiers = [...new Set(rawTiers.map(z => Math.max(1, Math.min(maxNative, z))))].sort((a, b) => a - b);
   let activeTiers = tiers;
 
   try {
     onPhase({ phase: "prep", progress: 0 });
     if (useGlobe && globeStore) {
-      globeDetailCapZ = await globeStore.preloadForPlan(mapStyle, plan, abort, progress => {
-        onPhase({ phase: "prep", progress });
-      });
+      // Also preload 2D overview tiles (at HD zoom = round(overview.zoom)+1) so finale dissolves into crisp 2D Map
+      const ovZ = Math.max(2, Math.min(maxNative, Math.round(plan.overview.zoom) + 1));
+      const extraOverviewTiles: { z: number; x: number; y: number }[] = [];
+      for (const z of [4, Math.max(4, ovZ - 1), ovZ]) {
+        if (z <= 3 || z > maxNative) continue;
+        for (const tile of visibleTilesForCamera(plan.overview, z)) {
+          extraOverviewTiles.push(tile);
+        }
+      }
+      globeDetailCapZ = await globeStore.preloadForPlan(
+        mapStyle,
+        plan,
+        abort,
+        progress => {
+          onPhase({ phase: "prep", progress });
+        },
+        isTouchMobile,
+        extraOverviewTiles,
+      );
       if (abort.cancelled) return null;
     } else {
-      const collectTilesForTiers = (candidateTiers: number[]) => {
+      // Prioritize HD tiles for every steady scene (zoom + 1 for crisp 2x/2.8x retina video!)
+      // without letting fleeting camera transitions blow the tile budget and downgrade scene quality.
+      const steadyCams: CameraState[] = [];
+      const transitCams: CameraState[] = [];
+      const seenSteady = new Set<string>();
+      for (let i = 0; i < plan.samples.length; i++) {
+        const cam = plan.samples[i];
+        const prev = i > 0 ? plan.samples[i - 1] : cam;
+        const next = i < plan.samples.length - 1 ? plan.samples[i + 1] : cam;
+        const isSteady =
+          Math.abs(cam.zoom - prev.zoom) < 0.02 &&
+          Math.abs(cam.zoom - next.zoom) < 0.02 &&
+          Math.abs(cam.lat - prev.lat) < 0.02 &&
+          Math.abs(cam.pacLon - prev.pacLon) < 0.02;
+        if (isSteady) {
+          const sk = `${cam.lat.toFixed(2)}|${cam.pacLon.toFixed(2)}|${cam.zoom.toFixed(2)}`;
+          if (!seenSteady.has(sk)) {
+            seenSteady.add(sk);
+            steadyCams.push(cam);
+          }
+        } else if (i % 3 === 0) {
+          transitCams.push(cam);
+        }
+      }
+      steadyCams.push(plan.overview);
+
+      const baseZ = Math.min(2, maxNative);
+      const collectTilesForBudget = (hdBoost: number, capZ: number, includeTransitMid: boolean) => {
         const needed = new Map<string, { z: number; x: number; y: number }>();
-        const baseZ = candidateTiers[0];
+        const addTile = (z: number, x: number, y: number) => {
+          const n = Math.pow(2, z);
+          if (y < 0 || y >= n) return;
+          const wx = ((x % n) + n) % n;
+          const key = `${z}/${wx}/${y}`;
+          if (!needed.has(key)) needed.set(key, { z, x: wx, y });
+        };
         const nBase = Math.pow(2, baseZ);
         for (let ty = 0; ty < nBase; ty++) {
           for (let tx = 0; tx < nBase; tx++) {
-            needed.set(`${baseZ}/${tx}/${ty}`, { z: baseZ, x: tx, y: ty });
+            addTile(baseZ, tx, ty);
           }
         }
-        const addCamTiles = (cam: CameraState) => {
-          const tZ = pickTierZoom(cam.zoom, candidateTiers);
-          for (const z of candidateTiers) {
-            if (z <= baseZ || z > tZ) continue;
-            const n = Math.pow(2, z);
-            for (const tile of visibleTilesForCamera(cam, z)) {
-              const wx = ((tile.x % n) + n) % n;
-              const key = `${z}/${wx}/${tile.y}`;
-              if (!needed.has(key)) needed.set(key, { z, x: wx, y: tile.y });
+        // Priority 1: Crisp HD tiles for every steady scene + overview
+        for (const cam of steadyCams) {
+          const targetZ = Math.max(baseZ, Math.min(capZ, Math.round(cam.zoom) + hdBoost));
+          for (const t of visibleTilesForCamera(cam, targetZ)) addTile(targetZ, t.x, t.y);
+          // Also include a coarser fallback 2 levels down (when > baseZ) so edges during transitions stay sharp
+          const midZ = Math.max(baseZ + 2, targetZ - 2);
+          if (midZ > baseZ && midZ < targetZ) {
+            for (const t of visibleTilesForCamera(cam, midZ)) addTile(midZ, t.x, t.y);
+          }
+        }
+        // Priority 2: Mid-res tiles along fast transitions (z=4, z=6)
+        if (includeTransitMid) {
+          for (const cam of transitCams) {
+            const tz = Math.max(baseZ, Math.min(6, Math.ceil(cam.zoom)));
+            for (const z of [4, 6]) {
+              if (z <= baseZ || z > tz || z > capZ) continue;
+              for (const t of visibleTilesForCamera(cam, z)) addTile(z, t.x, t.y);
             }
           }
-        };
-        // Scan every frame sample so fast scene transitions never miss tiles
-        for (let i = 0; i < plan.samples.length; i++) addCamTiles(plan.samples[i]);
-        addCamTiles(plan.overview);
+        }
         return needed;
       };
 
-      let finalTiles = collectTilesForTiers(activeTiers);
-      if (finalTiles.size > 420) {
-        const cap8 = tiers.filter(z => z <= 8);
-        if (cap8.length) {
-          activeTiers = cap8;
-          finalTiles = collectTilesForTiers(activeTiers);
-        }
+      const maxTileBudget = isTouchMobile ? 760 : 1200;
+      const capMax = Math.min(13, maxNative);
+      let finalTiles = collectTilesForBudget(1, capMax, true);
+      if (finalTiles.size > maxTileBudget) {
+        finalTiles = collectTilesForBudget(1, capMax, false);
       }
-      if (finalTiles.size > 420) {
-        const cap6 = tiers.filter(z => z <= 6);
-        if (cap6.length) {
-          activeTiers = cap6;
-          finalTiles = collectTilesForTiers(activeTiers);
-        }
+      if (finalTiles.size > maxTileBudget) {
+        finalTiles = collectTilesForBudget(0, Math.min(12, capMax), true);
       }
+      if (finalTiles.size > maxTileBudget) {
+        finalTiles = collectTilesForBudget(0, Math.min(12, capMax), false);
+      }
+      if (finalTiles.size > maxTileBudget) {
+        finalTiles = collectTilesForBudget(0, Math.min(10, capMax), false);
+      }
+
+      const fetchOneTile = async (t: { z: number; x: number; y: number }, forceReload = false) => {
+        const url = buildTileUrl(cfg, t.z, t.x, t.y);
+        const primary = await loadCorsTile(url, {
+          retries: forceReload ? 1 : 2,
+          forceReload,
+          isCancelled: () => abort.cancelled,
+        });
+        if (primary || abort.cancelled) return primary;
+        if (mapStyle !== "blank") {
+          const fallbackUrl = buildTileUrl(MAP_STYLES.blank, Math.min(t.z, MAP_STYLES.blank.maxZoom), t.x, t.y);
+          return loadCorsTile(fallbackUrl, {
+            retries: 1,
+            forceReload: true,
+            isCancelled: () => abort.cancelled,
+          });
+        }
+        return null;
+      };
 
       const tileEntries = [...finalTiles.entries()];
       let loaded = 0;
       const totalTiles = Math.max(1, tileEntries.length);
+      const failedEntries: [string, { z: number; x: number; y: number }][] = [];
+      const concurrency = isTouchMobile ? 8 : 12;
 
       const tasks = tileEntries.map(([key, t]) => async () => {
         if (abort.cancelled) return;
-        const url = buildTileUrl(cfg, t.z, t.x, t.y);
-        const fallbackUrl = buildTileUrl(MAP_STYLES.blank, Math.min(t.z, MAP_STYLES.blank.maxZoom), t.x, t.y);
-        const img = (await loadCorsTile(url)) ?? (mapStyle !== "blank" ? await loadCorsTile(fallbackUrl) : null);
-        if (img) tileCache.set(key, img);
+        const img = await fetchOneTile(t);
+        if (img) {
+          tileCache.set(key, img);
+        } else if (!abort.cancelled) {
+          failedEntries.push([key, t]);
+        }
         loaded++;
-        onPhase({ phase: "prep", progress: Math.round((loaded / totalTiles) * 100) });
+        onPhase({ phase: "prep", progress: Math.min(95, Math.round((loaded / totalTiles) * 95)) });
       });
-      await runWithConcurrency(tasks, 10);
+      await runWithConcurrency(tasks, concurrency);
       if (abort.cancelled) return null;
+
+      // Second-pass reload retry for any tiles that failed on mobile networks
+      if (failedEntries.length > 0) {
+        let retried = 0;
+        const retryTasks = failedEntries.map(([key, t]) => async () => {
+          if (abort.cancelled) return;
+          const img = await fetchOneTile(t, true);
+          if (img) tileCache.set(key, img);
+          retried++;
+          onPhase({ phase: "prep", progress: 95 + Math.round((retried / failedEntries.length) * 5) });
+        });
+        await runWithConcurrency(retryTasks, 4);
+      }
+      if (abort.cancelled) return null;
+      onPhase({ phase: "prep", progress: 100 });
+
+      const loadedZoomSet = new Set<number>();
+      let baseLoadedCount = 0;
+      for (const k of tileCache.keys()) {
+        const z = Number(k.split("/")[0]);
+        if (Number.isFinite(z)) loadedZoomSet.add(z);
+        if (z === baseZ) baseLoadedCount++;
+      }
+      activeTiers = [...loadedZoomSet].sort((a, b) => a - b);
+      if (baseLoadedCount === 0 && activeTiers.length === 0) {
+        throw new Error("Map tiles failed to load");
+      }
     }
 
     // Pre-cache cumulative HUD snapshots (kept ready even when showStatsHud === false)
     const hudSnapshots = events.map((_, idx) => computeCumulativeHudStats(events, idx, lang));
 
-    const drawTileLayer = (ctx: CanvasRenderingContext2D, cam: CameraState, tierZ: number) => {
+    const drawTileLayer = (
+      ctx: CanvasRenderingContext2D,
+      cam: CameraState,
+      tierZ: number,
+      getTile?: (z: number, wx: number, y: number) => CorsTileImage | undefined,
+    ) => {
       const nTiles = Math.pow(2, tierZ);
       const worldPx = 256 * Math.pow(2, cam.zoom);
       const centerX = lonToMercX(cam.pacLon) * worldPx;
@@ -278,7 +441,7 @@ export async function exportRouteVideo(opts: {
       ctx.imageSmoothingQuality = "high";
       for (const tile of tiles) {
         const wx = ((tile.x % nTiles) + nTiles) % nTiles;
-        const img = tileCache.get(`${tierZ}/${wx}/${tile.y}`);
+        const img = getTile ? getTile(tierZ, wx, tile.y) : tileCache.get(`${tierZ}/${wx}/${tile.y}`);
         if (!img) continue;
         const dx = tile.x * tileCss - originX;
         const dy = tile.y * tileCss - originY;
@@ -376,13 +539,20 @@ export async function exportRouteVideo(opts: {
           ? `${displayStop.countryLabel} · ${displayStop.label}`
           : displayStop.label
         : "";
-      const osSp = te?.ev.overseasTripSpecies ?? displayStop?.speciesCount ?? 0;
-      const osChk = te?.ev.overseasTripChecklists ?? displayStop?.checklistCount ?? 0;
+      const countryCc = displayStop ? (displayStop.cc || (displayStop.isKorea ? "KR" : "")) : "";
+      const countryInfo = countryCc ? stats?.countryStats?.[countryCc] : undefined;
+      const countryPrefix = displayStop
+        ? displayStop.isKorea
+          ? isKo ? "한국" : "Korea"
+          : displayStop.countryLabel
+        : "";
+      const cSp = countryInfo?.species ?? (displayStop?.isOverseas ? (te?.ev.overseasTripSpecies ?? displayStop.speciesCount) : 0);
+      const cChk = countryInfo?.checklists ?? (displayStop?.isOverseas ? (te?.ev.overseasTripChecklists ?? displayStop.checklistCount) : 0);
       const subText =
-        displayStop && displayStop.isOverseas
+        displayStop && (cSp > 0 || cChk > 0)
           ? isKo
-            ? `${osSp.toLocaleString()}종 · 체크리스트 ${osChk.toLocaleString()}개`
-            : `${osSp.toLocaleString()} sp. · ${osChk.toLocaleString()} lists`
+            ? `${countryPrefix} ${cSp.toLocaleString()}종 · 체크리스트 ${cChk.toLocaleString()}개`
+            : `${countryPrefix} ${cSp.toLocaleString()} sp. · ${cChk.toLocaleString()} lists`
           : "";
 
       const spCount = stats?.totalSpecies ?? 0;
@@ -559,35 +729,252 @@ export async function exportRouteVideo(opts: {
       ctx.restore();
     };
 
+    const render2DMapContent = (
+      ctx: CanvasRenderingContext2D,
+      cam: CameraState,
+      elapsedMs: number,
+      opts?: {
+        tiersToUse?: number[];
+        getTile?: (z: number, wx: number, y: number) => CorsTileImage | undefined;
+        finaleFadeUOverride?: number;
+      },
+    ): { lastStartedIdx: number; liveDistanceKm: number; finaleFadeU: number } => {
+      const worldPx = 256 * Math.pow(2, cam.zoom);
+      const centerX = lonToMercX(cam.pacLon) * worldPx;
+      const centerY = latToMercY(cam.lat) * worldPx;
+      const originX = centerX - LOG_W / 2;
+      const originY = centerY - LOG_H / 2;
+
+      const project = (lat: number, pacLon: number): [number, number] => [
+        lonToMercX(pacLon) * worldPx - originX,
+        latToMercY(lat) * worldPx - originY,
+      ];
+
+      // 1. Background & dynamic basemap tiles
+      ctx.setTransform(sx, 0, 0, sy, 0, 0);
+      ctx.fillStyle = isDark ? "#08111e" : "#e8eef2";
+      ctx.fillRect(0, 0, LOG_W, LOG_H);
+
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = "high";
+      const tierList = opts?.tiersToUse ?? activeTiers;
+      const maxDrawZ = Math.min(maxNative, Math.round(cam.zoom) + 1);
+      const drawTierStack = () => {
+        for (const z of tierList) {
+          if (z > maxDrawZ) break;
+          drawTileLayer(ctx, cam, z, opts?.getTile);
+        }
+      };
+      if (isDark && "filter" in ctx) {
+        ctx.save();
+        ctx.filter = "brightness(0.50) contrast(1.12) saturate(0.72)";
+        drawTierStack();
+        ctx.restore();
+      } else {
+        drawTierStack();
+      }
+
+      ctx.fillStyle = isDark
+        ? "rgba(5, 11, 22, 0.24)"
+        : mapStyle === "satellite"
+          ? "rgba(10, 20, 32, 0.10)"
+          : "rgba(255, 255, 255, 0.06)";
+      ctx.fillRect(0, 0, LOG_W, LOG_H);
+
+      // 2. Routes & destinations up to elapsedMs
+      let lastStartedIdx = -1;
+      let liveDistanceKm = 0;
+      const isFinale = elapsedMs >= plan.introMs + plan.revealMs;
+
+      for (let i = 0; i < plan.timedEvents.length; i++) {
+        const te = plan.timedEvents[i];
+        if (elapsedMs < te.startMs) break;
+        lastStartedIdx = i;
+
+        const done = elapsedMs >= te.endMs;
+        const rawU = done ? 1 : (elapsedMs - te.startMs) / Math.max(1, te.endMs - te.startMs);
+        const eased = easeEventProgress(te.ev, rawU);
+
+        if (te.ev.kind === "arc" && te.ev.coords.length >= 2) {
+          liveDistanceKm += done ? te.ev.distKm : te.ev.distKm * eased;
+          const { pts, head } = done
+            ? { pts: te.ev.coords, head: te.ev.coords[te.ev.coords.length - 1] }
+            : sliceCoordsProgress(te.ev.coords, eased);
+
+          if (pts.length >= 2) {
+            ctx.save();
+            ctx.beginPath();
+            const [x0, y0] = project(pts[0][0], pts[0][1]);
+            ctx.moveTo(x0, y0);
+            for (let k = 1; k < pts.length; k++) {
+              const [xk, yk] = project(pts[k][0], pts[k][1]);
+              ctx.lineTo(xk, yk);
+            }
+            ctx.lineCap = "round";
+            ctx.lineJoin = "round";
+            ctx.strokeStyle = te.ev.color;
+            ctx.lineWidth = Math.max(0.4, (done ? 2.8 : 4.2) * lineScale);
+            ctx.globalAlpha = done ? (isFinale ? 0.18 : 0.14) : 0.24;
+            ctx.stroke();
+            ctx.lineWidth = Math.max(0.4, (done ? (isFinale ? 1.15 : 1.05) : 1.65) * lineScale);
+            ctx.globalAlpha = done ? (isFinale ? 0.88 : 0.78) : 0.98;
+            ctx.stroke();
+            if (!done) {
+              ctx.strokeStyle = "#ffffff";
+              ctx.lineWidth = Math.max(0.4, 0.6 * lineScale);
+              ctx.globalAlpha = 0.80;
+              ctx.stroke();
+            }
+            ctx.restore();
+          }
+
+          if (done && te.ev.stop && !te.ev.stop.isSeoul) {
+            const end = te.ev.coords[te.ev.coords.length - 1];
+            const [ex, ey] = project(end[0], end[1]);
+            ctx.save();
+            ctx.fillStyle = te.ev.color;
+            ctx.beginPath();
+            ctx.arc(ex, ey, Math.max(0.8, (te.ev.stop.isOverseas ? 2.6 : 1.9) * dotScale), 0, Math.PI * 2);
+            ctx.fill();
+            ctx.strokeStyle = "rgba(255,255,255,0.65)";
+            ctx.lineWidth = 0.7;
+            ctx.stroke();
+            ctx.restore();
+          } else if (!done) {
+            const [hx, hy] = project(head[0], head[1]);
+            ctx.save();
+            ctx.fillStyle = te.ev.color;
+            ctx.globalAlpha = 0.24;
+            ctx.beginPath();
+            ctx.arc(hx, hy, Math.max(0.8, (te.ev.isAir ? 5.6 : 4.8) * dotScale), 0, Math.PI * 2);
+            ctx.fill();
+            ctx.globalAlpha = 1;
+            ctx.beginPath();
+            ctx.arc(hx, hy, Math.max(0.8, (te.ev.isAir ? 2.5 : 2.1) * dotScale), 0, Math.PI * 2);
+            ctx.fill();
+            ctx.strokeStyle = "#ffffff";
+            ctx.lineWidth = 0.9;
+            ctx.stroke();
+            ctx.restore();
+          }
+        } else if (!done) {
+          const pt = te.ev.coords[0] ?? [te.ev.to.lat, toPacificLon(te.ev.to.lon)];
+          const [px, py] = project(pt[0], pt[1]);
+          ctx.save();
+          ctx.strokeStyle = te.ev.color;
+          ctx.lineWidth = 1.4;
+          ctx.globalAlpha = Math.max(0, 1 - rawU);
+          ctx.beginPath();
+          ctx.arc(px, py, 3 + rawU * 14, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+        } else if (te.ev.kind === "overseas-stay" && te.ev.stop) {
+          const pt = te.ev.coords[0] ?? [te.ev.to.lat, toPacificLon(te.ev.to.lon)];
+          const [px, py] = project(pt[0], pt[1]);
+          ctx.save();
+          ctx.fillStyle = te.ev.color;
+          ctx.beginPath();
+          ctx.arc(px, py, Math.max(0.8, 3.0 * dotScale), 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = "rgba(255,255,255,0.7)";
+          ctx.lineWidth = 0.9;
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+
+      // 3. Home dot
+      if (home) {
+        const [hx, hy] = project(home.lat, toPacificLon(home.lon));
+        ctx.save();
+        ctx.fillStyle = "rgba(254, 240, 138, 0.28)";
+        ctx.beginPath();
+        ctx.arc(hx, hy, Math.max(0.8, 6.5 * dotScale), 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = "#fef08a";
+        ctx.beginPath();
+        ctx.arc(hx, hy, Math.max(0.8, 3.2 * dotScale), 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = "rgba(255,255,255,0.85)";
+        ctx.lineWidth = 1.0;
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      const mapTopY = -originY;
+      const mapBottomY = worldPx - originY;
+      const finaleStart = plan.introMs + plan.revealMs;
+      const finaleFadeU =
+        opts?.finaleFadeUOverride ??
+        (elapsedMs >= finaleStart ? easeInOutCubic((elapsedMs - finaleStart) / Math.max(1, plan.finaleZoomMs)) : 0);
+
+      drawPolarFade(ctx, mapTopY, mapBottomY, finaleFadeU);
+      return { lastStartedIdx, liveDistanceKm, finaleFadeU };
+    };
+
     const drawFrame = (elapsedMs: number) => {
       const cam = sampleCamera(plan, elapsedMs);
 
       if (useGlobe && globeRenderer && globeStore) {
         const gCam = sampleGlobeCameraFromPlan(plan, elapsedMs, outW, outH, cam);
         const frameData = buildGlobeFrameDataFromPlan(plan, elapsedMs);
-        const detailPatch = globeStore.prepareSyncDetailForCamera(
-          mapStyle,
-          gCam.camLat,
-          gCam.camLon,
-          gCam.zoom,
-          globeDetailCapZ,
-        );
-        globeRenderer.renderFrame(outCtx, outW, outH, {
-          camLat: gCam.camLat,
-          camLon: gCam.camLon,
-          camD: gCam.camD,
-          isDark,
-          baseCanvas: globeStore.getBaseCanvas(),
-          baseVersion: globeStore.getBaseVersion(),
-          detailPatch,
-          arcs: frameData.arcs,
-          dots: frameData.dots,
-          pulses: frameData.pulses,
-          home,
-          dotScale,
-          lineScale,
-          logicalWidth: LOG_W,
-        });
+        // Smoothly dissolve from 3D Globe during travel -> crisp 2D flat overview map at finale
+        const mapBlend =
+          gCam.finaleFadeU <= 0.12 ? 0 : easeInOutCubic(Math.min(1, (gCam.finaleFadeU - 0.12) / 0.68));
+
+        if (mapBlend < 0.999) {
+          const detailPatch = globeStore.prepareSyncDetailForCamera(
+            mapStyle,
+            gCam.camLat,
+            gCam.camLon,
+            gCam.zoom,
+            globeDetailCapZ,
+          );
+          globeRenderer.renderFrame(outCtx, outW, outH, {
+            camLat: gCam.camLat,
+            camLon: gCam.camLon,
+            camD: gCam.camD,
+            isDark,
+            baseCanvas: globeStore.getBaseCanvas(),
+            baseVersion: globeStore.getBaseVersion(),
+            detailPatch,
+            arcs: frameData.arcs,
+            dots: frameData.dots,
+            pulses: frameData.pulses,
+            home,
+            dotScale,
+            lineScale,
+            logicalWidth: LOG_W,
+          });
+        }
+
+        if (mapBlend > 0.001) {
+          const overviewTiers = [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].filter(z => z <= maxNative);
+          const overviewCam: CameraState = {
+            lat: plan.overview.lat,
+            pacLon: plan.overview.pacLon,
+            zoom: plan.overview.zoom + (1 - mapBlend) * 0.22,
+          };
+          const getGlobeTile = (z: number, wx: number, y: number) => globeStore.getCachedTile(mapStyle, z, wx, y);
+          if (mapBlend >= 0.999 || !finale2DCtx || !finale2DCanvas) {
+            render2DMapContent(outCtx, overviewCam, elapsedMs, {
+              tiersToUse: overviewTiers,
+              getTile: getGlobeTile,
+              finaleFadeUOverride: gCam.finaleFadeU,
+            });
+          } else {
+            render2DMapContent(finale2DCtx, overviewCam, elapsedMs, {
+              tiersToUse: overviewTiers,
+              getTile: getGlobeTile,
+              finaleFadeUOverride: gCam.finaleFadeU,
+            });
+            outCtx.save();
+            outCtx.setTransform(1, 0, 0, 1, 0, 0);
+            outCtx.globalAlpha = mapBlend;
+            outCtx.drawImage(finale2DCanvas, 0, 0);
+            outCtx.restore();
+          }
+        }
 
         outCtx.setTransform(sx, 0, 0, sy, 0, 0);
         if (gCam.finaleFadeU < 0.99) {
@@ -603,178 +990,7 @@ export async function exportRouteVideo(opts: {
         return;
       }
 
-      const worldPx = 256 * Math.pow(2, cam.zoom);
-      const centerX = lonToMercX(cam.pacLon) * worldPx;
-      const centerY = latToMercY(cam.lat) * worldPx;
-      const originX = centerX - LOG_W / 2;
-      const originY = centerY - LOG_H / 2;
-
-      const project = (lat: number, pacLon: number): [number, number] => [
-        lonToMercX(pacLon) * worldPx - originX,
-        latToMercY(lat) * worldPx - originY,
-      ];
-
-      // 1. Background & dynamic basemap tiles
-      outCtx.setTransform(sx, 0, 0, sy, 0, 0);
-      outCtx.fillStyle = isDark ? "#08111e" : "#e8eef2";
-      outCtx.fillRect(0, 0, LOG_W, LOG_H);
-
-      outCtx.imageSmoothingEnabled = true;
-      outCtx.imageSmoothingQuality = "high";
-      const targetTier = pickTierZoom(cam.zoom, activeTiers);
-      const drawTierStack = () => {
-        for (const z of activeTiers) {
-          if (z > targetTier) break;
-          drawTileLayer(outCtx, cam, z);
-        }
-      };
-      if (isDark && "filter" in outCtx) {
-        outCtx.save();
-        outCtx.filter = "brightness(0.50) contrast(1.12) saturate(0.72)";
-        drawTierStack();
-        outCtx.restore();
-      } else {
-        drawTierStack();
-      }
-
-      outCtx.fillStyle = isDark
-        ? "rgba(5, 11, 22, 0.24)"
-        : mapStyle === "satellite"
-          ? "rgba(10, 20, 32, 0.10)"
-          : "rgba(255, 255, 255, 0.06)";
-      outCtx.fillRect(0, 0, LOG_W, LOG_H);
-
-      // 2. Routes & destinations up to elapsedMs
-      let lastStartedIdx = -1;
-      let liveDistanceKm = 0;
-      const isFinale = elapsedMs >= plan.introMs + plan.revealMs;
-
-      for (let i = 0; i < plan.timedEvents.length; i++) {
-        const te = plan.timedEvents[i];
-        if (elapsedMs < te.startMs) break;
-        lastStartedIdx = i;
-
-        const done = elapsedMs >= te.endMs;
-        const rawU = done ? 1 : (elapsedMs - te.startMs) / Math.max(1, te.endMs - te.startMs);
-        const eased = easeOutCubic(rawU);
-
-        if (te.ev.kind === "arc" && te.ev.coords.length >= 2) {
-          liveDistanceKm += done ? te.ev.distKm : te.ev.distKm * eased;
-          const { pts, head } = done
-            ? { pts: te.ev.coords, head: te.ev.coords[te.ev.coords.length - 1] }
-            : sliceCoordsProgress(te.ev.coords, eased);
-
-          if (pts.length >= 2) {
-            outCtx.save();
-            outCtx.beginPath();
-            const [x0, y0] = project(pts[0][0], pts[0][1]);
-            outCtx.moveTo(x0, y0);
-            for (let k = 1; k < pts.length; k++) {
-              const [xk, yk] = project(pts[k][0], pts[k][1]);
-              outCtx.lineTo(xk, yk);
-            }
-            outCtx.lineCap = "round";
-            outCtx.lineJoin = "round";
-            // Outer glow pass (subtle thin halo)
-            outCtx.strokeStyle = te.ev.color;
-            outCtx.lineWidth = Math.max(0.4, (done ? 2.8 : 4.2) * lineScale);
-            outCtx.globalAlpha = done ? (isFinale ? 0.18 : 0.14) : 0.24;
-            outCtx.stroke();
-            // Bright crisp core pass
-            outCtx.lineWidth = Math.max(0.4, (done ? (isFinale ? 1.15 : 1.05) : 1.65) * lineScale);
-            outCtx.globalAlpha = done ? (isFinale ? 0.88 : 0.78) : 0.98;
-            outCtx.stroke();
-            // Crisp white highlight for active arc
-            if (!done) {
-              outCtx.strokeStyle = "#ffffff";
-              outCtx.lineWidth = Math.max(0.4, 0.6 * lineScale);
-              outCtx.globalAlpha = 0.80;
-              outCtx.stroke();
-            }
-            outCtx.restore();
-          }
-
-          if (done && te.ev.stop && !te.ev.stop.isSeoul) {
-            const end = te.ev.coords[te.ev.coords.length - 1];
-            const [ex, ey] = project(end[0], end[1]);
-            outCtx.save();
-            outCtx.fillStyle = te.ev.color;
-            outCtx.beginPath();
-            outCtx.arc(ex, ey, Math.max(0.8, (te.ev.stop.isOverseas ? 2.6 : 1.9) * dotScale), 0, Math.PI * 2);
-            outCtx.fill();
-            outCtx.strokeStyle = "rgba(255,255,255,0.65)";
-            outCtx.lineWidth = 0.7;
-            outCtx.stroke();
-            outCtx.restore();
-          } else if (!done) {
-            const [hx, hy] = project(head[0], head[1]);
-            outCtx.save();
-            outCtx.fillStyle = te.ev.color;
-            outCtx.globalAlpha = 0.24;
-            outCtx.beginPath();
-            outCtx.arc(hx, hy, Math.max(0.8, (te.ev.isAir ? 5.6 : 4.8) * dotScale), 0, Math.PI * 2);
-            outCtx.fill();
-            outCtx.globalAlpha = 1;
-            outCtx.beginPath();
-            outCtx.arc(hx, hy, Math.max(0.8, (te.ev.isAir ? 2.5 : 2.1) * dotScale), 0, Math.PI * 2);
-            outCtx.fill();
-            outCtx.strokeStyle = "#ffffff";
-            outCtx.lineWidth = 0.9;
-            outCtx.stroke();
-            outCtx.restore();
-          }
-        } else if (!done) {
-          const pt = te.ev.coords[0] ?? [te.ev.to.lat, toPacificLon(te.ev.to.lon)];
-          const [px, py] = project(pt[0], pt[1]);
-          outCtx.save();
-          outCtx.strokeStyle = te.ev.color;
-          outCtx.lineWidth = 1.4;
-          outCtx.globalAlpha = Math.max(0, 1 - rawU);
-          outCtx.beginPath();
-          outCtx.arc(px, py, 3 + rawU * 14, 0, Math.PI * 2);
-          outCtx.stroke();
-          outCtx.restore();
-        } else if (te.ev.kind === "overseas-stay" && te.ev.stop) {
-          const pt = te.ev.coords[0] ?? [te.ev.to.lat, toPacificLon(te.ev.to.lon)];
-          const [px, py] = project(pt[0], pt[1]);
-          outCtx.save();
-          outCtx.fillStyle = te.ev.color;
-          outCtx.beginPath();
-          outCtx.arc(px, py, Math.max(0.8, 3.0 * dotScale), 0, Math.PI * 2);
-          outCtx.fill();
-          outCtx.strokeStyle = "rgba(255,255,255,0.7)";
-          outCtx.lineWidth = 0.9;
-          outCtx.stroke();
-          outCtx.restore();
-        }
-      }
-
-      // 3. Home dot (same small minimal dot style as region dots)
-      if (home) {
-        const [hx, hy] = project(home.lat, toPacificLon(home.lon));
-        outCtx.save();
-        outCtx.fillStyle = "rgba(254, 240, 138, 0.28)";
-        outCtx.beginPath();
-        outCtx.arc(hx, hy, Math.max(0.8, 6.5 * dotScale), 0, Math.PI * 2);
-        outCtx.fill();
-        outCtx.fillStyle = "#fef08a";
-        outCtx.beginPath();
-        outCtx.arc(hx, hy, Math.max(0.8, 3.2 * dotScale), 0, Math.PI * 2);
-        outCtx.fill();
-        outCtx.strokeStyle = "rgba(255,255,255,0.85)";
-        outCtx.lineWidth = 1.0;
-        outCtx.stroke();
-        outCtx.restore();
-      }
-
-      // 4. Soft polar edge fade & HUD overlays (fade corner HUDs out into letterbox poster during finale)
-      const mapTopY = -originY;
-      const mapBottomY = worldPx - originY;
-      const finaleStart = plan.introMs + plan.revealMs;
-      const finaleFadeU =
-        elapsedMs >= finaleStart ? easeInOutCubic((elapsedMs - finaleStart) / Math.max(1, plan.finaleZoomMs)) : 0;
-
-      drawPolarFade(outCtx, mapTopY, mapBottomY, finaleFadeU);
+      const { lastStartedIdx, liveDistanceKm, finaleFadeU } = render2DMapContent(outCtx, cam, elapsedMs);
 
       if (finaleFadeU < 0.99) {
         outCtx.save();
@@ -795,7 +1011,7 @@ export async function exportRouteVideo(opts: {
       height: outH,
       totalMs: plan.totalMs,
       fps: 30,
-      bitrate: isTouchMobile ? 4_500_000 : 6_000_000,
+      bitrate: isTouchMobile ? 6_000_000 : 10_000_000,
       drawFrame,
       onProgress: progress => onPhase({ phase: "record", progress }),
       abort,
@@ -820,9 +1036,13 @@ export async function exportRouteVideo(opts: {
     globeRenderer?.dispose();
     globeStore?.dispose();
     for (const img of tileCache.values()) {
-      img.src = "";
+      disposeCorsTile(img);
     }
     tileCache.clear();
+    if (finale2DCanvas) {
+      finale2DCanvas.width = 0;
+      finale2DCanvas.height = 0;
+    }
     outCanvas.width = 0;
     outCanvas.height = 0;
   }

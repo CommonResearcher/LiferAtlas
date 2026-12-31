@@ -3196,7 +3196,8 @@ dialog.bird-preview {
   height: 11px;
 }
 
-.family-filter-card.is-checked .family-filter-check {
+.family-filter-card.is-checked .family-filter-check,
+.filter-picker-card.is-selected .family-filter-check {
   border-color: var(--atlas-accent);
   background: var(--atlas-accent);
 }
