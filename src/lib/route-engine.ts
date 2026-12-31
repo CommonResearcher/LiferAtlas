@@ -9,6 +9,7 @@ export type RoutePoint = {
   label: string;
   lat: number;
   lon: number;
+  regionKey?: string;
 };
 
 export type CustomStopKind = "stay" | "waypoint" | "home";
@@ -62,6 +63,9 @@ export function loadRouteEdits(): RouteEdits {
                   label: typeof p.home.label === "string" && p.home.label.trim() ? p.home.label : "집",
                   lat: p.home.lat,
                   lon: p.home.lon,
+                  ...(typeof p.home.regionKey === "string" && p.home.regionKey.trim()
+                    ? { regionKey: p.home.regionKey.trim() }
+                    : {}),
                 }
               : null,
           startFromHome: typeof p.startFromHome === "boolean" ? p.startFromHome : null,
@@ -122,7 +126,7 @@ export type VisitStop = {
   lat: number;
   lon: number;
   isKorea: boolean;
-  isSeoul: boolean;
+  isHomeRegion: boolean;
   isJeju: boolean;
   isOverseas: boolean;
   startDate: string;
@@ -151,7 +155,7 @@ export type StoryNode = {
   afterStopId?: string;
 };
 
-export type RouteEventKind = "arc" | "seoul" | "overseas-stay";
+export type RouteEventKind = "arc" | "home-local" | "overseas-stay";
 export type SceneRole = "korea" | "transit-out" | "overseas-local" | "transit-back";
 
 export type RouteEvent = {
@@ -458,6 +462,42 @@ export function buildRouteStory(
     localized.push({ visit: c, lat, lon, region });
   }
 
+  const home = edits.home;
+  let homeRegionKey: string | null = null;
+  let homeIsKorea = false;
+  if (home) {
+    if (home.regionKey) {
+      homeRegionKey = home.regionKey;
+      homeIsKorea = home.regionKey.startsWith("KR");
+    } else {
+      // Match nearest checklist within 3.5 km first so eBird's official S/P & County identify e.g. Songpa -> KR-11 accurately
+      let bestKey: string | null = null;
+      let bestDist = 3.5;
+      let bestKr = false;
+      for (const item of localized) {
+        const d = haversineKm(home.lat, home.lon, item.lat, item.lon);
+        if (d < bestDist) {
+          bestDist = d;
+          bestKey = item.region.regionKey;
+          bestKr = item.region.isKorea;
+        }
+      }
+      if (bestKey) {
+        homeRegionKey = bestKey;
+        homeIsKorea = bestKr;
+      } else {
+        const resolved = resolveRegionForChecklist({ loc: home.label, lat: home.lat, lon: home.lon }, lang, "summary");
+        homeRegionKey = resolved.regionKey;
+        homeIsKorea = resolved.isKorea;
+      }
+    }
+  }
+  const isHomeArea = (region: ReturnType<typeof resolveRegionForChecklist>, lat: number, lon: number): boolean => {
+    if (!home || !homeRegionKey) return false;
+    if (homeIsKorea) return region.regionKey === homeRegionKey;
+    return haversineKm(home.lat, home.lon, lat, lon) <= 15;
+  };
+
   const monthCounts = new Map<string, number>();
   for (const item of localized) {
     const m = item.visit.date.slice(0, 7);
@@ -507,7 +547,7 @@ export function buildRouteStory(
         lat: region.lat,
         lon: region.lon,
         isKorea: region.isKorea,
-        isSeoul: region.isSeoul,
+        isHomeRegion: isHomeArea(region, item.lat, item.lon),
         isJeju: region.isJeju,
         isOverseas: region.isOverseas,
         startDate: visit.date,
@@ -559,7 +599,7 @@ export function buildRouteStory(
     cur.stayDays = cur.isOverseas
       ? Math.max(activeDates.size, dayDiff(cur.startDate, cur.endDate) + 1)
       : Math.max(1, activeDates.size);
-    if ((cur.isOverseas || (detailMode === "detailed" && !cur.isSeoul)) && cur.checklistCount > 1) {
+    if ((cur.isOverseas || (detailMode === "detailed" && !cur.isHomeRegion)) && cur.checklistCount > 1) {
       cur.lat = activeLatSum / cur.checklistCount;
       cur.lon = activeLonSum / cur.checklistCount;
     }
@@ -567,6 +607,7 @@ export function buildRouteStory(
 
   for (const item of activeLocalized) {
     const { visit, region } = item;
+    const itemIsHome = isHomeArea(region, item.lat, item.lon);
     const prev = stops[stops.length - 1];
     const visitKeys = visit.speciesKeys ?? [];
 
@@ -574,8 +615,11 @@ export function buildRouteStory(
     if (prev) {
       const gap = dayDiff(prev.endDate, visit.date);
       const dist = haversineKm(prev.lat, prev.lon, region.lat, region.lon);
-      if (region.isKorea && prev.isKorea) {
-        if (detailMode === "detailed" && !(region.isSeoul && prev.isSeoul)) {
+      if (itemIsHome && prev.isHomeRegion) {
+        // Group same-day visits inside the user's home region cleanly into one stats-only entry
+        canMerge = prev.endDate === visit.date;
+      } else if (region.isKorea && prev.isKorea) {
+        if (detailMode === "detailed" && !itemIsHome && !prev.isHomeRegion) {
           canMerge =
             (prev.endDate === visit.date && dist <= 2.5) ||
             (gap <= 1 && dist <= 1.0);
@@ -613,7 +657,7 @@ export function buildRouteStory(
         lat: region.lat,
         lon: region.lon,
         isKorea: region.isKorea,
-        isSeoul: region.isSeoul,
+        isHomeRegion: itemIsHome,
         isJeju: region.isJeju,
         isOverseas: region.isOverseas,
         startDate: visit.date,
@@ -628,7 +672,6 @@ export function buildRouteStory(
   }
   flushStop();
 
-  const home = edits.home;
   const firstIsOverseas = stops[0].isOverseas;
   const startFromHome = edits.startFromHome ?? true;
   const customByAfter = new Map<string, CustomStop[]>();
@@ -786,18 +829,18 @@ export function buildRouteStory(
       stop,
     });
 
-    if (stop.isSeoul) {
-      // Seoul: NO route line drawn, counted only in HUD statistics
+    if (stop.isHomeRegion) {
+      // Home region: NO route line drawn, counted only in HUD statistics
       events.push({
-        id: `ev:seoul:${stop.id}`,
-        kind: "seoul",
-        sceneRole: "korea",
+        id: `ev:home-local:${stop.id}`,
+        kind: "home-local",
+        sceneRole: stop.isOverseas ? "overseas-local" : "korea",
         date: stop.startDate,
         endDate: stop.endDate,
         tripIndex,
         color: curColor,
         label: stop.label,
-        subtitle: lang === "ko" ? "서울 기록" : "Seoul visit",
+        subtitle: lang === "ko" ? `${stop.label} 기록` : `${stop.label} visit`,
         from: { lat: home?.lat ?? stop.lat, lon: home?.lon ?? stop.lon, label: home?.label ?? stop.label },
         to: { lat: stop.lat, lon: stop.lon, label: stop.label },
         coords: [[home?.lat ?? stop.lat, toPacificLon(home?.lon ?? stop.lon)]],
@@ -809,16 +852,16 @@ export function buildRouteStory(
         statsCountryLabel: stop.countryLabel,
         statsRegionKey: stop.regionKey,
         statsRegionLabel: stop.label,
-        statsIsKorea: true,
-        statsIsOverseas: false,
+        statsIsKorea: stop.isKorea,
+        statsIsOverseas: stop.isOverseas,
         statsCountVisit: true,
         statsChecklistCount: stop.checklistCount,
         statsSpeciesKeys: stop.speciesKeys,
       });
-      // Leaving Seoul starts from home if home is set
+      // Leaving home region starts from home if home is set
       if (home) {
         anchor = { lat: home.lat, lon: home.lon, label: home.label };
-        anchorIsOverseas = false;
+        anchorIsOverseas = !homeIsKorea;
         resetOsTrip();
       }
     } else if (anchor) {
@@ -939,7 +982,7 @@ export function buildRouteStory(
     }
 
     if (!nextStop) {
-      if (home && edits.endAtHome && !stop.isSeoul && anchor) {
+      if (home && edits.endAtHome && !stop.isHomeRegion && anchor) {
         pushArc(anchor, { lat: home.lat, lon: home.lon, label: home.label }, {
           id: `ev:ret:end`,
           date: stop.endDate,
@@ -971,7 +1014,7 @@ export function buildRouteStory(
       defaultReturn = gap > 21;
     } else if (stop.isKorea && nextStop.isKorea) {
       // Consecutive days at the same non-Seoul Korean place stay there (date ticks up, return home later)
-      const samePlaceConsecutive = !stop.isSeoul && stop.regionKey === nextStop.regionKey && gap <= 1;
+      const samePlaceConsecutive = !stop.isHomeRegion && stop.regionKey === nextStop.regionKey && gap <= 1;
       defaultReturn = stop.endDate !== nextStop.startDate && !samePlaceConsecutive;
     } else {
       // Korea <-> Overseas always returns home unless user toggles direct connection
@@ -981,7 +1024,7 @@ export function buildRouteStory(
     const doReturnHome = override === "home" ? true : override === "stay" ? false : defaultReturn;
 
     if (doReturnHome && home) {
-      if (!stop.isSeoul && anchor) {
+      if (!stop.isHomeRegion && anchor) {
         pushArc(anchor, { lat: home.lat, lon: home.lon, label: home.label }, {
           id: `ev:ret:${tKey}`,
           date: stop.endDate,

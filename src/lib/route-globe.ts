@@ -235,8 +235,8 @@ export function buildGlobeArc3D(
   const sinO = Math.sin(omega);
   const rawSide = cross3(a, b);
   const side = Math.hypot(rawSide[0], rawSide[1], rawSide[2]) > 1e-6 ? norm3(rawSide) : norm3(cross3(a, [0, 1, 0]));
-  const steps = clamp(Math.round(omega * 28), 16, 48);
-  const maxAlt = Math.min(0.32, Math.pow(omega, 1.15) * 0.14 + (isAir ? 0.016 : 0.0025));
+  const steps = clamp(Math.round(omega * 48), 24, 96);
+  const maxAlt = Math.min(0.28, Math.pow(omega, 1.15) * 0.13 + (isAir ? 0.014 : 0.0025));
   const maxBend = Math.min(0.08, omega * 0.14);
 
   const out: Vec3[] = new Array(steps + 1);
@@ -258,7 +258,7 @@ export function buildGlobeArc3D(
     }
     const s = Math.sin(Math.PI * t);
     const latBend = s * maxBend;
-    const alt = s * maxAlt;
+    const alt = Math.pow(Math.max(0, s), 1.3) * maxAlt;
     const bent = norm3([px + side[0] * latBend, py + side[1] * latBend, pz + side[2] * latBend]);
     const r = 1 + alt;
     out[i] = [bent[0] * r, bent[1] * r, bent[2] * r];
@@ -1185,23 +1185,86 @@ export class GlobeRenderer {
     const dotScale = opts.dotScale;
     const lineScale = opts.lineScale;
 
+    const NEAR_DEPTH = 1e-4;
+    const pointDepth = (p: Vec3) =>
+      -((p[0] - basis.C[0]) * basis.F[0] + (p[1] - basis.C[1]) * basis.F[1] + (p[2] - basis.C[2]) * basis.F[2]);
+    const projectRaw = (p: Vec3): [number, number] => {
+      const vx = p[0] - basis.C[0];
+      const vy = p[1] - basis.C[1];
+      const vz = p[2] - basis.C[2];
+      const depth = Math.max(NEAR_DEPTH, -(vx * basis.F[0] + vy * basis.F[1] + vz * basis.F[2]));
+      const ndcX = (vx * basis.R[0] + vy * basis.R[1] + vz * basis.R[2]) / (depth * basis.tanX);
+      const ndcY = (vx * basis.U[0] + vy * basis.U[1] + vz * basis.U[2]) / (depth * basis.tanY);
+      return [(ndcX * 0.5 + 0.5) * basis.width, (0.5 - ndcY * 0.5) * basis.height];
+    };
+
     const strokeVisibleSegments = (pts3: Vec3[]) => {
-      let inRun = false;
+      if (pts3.length < 2) return;
       outCtx.beginPath();
-      for (let k = 0; k < pts3.length; k++) {
-        const pr = projectGlobe3D(pts3[k], basis);
-        if (!pr.visible) {
-          inRun = false;
+      let hasSeg = false;
+      let prevDrawnIdx = -1;
+      for (let k = 0; k < pts3.length - 1; k++) {
+        const p0 = pts3[k];
+        const p1 = pts3[k + 1];
+        const d0 = pointDepth(p0);
+        const d1 = pointDepth(p1);
+        if (d0 <= NEAR_DEPTH && d1 <= NEAR_DEPTH) {
+          prevDrawnIdx = -1;
           continue;
         }
-        if (!inRun) {
-          outCtx.moveTo(pr.sx, pr.sy);
-          inRun = true;
+        const pr0 = d0 > NEAR_DEPTH ? projectGlobe3D(p0, basis) : null;
+        const pr1 = d1 > NEAR_DEPTH ? projectGlobe3D(p1, basis) : null;
+
+        let x0: number;
+        let y0: number;
+        let x1: number;
+        let y1: number;
+        let cont = false;
+
+        if (pr0 && pr1) {
+          if (!pr0.visible && !pr1.visible) {
+            prevDrawnIdx = -1;
+            continue;
+          }
+          x0 = pr0.sx;
+          y0 = pr0.sy;
+          x1 = pr1.sx;
+          y1 = pr1.sy;
+          cont = prevDrawnIdx === k;
+        } else if (pr0 && pr0.visible && d1 <= NEAR_DEPTH) {
+          // Segment leaves front of camera -> clip p1 against camera near plane so arc never vanishes at close zoom!
+          const t = (NEAR_DEPTH - d0) / (d1 - d0);
+          const clip: Vec3 = [
+            p0[0] + (p1[0] - p0[0]) * t,
+            p0[1] + (p1[1] - p0[1]) * t,
+            p0[2] + (p1[2] - p0[2]) * t,
+          ];
+          x0 = pr0.sx;
+          y0 = pr0.sy;
+          [x1, y1] = projectRaw(clip);
+          cont = prevDrawnIdx === k;
+        } else if (pr1 && pr1.visible && d0 <= NEAR_DEPTH) {
+          // Segment enters from behind camera -> clip p0 against camera near plane so incoming flight stays attached!
+          const t = (NEAR_DEPTH - d0) / (d1 - d0);
+          const clip: Vec3 = [
+            p0[0] + (p1[0] - p0[0]) * t,
+            p0[1] + (p1[1] - p0[1]) * t,
+            p0[2] + (p1[2] - p0[2]) * t,
+          ];
+          [x0, y0] = projectRaw(clip);
+          x1 = pr1.sx;
+          y1 = pr1.sy;
         } else {
-          outCtx.lineTo(pr.sx, pr.sy);
+          prevDrawnIdx = -1;
+          continue;
         }
+
+        if (!cont) outCtx.moveTo(x0, y0);
+        outCtx.lineTo(x1, y1);
+        hasSeg = true;
+        prevDrawnIdx = d1 > NEAR_DEPTH && pr1?.visible ? k + 1 : -1;
       }
-      outCtx.stroke();
+      if (hasSeg) outCtx.stroke();
     };
 
     for (let i = 0; i < opts.arcs.length; i++) {
@@ -1377,7 +1440,7 @@ export function buildGlobeFrameDataFromPlan(
         isFinale,
         showHead: !done,
       });
-      if (done && te.ev.stop && !te.ev.stop.isSeoul) {
+      if (done && te.ev.stop && !te.ev.stop.isHomeRegion) {
         dots.push({
           lat: te.ev.stop.lat,
           lon: te.ev.stop.lon,
@@ -1413,7 +1476,7 @@ export function buildGlobeFrameDataFromPlan(
 
 export function buildStaticGlobeFrameData(
   events: RouteEvent[],
-  stops: { lat: number; lon: number; isSeoul: boolean; isOverseas: boolean; regionKey: string; id: string }[],
+  stops: { lat: number; lon: number; isHomeRegion: boolean; isOverseas: boolean; regionKey: string; id: string }[],
   selectedEventId: string | null,
   selectedNodeId: string | null,
 ): { arcs: GlobeArcItem[]; dots: GlobeDotItem[] } {
@@ -1440,7 +1503,7 @@ export function buildStaticGlobeFrameData(
 
   const grouped = new Map<string, { lat: number; lon: number; isOverseas: boolean; visits: number; lastNodeId: string }>();
   for (const s of stops) {
-    if (s.isSeoul) continue;
+    if (s.isHomeRegion) continue;
     const nodeId = `node:${s.id}`;
     const prev = grouped.get(s.regionKey);
     if (!prev) {
@@ -1477,9 +1540,9 @@ export function sampleGlobeCameraFromPlan(
   const finaleStart = plan.introMs + plan.revealMs;
   const finaleFadeU =
     elapsedMs >= finaleStart ? Math.min(1, Math.max(0, (elapsedMs - finaleStart) / Math.max(1, plan.finaleZoomMs))) : 0;
-  // Gentle eased rotation during finale to showcase the 3D globe depth
+  // Keep camera longitude aligned with plan.overview so the 3D globe -> 2D map dissolve stays seamless with no route drift
   const u = finaleFadeU < 0.5 ? 4 * finaleFadeU * finaleFadeU * finaleFadeU : 1 - Math.pow(-2 * finaleFadeU + 2, 3) / 2;
-  const camLon = normalizeLon(cam.pacLon + u * 10);
+  const camLon = normalizeLon(cam.pacLon);
   const camD = zoomToGlobeDistance(cam.zoom, cam.lat, width, height);
   return { camLat: cam.lat, camLon, camD, zoom: cam.zoom, finaleFadeU: u };
 }

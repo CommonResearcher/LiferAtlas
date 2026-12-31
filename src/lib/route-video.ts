@@ -570,32 +570,51 @@ export async function exportRouteVideo(opts: {
       const lFont3 = 8.5 * fontScale;
       const rFont1 = 11.5 * fontScale;
       const rFont2 = 9.5 * fontScale;
-      const wmFont = 9 * Math.min(1.4, fontScale);
+      const brandFont = 6.8 * Math.min(1.3, fontScale);
 
       ctx.save();
-      const bx = 10;
-      const boxW = LOG_W - 20;
+      // Symmetric ~6px inner gap inside the 1080x1920 Reels safe zone (top dead zone 73.3px, side dead zones 13.3px @ 360x640)
+      const bx = 19;
+      const boxW = LOG_W - 38;
       const maxRightW = Math.round(boxW * 0.56);
 
-      ctx.font = `500 ${rFont1}px ${CANVAS_FONT}`;
+      ctx.font = `600 ${rFont1}px ${CANVAS_FONT}`;
       const rw1 = ctx.measureText(rLine1).width;
-      ctx.font = `400 ${rFont2}px ${CANVAS_FONT}`;
+      ctx.font = `500 ${rFont2}px ${CANVAS_FONT}`;
       const rw2 = ctx.measureText(rLine2).width;
       const rw3 = ctx.measureText(rLine3).width;
       const rightColW = Math.min(maxRightW, Math.max(rw1, rw2, rw3, 76 * Math.min(1.3, fontScale)));
 
-      const padY = Math.round(7 * fontScale);
-      const boxH = Math.round(14 + 38 * fontScale);
-      const by = LOG_H - boxH - (18 + Math.round(6 * fontScale));
+      const padY = Math.round(8 * fontScale);
+      const boxH = Math.round(16 + 39 * fontScale);
+      const by = 79;
       const dividerX = bx + boxW - rightColW - 14;
-      const leftMaxW = Math.max(60, dividerX - (bx + 10) - 10);
+      const leftMaxW = Math.max(60, dividerX - (bx + 11) - 10);
 
-      // Single sharp square bottom bar (no border-radius)
-      ctx.fillStyle = isDark ? "rgba(8, 15, 26, 0.74)" : "rgba(255, 255, 255, 0.88)";
-      ctx.fillRect(bx, by, boxW, boxH);
-      ctx.strokeStyle = isDark ? "rgba(255, 255, 255, 0.18)" : "rgba(15, 23, 42, 0.16)";
+      // Sleek LiferAtlas label sits neatly inside the top dead zone just above the safe-zone line
+      ctx.textAlign = "left";
+      ctx.textBaseline = "bottom";
+      ctx.font = `600 ${brandFont}px ${CANVAS_FONT}`;
+      ctx.shadowColor = "rgba(0, 0, 0, 0.55)";
+      ctx.shadowBlur = 4;
+      ctx.fillStyle = isDark || mapStyle === "satellite" ? "rgba(248, 250, 252, 0.86)" : "rgba(15, 23, 42, 0.78)";
+      ctx.fillText("LiferAtlas", bx + 1, by - 4);
+      ctx.shadowColor = "transparent";
+      ctx.shadowBlur = 0;
+
+      // High-contrast crisp HUD card inside safe zone
+      ctx.shadowColor = isDark ? "rgba(0, 0, 0, 0.42)" : "rgba(15, 23, 42, 0.16)";
+      ctx.shadowBlur = 12;
+      ctx.shadowOffsetY = 3;
+      drawRoundedRect(ctx, bx, by, boxW, boxH, 6);
+      ctx.fillStyle = isDark ? "rgba(7, 15, 28, 0.86)" : "rgba(255, 255, 255, 0.93)";
+      ctx.fill();
+      ctx.shadowColor = "transparent";
+      ctx.shadowBlur = 0;
+      ctx.shadowOffsetY = 0;
+      ctx.strokeStyle = isDark ? "rgba(255, 255, 255, 0.28)" : "rgba(15, 23, 42, 0.2)";
       ctx.lineWidth = 1;
-      ctx.strokeRect(bx, by, boxW, boxH);
+      ctx.stroke();
 
       // Subtle vertical hairline divider between left & right columns
       ctx.strokeStyle = dividerColor;
@@ -610,46 +629,39 @@ export async function exportRouteVideo(opts: {
       const rowY2 = by + padY + innerH * (3 / 6);
       const rowY3 = by + padY + innerH * (5 / 6);
 
-      // Left column: date + location + optional overseas trip species/checklists
+      // Left column: date + location + country cumulative species/checklists
       ctx.textAlign = "left";
       ctx.textBaseline = "middle";
       if (subText) {
-        ctx.font = `500 ${lFont1}px ${CANVAS_FONT}`;
+        ctx.font = `600 ${lFont1}px ${CANVAS_FONT}`;
         ctx.fillStyle = mainColor;
-        ctx.fillText(dateText, bx + 10, rowY1, leftMaxW);
-        ctx.font = `400 ${lFont2}px ${CANVAS_FONT}`;
-        ctx.fillText(titleText, bx + 10, rowY2, leftMaxW);
+        ctx.fillText(dateText, bx + 11, rowY1, leftMaxW);
+        ctx.font = `500 ${lFont2}px ${CANVAS_FONT}`;
+        ctx.fillText(titleText, bx + 11, rowY2, leftMaxW);
         ctx.font = `400 ${lFont3}px ${CANVAS_FONT}`;
         ctx.fillStyle = subColor;
-        ctx.fillText(subText, bx + 10, rowY3, leftMaxW);
+        ctx.fillText(subText, bx + 11, rowY3, leftMaxW);
       } else if (titleText) {
-        ctx.font = `500 ${lFont1}px ${CANVAS_FONT}`;
+        ctx.font = `600 ${lFont1}px ${CANVAS_FONT}`;
         ctx.fillStyle = mainColor;
-        ctx.fillText(dateText, bx + 10, by + padY + innerH * 0.3, leftMaxW);
-        ctx.font = `400 ${lFont2}px ${CANVAS_FONT}`;
-        ctx.fillText(titleText, bx + 10, by + padY + innerH * 0.72, leftMaxW);
+        ctx.fillText(dateText, bx + 11, by + padY + innerH * 0.3, leftMaxW);
+        ctx.font = `500 ${lFont2}px ${CANVAS_FONT}`;
+        ctx.fillText(titleText, bx + 11, by + padY + innerH * 0.72, leftMaxW);
       } else {
-        ctx.font = `500 ${lFont1}px ${CANVAS_FONT}`;
+        ctx.font = `600 ${lFont1}px ${CANVAS_FONT}`;
         ctx.fillStyle = mainColor;
-        ctx.fillText(dateText, bx + 10, by + boxH / 2, leftMaxW);
+        ctx.fillText(dateText, bx + 11, by + boxH / 2, leftMaxW);
       }
 
       // Right column: cumulative species / checklists / distance
       ctx.textAlign = "right";
-      ctx.font = `500 ${rFont1}px ${CANVAS_FONT}`;
+      ctx.font = `600 ${rFont1}px ${CANVAS_FONT}`;
       ctx.fillStyle = mainColor;
-      ctx.fillText(rLine1, bx + boxW - 10, rowY1, maxRightW);
-      ctx.font = `400 ${rFont2}px ${CANVAS_FONT}`;
+      ctx.fillText(rLine1, bx + boxW - 11, rowY1, maxRightW);
+      ctx.font = `500 ${rFont2}px ${CANVAS_FONT}`;
       ctx.fillStyle = subColor;
-      ctx.fillText(rLine2, bx + boxW - 10, rowY2, maxRightW);
-      ctx.fillText(rLine3, bx + boxW - 10, rowY3, maxRightW);
-
-      // Watermark right below bottom HUD
-      ctx.textAlign = "right";
-      ctx.textBaseline = "bottom";
-      ctx.font = `400 ${wmFont}px ${CANVAS_FONT}`;
-      ctx.fillStyle = isDark || mapStyle === "satellite" ? "rgba(248,250,252,0.68)" : "rgba(30,41,59,0.56)";
-      ctx.fillText("LiferAtlas", LOG_W - 10, LOG_H - 7);
+      ctx.fillText(rLine2, bx + boxW - 11, rowY2, maxRightW);
+      ctx.fillText(rLine3, bx + boxW - 11, rowY3, maxRightW);
       ctx.restore();
     };
 
@@ -704,28 +716,28 @@ export async function exportRouteVideo(opts: {
         : "";
 
       const mainColor = isDark ? "#f8fafc" : "#1e293b";
-      const subColor = isDark ? "rgba(248, 250, 252, 0.74)" : "rgba(30, 41, 59, 0.72)";
+      const subColor = isDark ? "rgba(248, 250, 252, 0.76)" : "rgba(30, 41, 59, 0.74)";
 
       ctx.save();
       ctx.globalAlpha = fadeU;
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
 
-      // Top letterbox title (year only)
-      ctx.font = `500 ${20 * fontScale}px ${CANVAS_FONT}`;
+      // Top letterbox title (cleanly inside Reels 220px top dead zone & 4:5 Feed crop)
+      ctx.font = `600 ${20 * fontScale}px ${CANVAS_FONT}`;
       ctx.fillStyle = mainColor;
-      ctx.fillText(yearTitle, LOG_W / 2, Math.round(44 + 16 * fontScale));
+      ctx.fillText(yearTitle, LOG_W / 2, Math.round(108 + 8 * fontScale));
 
-      // Bottom letterbox summary
-      const summaryY = LOG_H - Math.round(46 + 18 * fontScale);
+      // Bottom letterbox summary + LiferAtlas brand (cleanly ABOVE Reels 450px bottom dead zone @ y=490)
+      const summaryY = Math.round(452 - 5 * fontScale);
       if (summaryLine) {
-        ctx.font = `400 ${11 * fontScale}px ${CANVAS_FONT}`;
+        ctx.font = `500 ${11 * fontScale}px ${CANVAS_FONT}`;
         ctx.fillStyle = mainColor;
-        ctx.fillText(summaryLine, LOG_W / 2, summaryY, LOG_W - 24);
+        ctx.fillText(summaryLine, LOG_W / 2, summaryY, LOG_W - 36);
       }
-      ctx.font = `400 ${9.5 * Math.min(1.6, fontScale)}px ${CANVAS_FONT}`;
+      ctx.font = `500 ${7 * Math.min(1.3, fontScale)}px ${CANVAS_FONT}`;
       ctx.fillStyle = subColor;
-      ctx.fillText("LiferAtlas", LOG_W / 2, Math.min(LOG_H - 18, summaryY + Math.round(14 * fontScale + 8)));
+      ctx.fillText("LiferAtlas", LOG_W / 2, Math.min(478, summaryY + Math.round(12 * fontScale + 4)));
       ctx.restore();
     };
 
@@ -813,11 +825,11 @@ export async function exportRouteVideo(opts: {
             ctx.lineCap = "round";
             ctx.lineJoin = "round";
             ctx.strokeStyle = te.ev.color;
-            ctx.lineWidth = Math.max(0.4, (done ? 2.8 : 4.2) * lineScale);
-            ctx.globalAlpha = done ? (isFinale ? 0.18 : 0.14) : 0.24;
+            ctx.lineWidth = Math.max(0.4, (done ? (isFinale ? 3.2 : 2.8) : 4.2) * lineScale);
+            ctx.globalAlpha = done ? (isFinale ? 0.25 : 0.14) : 0.24;
             ctx.stroke();
-            ctx.lineWidth = Math.max(0.4, (done ? (isFinale ? 1.15 : 1.05) : 1.65) * lineScale);
-            ctx.globalAlpha = done ? (isFinale ? 0.88 : 0.78) : 0.98;
+            ctx.lineWidth = Math.max(0.4, (done ? (isFinale ? 1.3 : 1.05) : 1.65) * lineScale);
+            ctx.globalAlpha = done ? (isFinale ? 0.94 : 0.78) : 0.98;
             ctx.stroke();
             if (!done) {
               ctx.strokeStyle = "#ffffff";
@@ -828,7 +840,7 @@ export async function exportRouteVideo(opts: {
             ctx.restore();
           }
 
-          if (done && te.ev.stop && !te.ev.stop.isSeoul) {
+          if (done && te.ev.stop && !te.ev.stop.isHomeRegion) {
             const end = te.ev.coords[te.ev.coords.length - 1];
             const [ex, ey] = project(end[0], end[1]);
             ctx.save();
@@ -918,9 +930,10 @@ export async function exportRouteVideo(opts: {
       if (useGlobe && globeRenderer && globeStore) {
         const gCam = sampleGlobeCameraFromPlan(plan, elapsedMs, outW, outH, cam);
         const frameData = buildGlobeFrameDataFromPlan(plan, elapsedMs);
-        // Smoothly dissolve from 3D Globe during travel -> crisp 2D flat overview map at finale
+        // Wait until the 3D globe finishes zooming out to the overview (~58% of finaleZoomMs),
+        // then smoothly dissolve into the 2D flat map at the exact same overview camera so lines never vanish mid-zoom
         const mapBlend =
-          gCam.finaleFadeU <= 0.12 ? 0 : easeInOutCubic(Math.min(1, (gCam.finaleFadeU - 0.12) / 0.68));
+          gCam.finaleFadeU <= 0.56 ? 0 : easeInOutCubic(Math.min(1, (gCam.finaleFadeU - 0.56) / 0.38));
 
         if (mapBlend < 0.999) {
           const detailPatch = globeStore.prepareSyncDetailForCamera(
@@ -953,7 +966,7 @@ export async function exportRouteVideo(opts: {
           const overviewCam: CameraState = {
             lat: plan.overview.lat,
             pacLon: plan.overview.pacLon,
-            zoom: plan.overview.zoom + (1 - mapBlend) * 0.22,
+            zoom: plan.overview.zoom,
           };
           const getGlobeTile = (z: number, wx: number, y: number) => globeStore.getCachedTile(mapStyle, z, wx, y);
           if (mapBlend >= 0.999 || !finale2DCtx || !finale2DCanvas) {
