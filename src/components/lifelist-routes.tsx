@@ -91,7 +91,7 @@ import {
   sliceCoordsProgress,
 } from "../lib/route-playback";
 import type { VideoAbortHandle } from "../lib/video-export";
-import { hotspotUrl } from "./species-detail-parts";
+import { checklistUrl } from "./species-detail-parts";
 import { VideoDurationDialog } from "./video-duration-dialog";
 
 // Detailed country/region breakdown HUD is kept in code and hidden so the 9:16 map stays clean and wide.
@@ -1352,16 +1352,19 @@ export default function LifeListRoutes({
     };
   }, [rangeStopIds, story.stops]);
 
-  const selectedHotspots = useMemo(() => {
+  const selectedChecklists = useMemo(() => {
     if (rangeSelection?.count !== 1) return [];
     const subIds = new Set(story.stops[rangeSelection.startIdx].subIds);
-    const places = new Map<string, string>();
+    const links = new Map<string, string>();
     for (const visit of filteredChecklists) {
       if (!subIds.has(visit.subId)) continue;
-      const url = hotspotUrl(visit.locId);
-      if (url) places.set(url, visit.loc || visit.locId || url);
+      const url = checklistUrl(visit.subId);
+      if (url) {
+        const when = [visit.date, visit.time].filter(Boolean).join(" ");
+        links.set(url, [visit.loc, when, visit.subId].filter(Boolean).join(" · "));
+      }
     }
-    return [...places];
+    return [...links];
   }, [rangeSelection, story.stops, filteredChecklists]);
 
   const handleSelectRangeStop = (stopId: string) => {
@@ -2348,10 +2351,10 @@ export default function LifeListRoutes({
               );
             })}
           </div>
-          {selectedHotspots.length > 0 && (
-            <div className="routes-hotspots">
-              <strong>{L("eBird 핫스팟", "eBird hotspots")}</strong>
-              {selectedHotspots.map(([url, name]) => (
+          {selectedChecklists.length > 0 && (
+            <div className="routes-checklists">
+              <strong>{L("eBird 체크리스트", "eBird checklists")}</strong>
+              {selectedChecklists.map(([url, name]) => (
                 <a key={url} href={url} target="_blank" rel="noopener noreferrer">
                   {name}
                   <ExternalLink size={14} aria-hidden="true" />

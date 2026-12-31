@@ -6698,7 +6698,7 @@ dialog.bird-preview {
   font-weight: 400;
   color: #475569;
 }
-.routes-hotspots {
+.routes-checklists {
   flex: none;
   max-height: 30%;
   overflow-y: auto;
@@ -6707,7 +6707,7 @@ dialog.bird-preview {
   background: var(--atlas-accent-wash);
   font-size: 0.8rem;
 }
-.routes-hotspots a {
+.routes-checklists a {
   display: flex;
   align-items: center;
   gap: 6px;
@@ -6716,7 +6716,7 @@ dialog.bird-preview {
   text-decoration: underline;
   overflow-wrap: anywhere;
 }
-.routes-hotspots svg { flex: none; }
+.routes-checklists svg { flex: none; }
 .routes-range-bar {
   flex: none;
   display: flex;
