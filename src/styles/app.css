@@ -5509,6 +5509,7 @@ dialog.bird-preview {
 }
 .routes-mobile-switch {
   display: flex;
+  align-items: center;
   gap: 6px;
   padding: 8px 10px;
   background: var(--atlas-surface);
@@ -5517,17 +5518,36 @@ dialog.bird-preview {
 }
 .routes-mobile-switch button {
   flex: 1;
-  min-height: 34px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 32px;
   padding: 5px 10px;
   font-size: 0.8125rem;
+  font-weight: 400;
+  border-radius: 2px;
   background: #fff;
   color: var(--atlas-muted);
-  border-color: var(--atlas-line);
+  border: 1px solid var(--atlas-line);
+  white-space: nowrap;
 }
 .routes-mobile-switch button[aria-selected="true"] {
   background: var(--atlas-accent);
   color: #fff;
   border-color: transparent;
+}
+.routes-mobile-switch button.routes-mobile-save-btn {
+  flex: 0 0 auto;
+  min-width: 78px;
+}
+.routes-mobile-switch button.routes-video-btn {
+  background: #eef2ff;
+  border-color: #c7d2fe;
+  color: #3730a3;
+}
+.routes-desktop-save-btn {
+  display: none;
 }
 .routes-split {
   flex: 1;
@@ -5563,6 +5583,9 @@ dialog.bird-preview {
   .routes-mobile-switch {
     display: none;
   }
+  .routes-desktop-save-btn {
+    display: inline-flex;
+  }
   .routes-split {
     display: grid;
     grid-template-columns: minmax(340px, 430px) minmax(0, 1fr);
@@ -5588,28 +5611,92 @@ dialog.bird-preview {
   cursor: crosshair !important;
 }
 
-.routes-setup-box {
+/* Sharp eBird-style Top Header Bar */
+.routes-topbar {
   flex: none;
-  padding: 10px 12px;
-  border-bottom: 1px solid var(--atlas-line);
-  background: var(--atlas-surface);
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.routes-home-row {
+  position: relative;
+  z-index: 1050;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 6px 8px;
+  gap: 6px 10px;
+  padding: 7px 12px;
+  background: var(--atlas-surface);
+  border-bottom: 1px solid var(--atlas-line);
 }
+.routes-tb-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.routes-tb-home {
+  position: relative;
+  flex-wrap: wrap;
+}
+.routes-tb-month {
+  gap: 4px;
+}
+.routes-tb-month select {
+  height: 26px;
+  border-radius: 2px;
+  font-size: 0.75rem;
+  font-weight: 400;
+  padding: 0 24px 0 8px;
+  border: 1px solid var(--atlas-line);
+  background-color: #fff;
+  color: var(--atlas-ink);
+}
+.routes-tb-right {
+  margin-left: auto;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.routes-settings-anchor {
+  position: relative;
+}
+.routes-popover {
+  position: absolute;
+  top: calc(100% + 4px);
+  z-index: 1200;
+  background: #fff;
+  border: 1px solid #94a3b8;
+  border-radius: 2px;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.16);
+}
+.routes-settings-popover {
+  right: 0;
+  width: min(320px, calc(100vw - 24px));
+  padding: 10px 12px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.routes-settings-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--atlas-line);
+}
+.routes-settings-head strong {
+  font-size: 0.78125rem;
+  font-weight: 400;
+  color: var(--atlas-ink);
+}
+.routes-reupload-bar {
+  flex: none;
+  padding: 8px 12px 0;
+  background: #fff;
+}
+
 .routes-home-info {
   display: flex;
   align-items: center;
   gap: 5px;
   min-width: 0;
-  font-size: 0.8125rem;
+  font-size: 0.78125rem;
   color: var(--atlas-ink);
 }
 .routes-home-info svg {
@@ -5621,10 +5708,11 @@ dialog.bird-preview {
   flex: none;
 }
 .routes-home-info strong {
+  font-weight: 400;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  max-width: 165px;
+  max-width: 150px;
 }
 .routes-home-actions {
   display: flex;
@@ -5635,9 +5723,9 @@ dialog.bird-preview {
 .routes-mini-btn {
   min-height: 26px;
   padding: 3px 8px;
-  font-size: 0.75rem;
-  font-weight: 600;
-  border-radius: 7px;
+  font-size: 0.73rem;
+  font-weight: 400;
+  border-radius: 2px;
   gap: 4px;
   background: #fff;
   color: var(--atlas-ink);
@@ -5654,28 +5742,27 @@ dialog.bird-preview {
   color: var(--atlas-muted);
 }
 .routes-mini-btn.is-active {
-  background: var(--atlas-accent-soft);
-  border-color: var(--atlas-accent-border);
-  color: var(--atlas-accent-ink);
+  background: var(--atlas-accent);
+  border-color: var(--atlas-accent);
+  color: #fff;
 }
 .routes-home-menu {
-  max-height: 180px;
+  left: 0;
+  width: min(320px, calc(100vw - 24px));
+  max-height: 220px;
   overflow-y: auto;
-  background: #fff;
-  border: 1px solid var(--atlas-line);
-  border-radius: 8px;
   padding: 4px;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 1px;
 }
 .routes-home-menu button {
   justify-content: space-between;
   padding: 6px 8px;
   border: none;
-  border-radius: 6px;
+  border-radius: 2px;
   font-size: 0.78125rem;
-  font-weight: 500;
+  font-weight: 400;
   text-align: left;
   background: transparent;
 }
@@ -5734,11 +5821,11 @@ dialog.bird-preview {
   align-items: center;
   gap: 3px;
   font-size: 0.6875rem;
-  font-weight: 600;
+  font-weight: 400;
   color: #15803d;
   background: #f0fdf4;
   border: 1px solid #bbf7d0;
-  border-radius: 999px;
+  border-radius: 2px;
   padding: 2px 7px;
   white-space: nowrap;
   flex: none;
@@ -5746,17 +5833,33 @@ dialog.bird-preview {
 
 .routes-action-bar {
   flex: none;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 8px 12px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  padding: 8px 10px;
   border-bottom: 1px solid var(--atlas-line);
   background: #fff;
 }
-.routes-generate-btn {
-  flex: 1;
+.routes-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  height: 36px;
   min-height: 36px;
-  font-size: 0.875rem;
+  padding: 0 12px;
+  border-radius: 2px;
+  font-size: 0.8125rem;
+  font-weight: 400;
+  white-space: nowrap;
+}
+.routes-generate-btn:disabled {
+  background: #e2e8f0;
+  border-color: #cbd5e1;
+  color: #64748b;
+  opacity: 1;
+  cursor: default;
 }
 .routes-stats-bar {
   flex: none;
@@ -5769,7 +5872,7 @@ dialog.bird-preview {
   border-bottom: 1px solid var(--atlas-accent-line);
   color: var(--atlas-accent-ink);
   font-size: 0.75rem;
-  font-weight: 700;
+  font-weight: 400;
   font-variant-numeric: tabular-nums;
 }
 .routes-stats-bar span {
@@ -5802,6 +5905,42 @@ dialog.bird-preview {
   padding: 10px 10px 24px;
   display: flex;
   flex-direction: column;
+  gap: 10px;
+}
+.routes-trip-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.routes-trip-group.is-linked {
+  position: relative;
+  padding-left: 9px;
+  border-left: 3px solid var(--trip-color, var(--atlas-accent));
+}
+.routes-trip-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 1px 0 2px;
+}
+.routes-trip-group-meta {
+  font-size: 0.7rem;
+  font-weight: 400;
+  color: var(--atlas-muted);
+  font-variant-numeric: tabular-nums;
+}
+.routes-unblock-btn {
+  min-height: 20px;
+  padding: 1px 6px;
+  font-size: 0.6875rem;
+  font-weight: 400;
+  color: var(--atlas-muted);
+}
+.routes-trip-group-items {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
 }
 .routes-entry {
   display: flex;
@@ -5812,7 +5951,7 @@ dialog.bird-preview {
   align-items: center;
   gap: 8px;
   padding: 7px 9px;
-  border-radius: 9px;
+  border-radius: 2px;
   border: 1px solid var(--atlas-line);
   background: #fff;
   cursor: pointer;
@@ -5821,9 +5960,13 @@ dialog.bird-preview {
 .routes-item:hover {
   background: #f8fafc;
 }
-.routes-item.is-selected {
+.routes-item.is-selected,
+.routes-item.is-range-selected {
   border-color: var(--atlas-accent);
   background: var(--atlas-accent-wash);
+}
+.routes-item.is-range-selected {
+  box-shadow: inset 2px 0 0 var(--atlas-accent);
 }
 .routes-item.is-home-start,
 .routes-item.is-home-return,
@@ -5839,10 +5982,44 @@ dialog.bird-preview {
   background: #fffbeb;
   border-color: #fde68a;
 }
+.routes-item.is-photo {
+  background: #f0f9ff;
+  border-color: #bae6fd;
+  cursor: default;
+}
+.routes-item.is-photo-hide {
+  background: #f8fafc;
+  border-color: #cbd5e1;
+  border-style: dashed;
+}
+.routes-photo-thumb {
+  width: 24px;
+  height: 24px;
+  object-fit: cover;
+  border-radius: 2px;
+  display: block;
+}
+.routes-kind-pill.is-photo {
+  background: #0284c7;
+  color: #fff;
+}
+.routes-photo-picker-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.routes-photo-draft-preview {
+  width: 44px;
+  height: 44px;
+  object-fit: cover;
+  border-radius: 2px;
+  border: 1px solid var(--atlas-line);
+  flex: none;
+}
 .routes-item-icon {
   width: 24px;
   height: 24px;
-  border-radius: 999px;
+  border-radius: 2px;
   display: grid;
   place-items: center;
   flex: none;
@@ -5884,7 +6061,7 @@ dialog.bird-preview {
 }
 .routes-item-title strong {
   font-size: 0.8125rem;
-  font-weight: 600;
+  font-weight: 400;
   color: var(--atlas-ink);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -5893,19 +6070,19 @@ dialog.bird-preview {
 .routes-iata-pill {
   flex: none;
   font-size: 0.65rem;
-  font-weight: 800;
+  font-weight: 400;
   letter-spacing: 0.03em;
   padding: 1px 5px;
-  border-radius: 4px;
+  border-radius: 2px;
   background: #4338ca;
   color: #fff;
 }
 .routes-kind-pill {
   flex: none;
   font-size: 0.65rem;
-  font-weight: 700;
+  font-weight: 400;
   padding: 1px 5px;
-  border-radius: 4px;
+  border-radius: 2px;
   background: #f59e0b;
   color: #fff;
 }
@@ -5927,6 +6104,22 @@ dialog.bird-preview {
   align-items: center;
   gap: 2px;
   flex: none;
+}
+.routes-item-action-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+}
+.routes-icon-action {
+  min-height: 20px;
+  width: 22px;
+  padding: 2px;
+  justify-content: center;
+}
+.routes-icon-action:hover:enabled {
+  background: rgba(148, 163, 184, 0.16);
+  color: var(--atlas-ink);
 }
 
 .routes-overnight-strip {
@@ -5972,9 +6165,9 @@ dialog.bird-preview {
 .routes-mode-chip {
   min-height: 22px;
   padding: 2px 7px;
-  border-radius: 999px;
+  border-radius: 2px;
   font-size: 0.6875rem;
-  font-weight: 700;
+  font-weight: 400;
   gap: 4px;
   border: 1px solid #cbd5e1;
   background: #f8fafc;
@@ -5997,9 +6190,9 @@ dialog.bird-preview {
 .routes-add-chip {
   min-height: 22px;
   padding: 2px 7px;
-  border-radius: 999px;
+  border-radius: 2px;
   font-size: 0.6875rem;
-  font-weight: 600;
+  font-weight: 400;
   gap: 3px;
   background: #fff;
   color: var(--atlas-muted);
@@ -6016,7 +6209,7 @@ dialog.bird-preview {
 .routes-insert-card {
   margin: 4px 0 6px 12px;
   padding: 9px;
-  border-radius: 10px;
+  border-radius: 2px;
   border: 1px solid var(--atlas-accent-border);
   background: #f8fbfe;
   display: flex;
@@ -6113,6 +6306,7 @@ dialog.bird-preview {
   gap: 6px;
 }
 .routes-map-controls .tab-icon-btn {
+  border-radius: 2px;
   background: rgba(255, 255, 255, 0.94);
   box-shadow: 0 2px 8px rgba(15, 34, 48, 0.16);
 }
@@ -6147,8 +6341,8 @@ dialog.bird-preview {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 7px 10px 7px 12px;
-  border-radius: 999px;
+  padding: 6px 10px 6px 12px;
+  border-radius: 2px;
   background: #1e293b;
   color: #fff;
   font-size: 0.8125rem;
@@ -6165,7 +6359,7 @@ dialog.bird-preview {
   min-height: 24px;
   padding: 2px 9px;
   font-size: 0.75rem;
-  border-radius: 999px;
+  border-radius: 2px;
   border: 1px solid rgba(255, 255, 255, 0.35);
   background: rgba(255, 255, 255, 0.14);
   color: #fff;
@@ -6339,29 +6533,29 @@ dialog.bird-preview {
   display: inline-flex;
   align-items: center;
   border: 1px solid var(--atlas-line);
-  border-radius: 6px;
+  border-radius: 2px;
   overflow: hidden;
   background: #fff;
   flex: none;
 }
 .routes-view-toggle button {
-  min-height: 24px;
-  padding: 2px 7px;
+  min-height: 26px;
+  padding: 2px 9px;
   gap: 4px;
   border: 0;
   border-radius: 0;
   background: transparent;
   color: var(--atlas-muted);
-  font-size: 0.7rem;
-  font-weight: 600;
+  font-size: 0.73rem;
+  font-weight: 400;
   line-height: 1;
 }
 .routes-view-toggle button + button {
   border-inline-start: 1px solid var(--atlas-line);
 }
 .routes-view-toggle button[aria-pressed="true"] {
-  background: var(--atlas-accent-soft);
-  color: var(--atlas-accent-ink);
+  background: var(--atlas-accent);
+  color: #fff;
   filter: none;
 }
 .routes-reupload-note {
@@ -6370,11 +6564,11 @@ dialog.bird-preview {
   justify-content: space-between;
   gap: 8px;
   padding: 6px 8px;
-  border-radius: 7px;
+  border-radius: 2px;
   background: #fffbeb;
   border: 1px solid #fde68a;
   font-size: 0.71875rem;
-  font-weight: 600;
+  font-weight: 400;
   color: #92400e;
   line-height: 1.35;
 }
@@ -6387,7 +6581,7 @@ dialog.bird-preview {
   align-items: center;
   gap: 6px;
   font-size: 0.75rem;
-  font-weight: 600;
+  font-weight: 400;
   color: var(--atlas-muted);
   cursor: pointer;
 }
@@ -6400,14 +6594,9 @@ dialog.bird-preview {
 }
 .routes-style-sliders {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px 10px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 12px;
   padding-top: 2px;
-}
-@media (max-width: 380px) {
-  .routes-style-sliders {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
 }
 .routes-slider-field {
   display: flex;
@@ -6423,7 +6612,7 @@ dialog.bird-preview {
 }
 .routes-slider-head label {
   font-size: 0.71875rem;
-  font-weight: 600;
+  font-weight: 400;
   color: var(--atlas-muted);
   white-space: nowrap;
 }
@@ -6436,7 +6625,7 @@ dialog.bird-preview {
   border: 0;
   background: transparent;
   font-size: 0.6875rem;
-  font-weight: 600;
+  font-weight: 400;
   font-variant-numeric: tabular-nums;
   color: var(--atlas-muted);
   cursor: pointer;
@@ -6459,8 +6648,12 @@ dialog.bird-preview {
 }
 .routes-video-btn {
   background: #eef2ff;
-  border-color: #c7d2fe;
-  color: #4338ca;
+  border: 1px solid #c7d2fe;
+  color: #3730a3;
+}
+.routes-video-btn:hover:enabled {
+  background: #e0e7ff;
+  border-color: #a5b4fc;
 }
 .routes-item.is-seoul {
   background: #f8fafc;
@@ -6495,8 +6688,39 @@ dialog.bird-preview {
   border-bottom: 1px solid var(--atlas-line);
   background: #f8fafc;
   font-size: 0.75rem;
-  font-weight: 600;
+  font-weight: 400;
   color: #475569;
+}
+.routes-range-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--atlas-accent-border);
+  background: var(--atlas-accent-wash);
+  font-size: 0.75rem;
+  font-weight: 400;
+  color: var(--atlas-accent-ink);
+  font-variant-numeric: tabular-nums;
+}
+.routes-range-info {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.routes-range-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+.routes-range-apply-btn {
+  background: var(--atlas-accent);
+  border-color: var(--atlas-accent);
+  color: #fff;
 }
 .routes-restore-btn {
   color: var(--atlas-accent-ink);
@@ -6512,11 +6736,12 @@ dialog.bird-preview {
   color: #fff;
 }
 
-/* 9:16 smartphone frame preview & HUD overlays */
+/* Aspect-ratio preview frame & HUD overlays */
 .routes-stage-wrap {
   position: relative;
   width: 100%;
   height: 100%;
+  container-type: size;
   display: grid;
   place-items: center;
   padding: 12px;
@@ -6528,13 +6753,14 @@ dialog.bird-preview {
 }
 .routes-phone-frame {
   position: relative;
-  height: 100%;
+  width: min(100cqw, calc(100cqh * var(--routes-aspect-num, 0.5625)));
   max-width: 100%;
-  aspect-ratio: 9 / 16;
-  border-radius: 18px;
+  max-height: 100%;
+  aspect-ratio: var(--routes-aspect, 9 / 16);
+  border-radius: 2px;
   overflow: hidden;
   background: #08111e;
-  box-shadow: 0 12px 34px rgba(15, 23, 42, 0.28), 0 0 0 1px rgba(15, 23, 42, 0.14);
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.24), 0 0 0 1px rgba(15, 23, 42, 0.18);
 }
 .routes-panel[data-dark-sat="true"] .routes-map-canvas .leaflet-container {
   background: #08111e;
@@ -6547,9 +6773,9 @@ dialog.bird-preview {
 }
 .routes-hud-top-wrap {
   position: absolute;
-  left: 5.3%;
-  right: 5.3%;
-  top: 12.4%;
+  left: var(--routes-hud-inset-x, 8.15%);
+  right: var(--routes-hud-inset-x, 8.15%);
+  top: var(--routes-hud-inset-y, 13.96%);
   z-index: 820;
   pointer-events: none;
   font-family: var(--routes-hud-font, var(--atlas-font));
@@ -6559,8 +6785,8 @@ dialog.bird-preview {
   left: 1px;
   bottom: calc(100% + 4px);
   font-family: var(--routes-hud-display-font, var(--routes-hud-font, var(--atlas-font)));
-  font-size: calc(0.45rem * min(1.3, var(--routes-font-scale, 1)));
-  font-weight: 600;
+  font-size: calc(8.5px * min(1.3, var(--routes-font-scale, 1)));
+  font-weight: 400;
   letter-spacing: 0.03em;
   line-height: 1.1;
   color: rgba(15, 23, 42, 0.78);
@@ -6571,7 +6797,7 @@ dialog.bird-preview {
   text-shadow: 0 1px 4px rgba(0, 0, 0, 0.65);
 }
 .routes-hud-bottom {
-  border-radius: 6px;
+  border-radius: 2px;
   padding: calc(7px * var(--routes-font-scale, 1)) calc(10px * var(--routes-font-scale, 1));
   background: rgba(255, 255, 255, 0.93);
   border: 1px solid rgba(15, 23, 42, 0.2);
@@ -6591,15 +6817,15 @@ dialog.bird-preview {
   gap: 1px;
 }
 .routes-hud-bottom-left strong {
-  font-size: calc(0.76rem * var(--routes-font-scale, 1));
-  font-weight: 600;
+  font-size: calc(13px * var(--routes-font-scale, 1));
+  font-weight: 400;
   color: #1e293b;
   line-height: 1.25;
 }
 .routes-hud-bottom-left span {
   font-family: var(--routes-hud-display-font, var(--routes-hud-font, var(--atlas-font)));
-  font-size: calc(0.68rem * var(--routes-font-scale, 1));
-  font-weight: 500;
+  font-size: calc(11.5px * var(--routes-font-scale, 1));
+  font-weight: 400;
   color: #1e293b;
   line-height: 1.25;
   overflow: hidden;
@@ -6607,7 +6833,7 @@ dialog.bird-preview {
   white-space: nowrap;
 }
 .routes-hud-bottom-left small {
-  font-size: calc(0.625rem * var(--routes-font-scale, 1));
+  font-size: calc(10px * var(--routes-font-scale, 1));
   font-weight: 400;
   color: rgba(30, 41, 59, 0.76);
   line-height: 1.25;
@@ -6627,16 +6853,16 @@ dialog.bird-preview {
   white-space: nowrap;
 }
 .routes-hud-bottom-right strong {
-  font-size: calc(0.78rem * var(--routes-font-scale, 1));
-  font-weight: 600;
+  font-size: calc(13.5px * var(--routes-font-scale, 1));
+  font-weight: 400;
   color: #1e293b;
   line-height: 1.25;
 }
 .routes-hud-bottom-right span,
 .routes-hud-bottom-right em {
   font-style: normal;
-  font-size: calc(0.65rem * var(--routes-font-scale, 1));
-  font-weight: 500;
+  font-size: calc(11px * var(--routes-font-scale, 1));
+  font-weight: 400;
   color: rgba(30, 41, 59, 0.76);
   line-height: 1.25;
 }
@@ -6657,6 +6883,19 @@ dialog.bird-preview {
 }
 .routes-panel[data-dark-sat="true"] .routes-hud-bottom-right {
   border-left-color: rgba(255, 255, 255, 0.14);
+}
+.routes-hud-photo {
+  position: absolute;
+  left: var(--routes-hud-inset-x, 8.15%);
+  bottom: max(var(--routes-photo-bottom, 25.94%), 58px);
+  z-index: 815;
+  max-width: 34%;
+  max-height: 24%;
+  pointer-events: none;
+}
+.routes-phone-frame[data-aspect="16:9"] .routes-hud-photo {
+  max-width: 26%;
+  max-height: 38%;
 }
 .routes-phone-frame.is-full {
   width: 100%;
@@ -6867,71 +7106,83 @@ dialog.bird-preview {
 .routes-finale-top {
   top: 16.5%;
 }
+.routes-phone-frame:not([data-aspect="9:16"]) .routes-finale-top {
+  top: 7%;
+}
 .routes-finale-top strong {
   font-family: var(--routes-hud-display-font, var(--routes-hud-font, var(--atlas-font)));
-  font-size: calc(1.25rem * var(--routes-font-scale, 1));
-  font-weight: 500;
+  font-size: calc(23px * var(--routes-font-scale, 1));
+  font-weight: 400;
   letter-spacing: 0.02em;
   line-height: 1.2;
 }
 .routes-finale-top span {
-  font-size: calc(0.6875rem * var(--routes-font-scale, 1));
+  font-size: calc(12px * var(--routes-font-scale, 1));
   font-weight: 400;
   opacity: 0.76;
 }
 .routes-finale-bottom {
   bottom: 25.2%;
 }
+.routes-phone-frame:not([data-aspect="9:16"]) .routes-finale-bottom {
+  bottom: 13%;
+}
 .routes-finale-bottom span {
-  font-size: calc(0.72rem * var(--routes-font-scale, 1));
+  font-size: calc(12.5px * var(--routes-font-scale, 1));
   font-weight: 400;
   padding: 0 12px;
   line-height: 1.35;
 }
 .routes-finale-bottom small {
   font-family: var(--routes-hud-display-font, var(--routes-hud-font, var(--atlas-font)));
-  font-size: calc(0.46rem * min(1.3, var(--routes-font-scale, 1)));
-  font-weight: 500;
+  font-size: calc(8px * min(1.3, var(--routes-font-scale, 1)));
+  font-weight: 400;
   opacity: 0.74;
 }
 
 .routes-font-row {
   display: flex;
-  align-items: center;
-  gap: 8px;
-  padding-top: 2px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 5px;
+  padding-top: 4px;
+  border-top: 1px solid var(--atlas-line);
 }
 .routes-font-label {
-  flex: none;
   font-size: 0.72rem;
-  font-weight: 600;
-  color: #475569;
+  font-weight: 400;
+  color: var(--atlas-muted);
+}
+.routes-aspect-pills {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
 }
 .routes-font-pills {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 4px;
-  min-width: 0;
 }
 .routes-font-pill {
-  border: 1px solid rgba(148, 163, 184, 0.45);
-  background: rgba(255, 255, 255, 0.85);
-  color: #334155;
-  border-radius: 999px;
-  padding: 2px 8px;
-  font-size: 0.7rem;
-  font-weight: 500;
-  line-height: 1.45;
+  border: 1px solid var(--atlas-line);
+  background: #fff;
+  color: var(--atlas-ink);
+  border-radius: 2px;
+  padding: 4px 6px;
+  font-size: 0.72rem;
+  font-weight: 400;
+  line-height: 1.3;
   cursor: pointer;
+  text-align: center;
   transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
 }
 .routes-font-pill:hover {
   border-color: #64748b;
-  color: #0f172a;
+  background: #f8fafc;
 }
 .routes-font-pill.is-active {
-  background: #1d4f7a;
-  border-color: #1d4f7a;
+  background: var(--atlas-accent);
+  border-color: var(--atlas-accent);
   color: #ffffff;
 }
 .routes-panel[data-dark-sat="true"] .routes-finale-top,
@@ -6948,17 +7199,17 @@ dialog.bird-preview {
   display: flex;
   align-items: center;
   gap: 7px;
-  padding: 6px 8px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.92);
-  border: 1px solid rgba(203, 213, 225, 0.9);
+  padding: 5px 7px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.94);
+  border: 1px solid rgba(148, 163, 184, 0.85);
   box-shadow: 0 2px 10px rgba(15, 23, 42, 0.16);
 }
 .routes-play-btn {
-  width: 28px;
-  height: 28px;
+  width: 26px;
+  height: 26px;
   padding: 0;
-  border-radius: 999px;
+  border-radius: 2px;
   background: var(--atlas-accent);
   color: #fff;
   border: none;
