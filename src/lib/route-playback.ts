@@ -111,7 +111,15 @@ function fitCameraToPoints(
   points: [number, number][],
   logicalW: number,
   logicalH: number,
-  opts?: { padX?: number; padY?: number; minZoom?: number; maxZoom?: number; minSpan?: number; fallback?: CameraState },
+  opts?: {
+    padX?: number;
+    padY?: number;
+    centerYRatio?: number;
+    minZoom?: number;
+    maxZoom?: number;
+    minSpan?: number;
+    fallback?: CameraState;
+  },
 ): CameraState {
   let minMx = Infinity;
   let maxMx = -Infinity;
@@ -134,15 +142,19 @@ function fitCameraToPoints(
   const minSpan = opts?.minSpan ?? 0.004;
   const spanX = Math.max(minSpan, maxMx - minMx);
   const spanY = Math.max(minSpan, maxMy - minMy);
-  const availW = logicalW * (opts?.padX ?? 0.78);
-  const availH = logicalH * (opts?.padY ?? 0.72);
+  const availW = logicalW * (opts?.padX ?? 0.72);
+  const availH = logicalH * (opts?.padY ?? 0.46);
   const zoomX = Math.log2(availW / (spanX * 256));
   const zoomY = Math.log2(availH / (spanY * 256));
   const minZ = opts?.minZoom ?? 0.9;
   const maxZ = opts?.maxZoom ?? 9.2;
   const zoom = Math.max(minZ, Math.min(maxZ, Math.min(zoomX, zoomY)));
+  // Shift camera slightly north when centerYRatio > 0.5 so routes sit cleanly BELOW the top Reels-safe HUD box
+  const worldPx = 256 * Math.pow(2, zoom);
+  const shiftDownPx = ((opts?.centerYRatio ?? 0.5) - 0.5) * logicalH;
+  const shiftedMy = Math.max(0.02, Math.min(0.98, centerMy - shiftDownPx / worldPx));
   return {
-    lat: mercYToLat(centerMy),
+    lat: mercYToLat(shiftedMy),
     pacLon: mercXToLon(centerMx),
     zoom,
   };
@@ -199,7 +211,7 @@ export function buildPlaybackPlan(
   const allPts: [number, number][] = [];
   if (home) allPts.push([home.lat, toPacificLon(home.lon)]);
   for (const s of story.stops) {
-    if (s.isSeoul) continue;
+    if (s.isHomeRegion) continue;
     allPts.push([s.lat, toPacificLon(s.lon)]);
   }
   for (const ev of events) {
@@ -207,25 +219,27 @@ export function buildPlaybackPlan(
     for (const pt of ev.coords) allPts.push(pt);
   }
   const overview = fitCameraToPoints(allPts, logicalW, logicalH, {
-    padX: 0.88,
-    padY: 0.58,
+    padX: 0.80,
+    padY: 0.38,
+    centerYRatio: 0.49,
     minZoom: 0.85,
     maxZoom: 9.0,
     fallback: { lat: home?.lat ?? 36.3, pacLon: toPacificLon(home?.lon ?? 127.8), zoom: 6.4 },
   });
 
-  // Korea overview camera
+  // Korea overview camera (framed below top Reels-safe HUD box and above bottom Reels caption zone)
   const krPts: [number, number][] = [];
   if (home) krPts.push([home.lat, toPacificLon(home.lon)]);
   for (const s of story.stops) {
-    if (s.isKorea && !s.isSeoul) krPts.push([s.lat, toPacificLon(s.lon)]);
+    if (s.isKorea && !s.isHomeRegion) krPts.push([s.lat, toPacificLon(s.lon)]);
   }
   const koreaOverview = fitCameraToPoints(krPts, logicalW, logicalH, {
-    padX: 0.76,
-    padY: 0.68,
-    minZoom: 5.8,
-    maxZoom: 7.4,
-    fallback: { lat: 36.35, pacLon: 127.85, zoom: 6.5 },
+    padX: 0.70,
+    padY: 0.46,
+    centerYRatio: 0.535,
+    minZoom: 5.5,
+    maxZoom: 7.2,
+    fallback: { lat: 36.35, pacLon: 127.85, zoom: 6.3 },
   });
 
   // Group contiguous events by SceneRole
@@ -373,8 +387,9 @@ export function buildPlaybackPlan(
         }
       }
       scene.cam = fitCameraToPoints(pts, logicalW, logicalH, {
-        padX: 0.72,
-        padY: 0.64,
+        padX: 0.68,
+        padY: 0.46,
+        centerYRatio: 0.535,
         minZoom: 2.2,
         maxZoom: detailMode === "detailed" ? 11.8 : 9.6,
         minSpan: detailMode === "detailed" ? 0.0006 : 0.002,
@@ -389,8 +404,9 @@ export function buildPlaybackPlan(
         pts.push([ev.to.lat, toPacificLon(ev.to.lon)]);
       }
       scene.cam = fitCameraToPoints(pts, logicalW, logicalH, {
-        padX: 0.80,
-        padY: 0.66,
+        padX: 0.74,
+        padY: 0.48,
+        centerYRatio: 0.525,
         minZoom: 0.95,
         maxZoom: 6.2,
         fallback: overview,
@@ -493,7 +509,7 @@ export function buildPlaybackPlan(
         const ev = scene.events[ei];
         const frac = n > 1 ? ei / (n - 1) : 0;
         const sMs = drawStartMs + frac * maxStartOffset;
-        const isStayPulse = ev.kind === "overseas-stay" || ev.kind === "seoul";
+        const isStayPulse = ev.kind === "overseas-stay" || ev.kind === "home-local";
         const evDur = isStayPulse ? Math.min(160, drawDur) : drawDur;
         const eMs = Math.min(endMs, sMs + evDur);
         timedEvents.push({
@@ -603,7 +619,15 @@ export function buildPlaybackPlan(
     const bell = Math.sin(rawU * Math.PI);
     const zoom = linZ + Math.min(0, cruiseZ - linZ) * bell;
 
-    return { lat, pacLon, zoom };
+    // Subtle downward visual offset matching local scenes so the flying head stays below the top HUD box
+    const shiftWeight =
+      (legIdx === 0 && prevSceneCam && rawU < 0.22 ? easeInOutCubic(rawU / 0.22) : 1) *
+      (legIdx === legs.length - 1 && nextSceneCam && rawU > 0.78 ? 1 - easeInOutCubic((rawU - 0.78) / 0.22) : 1);
+    const worldPx = 256 * Math.pow(2, zoom);
+    const shiftDownPx = 0.032 * logicalH * shiftWeight;
+    const shiftedLat = mercYToLat(Math.max(0.02, Math.min(0.98, latToMercY(lat) - shiftDownPx / worldPx)));
+
+    return { lat: shiftedLat, pacLon, zoom };
   };
 
   // Exact piecewise 30Hz camera samples:
@@ -612,7 +636,9 @@ export function buildPlaybackPlan(
   const sampleStepMs = 1000 / 30;
   const sampleCount = Math.max(2, Math.ceil(totalMs / sampleStepMs) + 1);
   const finaleStart = introMs + revealMs;
-  const finaleEnd = finaleStart + finaleZoomMs;
+  // Finish zooming the 3D globe out to the overview cleanly in the first 58% of finaleZoomMs,
+  // then hold steady at the exact overview pose while cross-fading into the 2D flat map.
+  const finaleZoomEnd = finaleStart + Math.round(finaleZoomMs * 0.58);
   const lastScene = scenes.length ? scenes[scenes.length - 1] : null;
   const lastSceneCam = lastScene
     ? isTransitRole(lastScene.role)
@@ -631,12 +657,12 @@ export function buildPlaybackPlan(
       samples[i] = isTransitRole(scenes[0].role) ? sampleTransitCam(0, scenes[0].drawStartMs) : scenes[0].cam;
       continue;
     }
-    if (t >= finaleEnd) {
+    if (t >= finaleZoomEnd) {
       samples[i] = overview;
       continue;
     }
     if (t >= finaleStart) {
-      const u = (t - finaleStart) / Math.max(1, finaleZoomMs);
+      const u = (t - finaleStart) / Math.max(1, finaleZoomEnd - finaleStart);
       samples[i] = interpolateCam(lastSceneCam, overview, u);
       continue;
     }

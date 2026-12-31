@@ -11,6 +11,7 @@ import {
   EyeOff,
   Film,
   Focus,
+  Frame,
   Globe,
   Home,
   Map as MapIcon,
@@ -52,6 +53,7 @@ import {
   type RouteEdits,
   type StoryNode,
 } from "../lib/route-engine";
+import { resolveRegionForChecklist } from "../lib/regions-kr";
 import { exportRouteVideo, prewarmLeafletTilesForPlan } from "../lib/route-video";
 import {
   buildGlobeFrameDataFromPlan,
@@ -163,6 +165,7 @@ export default function LifeListRoutes({
   );
   const [globeTick, setGlobeTick] = useState(0);
   const [videoState, setVideoState] = useState<{ phase: "prep" | "record"; progress: number } | null>(null);
+  const [reelsGuide, setReelsGuide] = useState(false);
   const [playPrepProgress, setPlayPrepProgress] = useState<number | null>(null);
   const playPrepAbortRef = useRef<VideoAbortHandle | null>(null);
   const playPreloadedKeyRef = useRef<string>("");
@@ -349,7 +352,9 @@ export default function LifeListRoutes({
     if (!m) return;
     if (viewMode === "globe") {
       const ov = playbackPlan.overview;
-      m.setView([ov.lat, ov.pacLon], ov.zoom, { animate: false });
+      const hostW = mapHostRef.current?.clientWidth || 360;
+      const zoomAdjust = Math.log2(Math.max(0.5, hostW / 360));
+      m.setView([ov.lat, ov.pacLon], ov.zoom + zoomAdjust, { animate: false });
       return;
     }
     const cam = sampleCamera(playbackPlan, playMs);
@@ -403,8 +408,8 @@ export default function LifeListRoutes({
   }, [playMs, playbackPlan]);
 
   const globeFinaleMapBlend = useMemo(() => {
-    if (viewMode !== "globe" || playMs === null || finaleFadeU <= 0.12) return 0;
-    return easeInOutCubic(Math.min(1, (finaleFadeU - 0.12) / 0.68));
+    if (viewMode !== "globe" || playMs === null || finaleFadeU <= 0.56) return 0;
+    return easeInOutCubic(Math.min(1, (finaleFadeU - 0.56) / 0.38));
   }, [viewMode, playMs, finaleFadeU]);
 
   const showPolarFade = useMemo(() => {
@@ -437,14 +442,17 @@ export default function LifeListRoutes({
     const seen = new Map<string, ChecklistVisit>();
     for (const c of checklists ?? []) {
       if (typeof c.lat !== "number" || typeof c.lon !== "number") continue;
-      if (c.cc && c.cc !== "KR") continue;
       const key = c.locId || `${c.lat.toFixed(4)},${c.lon.toFixed(4)}`;
       if (!seen.has(key)) seen.set(key, c);
     }
     return [...seen.values()].sort((a, b) => {
       const ah = /집|home/i.test(a.loc) ? 0 : 1;
       const bh = /집|home/i.test(b.loc) ? 0 : 1;
-      return ah - bh || a.loc.localeCompare(b.loc, "ko");
+      if (ah !== bh) return ah - bh;
+      const akr = a.cc === "KR" ? 0 : 1;
+      const bkr = b.cc === "KR" ? 0 : 1;
+      if (akr !== bkr) return akr - bkr;
+      return a.loc.localeCompare(b.loc, "ko");
     });
   }, [checklists]);
 
@@ -623,7 +631,7 @@ export default function LifeListRoutes({
       let sz = 0;
       let cnt = 0;
       for (const s of src.stops) {
-        if (s.isSeoul) continue;
+        if (s.isHomeRegion) continue;
         const phi = (s.lat * Math.PI) / 180;
         const lam = (s.lon * Math.PI) / 180;
         sx += Math.cos(phi) * Math.cos(lam);
@@ -653,7 +661,7 @@ export default function LifeListRoutes({
     const pts: [number, number][] = [];
     const src = generated ?? story;
     for (const s of src.stops) {
-      if (s.isSeoul) continue;
+      if (s.isHomeRegion) continue;
       pts.push([s.lat, toPacificLon(s.lon)]);
     }
     if (edits.home) {
@@ -837,8 +845,8 @@ export default function LifeListRoutes({
       ? generated.events
           .slice(0, activeUpToIdx + 1)
           .map(e => e.stop)
-          .filter((s): s is NonNullable<typeof s> => Boolean(s && !s.isSeoul))
-      : story.stops.filter(s => !s.isSeoul);
+          .filter((s): s is NonNullable<typeof s> => Boolean(s && !s.isHomeRegion))
+      : story.stops.filter(s => !s.isHomeRegion);
 
     for (const s of visibleStops) {
       const prev = grouped.get(s.regionKey);
@@ -1010,8 +1018,8 @@ export default function LifeListRoutes({
           // Outer glow (thin halo)
           Leaflet.polyline(pts, {
             color: te.ev.color,
-            weight: Math.max(0.4, (done ? 2.8 : 4.0) * lineScale),
-            opacity: done ? (isFinale ? 0.18 : 0.14) : 0.24,
+            weight: Math.max(0.4, (done ? (isFinale ? 3.2 : 2.8) : 4.0) * lineScale),
+            opacity: done ? (isFinale ? 0.25 : 0.14) : 0.24,
             lineCap: "round",
             lineJoin: "round",
             interactive: false,
@@ -1019,8 +1027,8 @@ export default function LifeListRoutes({
           // Bright crisp core
           Leaflet.polyline(pts, {
             color: te.ev.color,
-            weight: Math.max(0.4, (done ? (isFinale ? 1.15 : 1.05) : 1.6) * lineScale),
-            opacity: done ? (isFinale ? 0.88 : 0.78) : 0.98,
+            weight: Math.max(0.4, (done ? (isFinale ? 1.3 : 1.05) : 1.6) * lineScale),
+            opacity: done ? (isFinale ? 0.94 : 0.78) : 0.98,
             lineCap: "round",
             lineJoin: "round",
             interactive: false,
@@ -1232,7 +1240,7 @@ export default function LifeListRoutes({
   const handleFocusNode = (node: StoryNode) => {
     setSelectedNodeId(node.id);
     setSelectedEventId(null);
-    if (viewMode === "globe" && !node.stop?.isSeoul) {
+    if (viewMode === "globe" && !node.stop?.isHomeRegion) {
       const canvas = globeCanvasRef.current;
       const w = canvas?.clientWidth || 360;
       const h = canvas?.clientHeight || 640;
@@ -1245,7 +1253,7 @@ export default function LifeListRoutes({
       setGlobeTick(t => t + 1);
     } else {
       const m = mapRef.current;
-      if (m && !node.stop?.isSeoul) {
+      if (m && !node.stop?.isHomeRegion) {
         m.setView([node.lat, toPacificLon(node.lon)], Math.max(m.getZoom(), node.stop?.isOverseas ? 4 : 7), { animate: true });
       }
     }
@@ -1424,16 +1432,21 @@ export default function LifeListRoutes({
             {showHomeMenu && (
               <div className="routes-home-menu">
                 {krHomeCandidates.length === 0 ? (
-                  <p>{L("한국 체크리스트가 없습니다.", "No South Korea checklists found.")}</p>
+                  <p>{L("위치 정보가 있는 체크리스트가 없습니다.", "No geolocated checklists found.")}</p>
                 ) : (
                   krHomeCandidates.slice(0, 60).map(c => (
                     <button
                       key={c.subId}
                       type="button"
                       onClick={() => {
+                        const reg = resolveRegionForChecklist(
+                          { sp: c.sp, cc: c.cc, county: c.county, loc: c.loc, lat: c.lat!, lon: c.lon! },
+                          lang,
+                          "summary",
+                        );
                         setEdits(prev => ({
                           ...prev,
-                          home: { label: c.loc, lat: c.lat!, lon: c.lon! },
+                          home: { label: c.loc, lat: c.lat!, lon: c.lon!, regionKey: reg.regionKey },
                         }));
                         setShowHomeMenu(false);
                       }}
@@ -1692,7 +1705,7 @@ export default function LifeListRoutes({
                       if (el) nodeElMapRef.current.set(node.id, el);
                       else nodeElMapRef.current.delete(node.id);
                     }}
-                    className={`routes-item is-${node.kind}${stop?.isSeoul && !isHiddenNode ? " is-seoul" : ""}${stop?.isOverseas && !isHiddenNode ? " is-overseas" : ""}${selectedNodeId === node.id ? " is-selected" : ""}`}
+                    className={`routes-item is-${node.kind}${stop?.isHomeRegion && !isHiddenNode ? " is-seoul" : ""}${stop?.isOverseas && !isHiddenNode ? " is-overseas" : ""}${selectedNodeId === node.id ? " is-selected" : ""}`}
                     onClick={() => {
                       if (!isHiddenNode) handleFocusNode(node);
                     }}
@@ -1709,7 +1722,7 @@ export default function LifeListRoutes({
                       ) : node.kind === "custom" ? (
                         node.customStop?.kind === "stay" ? <BedDouble size={13} /> : <MapPin size={13} />
                       ) : (
-                        <span className="routes-dot-glyph" style={{ background: stop?.isSeoul ? "#94a3b8" : node.color }} />
+                        <span className="routes-dot-glyph" style={{ background: stop?.isHomeRegion ? "#94a3b8" : node.color }} />
                       )}
                     </span>
 
@@ -1725,7 +1738,7 @@ export default function LifeListRoutes({
                                 : node.label}
                         </strong>
                         {isHiddenNode && <span className="routes-kind-pill is-muted">{L("숨김", "Hidden")}</span>}
-                        {!isHiddenNode && stop?.isSeoul && <span className="routes-kind-pill is-muted">{L("통계만", "Stats")}</span>}
+                        {!isHiddenNode && stop?.isHomeRegion && <span className="routes-kind-pill is-muted">{L("통계만", "Stats")}</span>}
                         {!isHiddenNode && stop?.isOverseas && <span className="routes-iata-pill">{stop.cc}</span>}
                         {node.kind === "custom" && node.customStop && (
                           <span className="routes-kind-pill">
@@ -1986,54 +1999,76 @@ export default function LifeListRoutes({
                 </>
               )}
 
-              {/* Combined bottom sharp-corner HUD (fades out into finale letterbox) */}
+              {/* Combined Reels-safe top eyebrow + HUD card (fades out into finale letterbox) */}
               <div
-                className={generated && playbackPlan ? "routes-hud-bottom has-player" : "routes-hud-bottom"}
-                aria-label={L("경로 정보 및 누적 통계", "Route info and cumulative stats")}
+                className="routes-hud-top-wrap"
                 style={finaleFadeU > 0 ? { opacity: 1 - finaleFadeU } : undefined}
               >
-                <div className="routes-hud-bottom-left">
-                  <strong>
-                    {activeEvent?.date ? activeEvent.date.replaceAll("-", ".") : L("탐조 경로", "Birding Routes")}
-                  </strong>
-                  {activeDisplayStop ? (
-                    <span>
-                      {activeDisplayStop.isOverseas && activeDisplayStop.label !== activeDisplayStop.countryLabel
-                        ? `${activeDisplayStop.countryLabel} · ${activeDisplayStop.label}`
-                        : activeDisplayStop.label}
-                    </span>
-                  ) : !generated ? (
-                    <span>{L("좌측에서 '생성'을 눌러 주세요", "Click Generate on the left")}</span>
-                  ) : null}
-                  {activeDisplayStop && (() => {
-                    const cc = activeDisplayStop.cc || (activeDisplayStop.isKorea ? "KR" : "");
-                    const cInfo = cc ? hudStats.countryStats?.[cc] : undefined;
-                    const cPrefix = activeDisplayStop.isKorea ? (isKo ? "한국" : "Korea") : activeDisplayStop.countryLabel;
-                    const cSp = cInfo?.species ?? (activeDisplayStop.isOverseas ? (activeEvent?.overseasTripSpecies ?? activeDisplayStop.speciesCount) : 0);
-                    const cChk = cInfo?.checklists ?? (activeDisplayStop.isOverseas ? (activeEvent?.overseasTripChecklists ?? activeDisplayStop.checklistCount) : 0);
-                    if (cSp <= 0 && cChk <= 0) return null;
-                    return (
-                      <small>
-                        {isKo
-                          ? `${cPrefix} ${cSp.toLocaleString()}종 · 체크리스트 ${cChk.toLocaleString()}개`
-                          : `${cPrefix} ${cSp.toLocaleString()} sp. · ${cChk.toLocaleString()} lists`}
-                      </small>
-                    );
-                  })()}
-                </div>
+                <div className="routes-hud-brand" aria-hidden="true">LiferAtlas</div>
+                <div
+                  className="routes-hud-bottom"
+                  aria-label={L("경로 정보 및 누적 통계", "Route info and cumulative stats")}
+                >
+                  <div className="routes-hud-bottom-left">
+                    <strong>
+                      {activeEvent?.date ? activeEvent.date.replaceAll("-", ".") : L("탐조 경로", "Birding Routes")}
+                    </strong>
+                    {activeDisplayStop ? (
+                      <span>
+                        {activeDisplayStop.isOverseas && activeDisplayStop.label !== activeDisplayStop.countryLabel
+                          ? `${activeDisplayStop.countryLabel} · ${activeDisplayStop.label}`
+                          : activeDisplayStop.label}
+                      </span>
+                    ) : !generated ? (
+                      <span>{L("좌측에서 '생성'을 눌러 주세요", "Click Generate on the left")}</span>
+                    ) : null}
+                    {activeDisplayStop && (() => {
+                      const cc = activeDisplayStop.cc || (activeDisplayStop.isKorea ? "KR" : "");
+                      const cInfo = cc ? hudStats.countryStats?.[cc] : undefined;
+                      const cPrefix = activeDisplayStop.isKorea ? (isKo ? "한국" : "Korea") : activeDisplayStop.countryLabel;
+                      const cSp = cInfo?.species ?? (activeDisplayStop.isOverseas ? (activeEvent?.overseasTripSpecies ?? activeDisplayStop.speciesCount) : 0);
+                      const cChk = cInfo?.checklists ?? (activeDisplayStop.isOverseas ? (activeEvent?.overseasTripChecklists ?? activeDisplayStop.checklistCount) : 0);
+                      if (cSp <= 0 && cChk <= 0) return null;
+                      return (
+                        <small>
+                          {isKo
+                            ? `${cPrefix} ${cSp.toLocaleString()}종 · 체크리스트 ${cChk.toLocaleString()}개`
+                            : `${cPrefix} ${cSp.toLocaleString()} sp. · ${cChk.toLocaleString()} lists`}
+                        </small>
+                      );
+                    })()}
+                  </div>
 
-                <div className="routes-hud-bottom-right">
-                  <strong>
-                    {isKo ? `${hudStats.totalSpecies.toLocaleString()}종` : `${hudStats.totalSpecies.toLocaleString()} sp.`}
-                  </strong>
-                  <span>
-                    {isKo
-                      ? `체크리스트 ${hudStats.totalChecklists.toLocaleString()}개`
-                      : `${hudStats.totalChecklists.toLocaleString()} lists`}
-                  </span>
-                  <em>{Math.round(liveDistanceKm).toLocaleString("en-US")} km</em>
+                  <div className="routes-hud-bottom-right">
+                    <strong>
+                      {isKo ? `${hudStats.totalSpecies.toLocaleString()}종` : `${hudStats.totalSpecies.toLocaleString()} sp.`}
+                    </strong>
+                    <span>
+                      {isKo
+                        ? `체크리스트 ${hudStats.totalChecklists.toLocaleString()}개`
+                        : `${hudStats.totalChecklists.toLocaleString()} lists`}
+                    </span>
+                    <em>{Math.round(liveDistanceKm).toLocaleString("en-US")} km</em>
+                  </div>
                 </div>
               </div>
+
+              {/* Optional preview-only Instagram Reels safe-zone guide (1080x1920: top 220px / bottom 450px / right icons) */}
+              {reelsGuide && (
+                <div className="routes-reels-guide" aria-hidden="true">
+                  <div className="routes-reels-guide-top">
+                    <span>{L("DEAD ZONE 220px (상단 UI)", "DEAD ZONE 220px")}</span>
+                  </div>
+                  <div className="routes-reels-guide-left" />
+                  <div className="routes-reels-guide-right-top" />
+                  <div className="routes-reels-guide-right">
+                    <span>{L("아이콘", "Icons")}</span>
+                  </div>
+                  <div className="routes-reels-guide-bottom">
+                    <span>{L("DEAD ZONE 450px (프로필 · 캡션)", "DEAD ZONE 450px")}</span>
+                  </div>
+                </div>
+              )}
 
               {/* Finale letterbox poster overlays */}
               {finaleFadeU > 0.01 && (
@@ -2092,8 +2127,6 @@ export default function LifeListRoutes({
                   )}
                 </div>
               )}
-
-              <div className="routes-hud-watermark" aria-hidden="true" style={finaleFadeU > 0 ? { opacity: 1 - finaleFadeU } : undefined}>LiferAtlas</div>
 
               {pickTarget && (
                 <div className="routes-pick-banner" role="status">
@@ -2192,6 +2225,16 @@ export default function LifeListRoutes({
               onClick={() => setPhoneFrame(v => !v)}
             >
               <Smartphone size={16} />
+            </button>
+            <button
+              type="button"
+              className="tab-icon-btn"
+              title={reelsGuide ? L("릴스 가이드 숨기기", "Hide Reels guide") : L("인스타 릴스 안전 영역 가이드", "Instagram Reels safe-zone guide")}
+              aria-label={reelsGuide ? L("릴스 가이드 숨기기", "Hide Reels guide") : L("인스타 릴스 안전 영역 가이드", "Instagram Reels safe-zone guide")}
+              aria-pressed={reelsGuide}
+              onClick={() => setReelsGuide(v => !v)}
+            >
+              <Frame size={16} />
             </button>
             <button
               type="button"
