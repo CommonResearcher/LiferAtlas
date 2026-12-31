@@ -13,6 +13,9 @@ const RoutesPage = lazy(() => import("./components/routes-page"));
 
 export default function App({ routesOnly }: { routesOnly: boolean }) {
   const { L } = useLang();
+  useEffect(() => {
+    if (routesOnly) document.title = L("탐조 경로 | LiferAtlas", "Birding Routes | LiferAtlas");
+  }, [routesOnly, L]);
   const [lifeList, setLifeList] = useState<StoredLifeList | null>(null);
   const [booting, setBooting] = useState(true);
   const [uploading, setUploading] = useState(false);
@@ -105,11 +108,12 @@ export default function App({ routesOnly }: { routesOnly: boolean }) {
         <section className="boot-card">
           <p>{L("저장된 기록 확인 중…", "Loading saved life list…")}</p>
         </section>
-      ) : routesOnly ? (
-        <RoutesPage key={lifeList?.updatedAt} lifeList={lifeList} uploading={uploading} error={error}
-          onUploadFile={handleUploadFile} onSample={handleLoadSample} onClear={handleClear} />
+      ) : routesOnly && !lifeList ? (
+        <RoutesPage uploading={uploading} error={error}
+          onUploadFile={handleUploadFile} onSample={handleLoadSample} />
       ) : lifeList ? (
         <LifeListSummary
+          routesOnly={routesOnly}
           lifeList={lifeList}
           uploading={uploading}
           uploadError={error}

@@ -6,14 +6,14 @@
   text-wrap: balance;
   word-break: keep-all;
 }
-.rp-brand, .rp-actions, .rp-bar {
+.rp-brand, .rp-actions {
   display: flex;
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
 }
 .rp-brand { color: var(--atlas-accent); font-weight: 700; }
-.rp-brand button, .rp-bar > button:first-of-type { margin-left: auto; }
+.rp-brand button { margin-left: auto; }
 .rp-start h1 { margin: 36px 0 12px; font-size: 2rem; font-weight: 750; }
 .rp-start p { line-height: 1.7; }
 .rp-actions { justify-content: center; margin: 28px 0 18px; }
@@ -21,33 +21,3 @@
 .rp-upload, .rp-upload:hover { background: var(--atlas-accent); color: white; }
 .rp-start small { color: var(--atlas-muted); }
 .rp-error { color: #ac3021; padding: 8px; }
-.rp-bar { padding: 6px 10px; background: white; }
-.rp-bar select, .rp-bar summary {
-  padding: 7px;
-  border: 1px solid var(--atlas-line);
-  border-radius: 9px;
-  cursor: pointer;
-  font-size: .9rem;
-}
-.rp-bar select { max-width: 42vw; }
-.rp-bar details { position: relative; }
-.rp-years {
-  position: absolute;
-  z-index: 1500;
-  top: calc(100% + 4px);
-  right: 0;
-  background: white;
-  padding: 8px;
-  border: 1px solid var(--atlas-line);
-  border-radius: 10px;
-  max-height: 50dvh;
-  overflow: auto;
-  box-shadow: 0 6px 20px #182a3720;
-}
-.rp-years label { display: flex; gap: 10px; padding: 8px; cursor: pointer; }
-@media (max-width: 600px) {
-  .rp-bar { gap: 5px; justify-content: center; }
-  .rp-bar button { padding: 8px; }
-  .rp-bar > button:first-of-type { margin-left: 0; }
-  .rp-bar select, .rp-bar details { flex: 1 1 42%; max-width: 49%; }
-}
