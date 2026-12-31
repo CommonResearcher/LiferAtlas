@@ -1,15 +1,17 @@
-import { useEffect, useState } from "react";
+import { lazy, useEffect, useState } from "react";
 import { Upload } from "lucide-react";
 import { AppFooter } from "./components/app-footer";
-import { LifeListSummary } from "./components/lifelist-summary";
-import { UploadLanding } from "./components/upload-landing";
 import { readEbirdCsvFile } from "./lib/extract-csv";
 import { parseEbirdLifeListCsv, type StoredLifeList } from "./lib/life-list";
 import { createSampleLifeList } from "./lib/sample-data";
 import { clearStoredLifeList, loadStoredLifeList, saveStoredLifeList } from "./lib/storage";
 import { useLang } from "./lib/i18n";
 
-export default function App() {
+const LifeListSummary = lazy(() => import("./components/lifelist-summary").then(m => ({ default: m.LifeListSummary })));
+const UploadLanding = lazy(() => import("./components/upload-landing").then(m => ({ default: m.UploadLanding })));
+const RoutesPage = lazy(() => import("./components/routes-page"));
+
+export default function App({ routesOnly }: { routesOnly: boolean }) {
   const { L } = useLang();
   const [lifeList, setLifeList] = useState<StoredLifeList | null>(null);
   const [booting, setBooting] = useState(true);
@@ -83,26 +85,29 @@ export default function App() {
     <main
       className={lifeList ? "wrap app-shell" : "wrap app-shell app-shell-landing"}
       onDragOver={e => {
-        if (!lifeList) return;
+        if (!lifeList && !routesOnly) return;
         e.preventDefault();
         setWindowDragging(true);
       }}
       onDragLeave={e => {
-        if (!lifeList) return;
+        if (!lifeList && !routesOnly) return;
         if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setWindowDragging(false);
       }}
       onDrop={e => {
-        if (!lifeList) return;
+        if (!lifeList && !routesOnly) return;
         e.preventDefault();
         setWindowDragging(false);
         const file = e.dataTransfer.files?.[0];
-        if (file) void handleUploadFile(file);
+        if (file && !uploading) void handleUploadFile(file);
       }}
     >
       {booting ? (
         <section className="boot-card">
           <p>{L("저장된 기록 확인 중…", "Loading saved life list…")}</p>
         </section>
+      ) : routesOnly ? (
+        <RoutesPage key={lifeList?.updatedAt} lifeList={lifeList} uploading={uploading} error={error}
+          onUploadFile={handleUploadFile} onSample={handleLoadSample} onClear={handleClear} />
       ) : lifeList ? (
         <LifeListSummary
           lifeList={lifeList}
