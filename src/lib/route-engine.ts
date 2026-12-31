@@ -23,6 +23,20 @@ export type CustomStop = {
   lon: number;
 };
 
+export type RoutePhotoCue = {
+  id: string;
+  afterStopId: string;
+  mode: "show" | "hide";
+  photoId?: string;
+  caption?: string;
+};
+
+export type ActiveRoutePhoto = {
+  cueId: string;
+  photoId: string;
+  caption?: string;
+};
+
 export type TransitionOverride = "stay" | "home";
 
 export type RouteEdits = {
@@ -31,6 +45,7 @@ export type RouteEdits = {
   endAtHome: boolean;
   transitionOverrides: Record<string, TransitionOverride>;
   customStops: CustomStop[];
+  photoCues?: RoutePhotoCue[];
   hiddenSubIds: string[];
 };
 
@@ -44,6 +59,7 @@ export function defaultRouteEdits(): RouteEdits {
     endAtHome: true,
     transitionOverrides: {},
     customStops: [],
+    photoCues: [],
     hiddenSubIds: [],
   };
 }
@@ -60,7 +76,7 @@ export function loadRouteEdits(): RouteEdits {
           home:
             p.home && typeof p.home.lat === "number" && typeof p.home.lon === "number"
               ? {
-                  label: typeof p.home.label === "string" && p.home.label.trim() ? p.home.label : "집",
+                  label: typeof p.home.label === "string" && p.home.label.trim() ? p.home.label : "시작점",
                   lat: p.home.lat,
                   lon: p.home.lon,
                   ...(typeof p.home.regionKey === "string" && p.home.regionKey.trim()
@@ -82,6 +98,15 @@ export function loadRouteEdits(): RouteEdits {
                   typeof s.lon === "number",
               )
             : [],
+          photoCues: Array.isArray(p.photoCues)
+            ? p.photoCues.filter(
+                (c): c is RoutePhotoCue =>
+                  Boolean(c) &&
+                  typeof c.id === "string" &&
+                  typeof c.afterStopId === "string" &&
+                  (c.mode === "show" || c.mode === "hide"),
+              )
+            : [],
           hiddenSubIds: Array.isArray(p.hiddenSubIds)
             ? [...new Set(p.hiddenSubIds.filter((id): id is string => typeof id === "string" && id.length > 0))]
             : [],
@@ -94,7 +119,7 @@ export function loadRouteEdits(): RouteEdits {
       const v1 = JSON.parse(rawV1) as { home?: { label?: string; lat?: number; lon?: number } | null };
       if (v1?.home && typeof v1.home.lat === "number" && typeof v1.home.lon === "number") {
         base.home = {
-          label: typeof v1.home.label === "string" && v1.home.label.trim() ? v1.home.label : "집",
+          label: typeof v1.home.label === "string" && v1.home.label.trim() ? v1.home.label : "시작점",
           lat: v1.home.lat,
           lon: v1.home.lon,
         };
@@ -138,7 +163,7 @@ export type VisitStop = {
   subIds: string[];
 };
 
-export type StoryNodeKind = "home-start" | "home-return" | "home-end" | "visit" | "custom" | "hidden";
+export type StoryNodeKind = "home-start" | "home-return" | "home-end" | "visit" | "custom" | "photo" | "hidden";
 
 export type StoryNode = {
   id: string;
@@ -150,6 +175,7 @@ export type StoryNode = {
   tripIndex?: number;
   stop?: VisitStop;
   customStop?: CustomStop;
+  photoCue?: RoutePhotoCue;
   transitionKey?: string;
   isDefaultReturn?: boolean;
   afterStopId?: string;
@@ -163,6 +189,7 @@ export type RouteEvent = {
   kind: RouteEventKind;
   sceneRole?: SceneRole;
   date: string;
+  activePhoto?: ActiveRoutePhoto | null;
   endDate?: string;
   tripIndex: number;
   color: string;
@@ -612,25 +639,20 @@ export function buildRouteStory(
     const visitKeys = visit.speciesKeys ?? [];
 
     let canMerge = false;
-    if (prev) {
-      const gap = dayDiff(prev.endDate, visit.date);
+    if (prev && prev.endDate === visit.date) {
       const dist = haversineKm(prev.lat, prev.lon, region.lat, region.lon);
       if (itemIsHome && prev.isHomeRegion) {
         // Group same-day visits inside the user's home region cleanly into one stats-only entry
-        canMerge = prev.endDate === visit.date;
+        canMerge = true;
       } else if (region.isKorea && prev.isKorea) {
         if (detailMode === "detailed" && !itemIsHome && !prev.isHomeRegion) {
-          canMerge =
-            (prev.endDate === visit.date && dist <= 2.5) ||
-            (gap <= 1 && dist <= 1.0);
+          canMerge = dist <= 2.5;
         } else {
-          canMerge = prev.regionKey === region.regionKey && prev.endDate === visit.date;
+          canMerge = prev.regionKey === region.regionKey;
         }
       } else if (region.isOverseas && prev.isOverseas) {
         const mergeKm = detailMode === "detailed" ? 1.5 : 25;
-        if (gap <= 1 && dist <= mergeKm) {
-          canMerge = true;
-        }
+        canMerge = dist <= mergeKm;
       }
     }
 
@@ -673,12 +695,15 @@ export function buildRouteStory(
   flushStop();
 
   const firstIsOverseas = stops[0].isOverseas;
-  const startFromHome = edits.startFromHome ?? true;
   const customByAfter = new Map<string, CustomStop[]>();
   for (const cs of edits.customStops) {
     const arr = customByAfter.get(cs.afterStopId) ?? [];
     arr.push(cs);
     customByAfter.set(cs.afterStopId, arr);
+  }
+  const photoCueByAfter = new Map<string, RoutePhotoCue>();
+  for (const pc of edits.photoCues ?? []) {
+    photoCueByAfter.set(pc.afterStopId, pc);
   }
 
   // Build StoryNodes & RouteEvents
@@ -784,6 +809,7 @@ export function buildRouteStory(
     });
   };
 
+  let activePhoto: ActiveRoutePhoto | null = null;
   let anchor: { lat: number; lon: number; label: string } | null = null;
   let anchorIsOverseas = false;
   let osTripSpecies = new Set<string>();
@@ -798,7 +824,7 @@ export function buildRouteStory(
     for (const k of s.speciesKeys) osTripSpecies.add(k);
   };
 
-  if (home && startFromHome) {
+  if (home) {
     nodes.push({
       id: "home:start",
       kind: "home-start",
@@ -815,7 +841,27 @@ export function buildRouteStory(
   for (let i = 0; i < stops.length; i++) {
     const stop = stops[i];
     const customs = customByAfter.get(stop.id) ?? [];
+    const photoCue = photoCueByAfter.get(stop.id);
     const nextStop = stops[i + 1];
+    const eventsStartIdx = events.length;
+
+    if (photoCue) {
+      if (photoCue.mode === "show" && photoCue.photoId) {
+        activePhoto = {
+          cueId: photoCue.id,
+          photoId: photoCue.photoId,
+          caption: photoCue.caption,
+        };
+      } else if (photoCue.mode === "hide") {
+        activePhoto = null;
+      }
+    }
+
+    const stampPhoto = () => {
+      for (let ei = eventsStartIdx; ei < events.length; ei++) {
+        events[ei].activePhoto = activePhoto;
+      }
+    };
 
     const visitNodeId = `node:${stop.id}`;
     nodes.push({
@@ -828,6 +874,25 @@ export function buildRouteStory(
       tripIndex,
       stop,
     });
+
+    if (photoCue) {
+      nodes.push({
+        id: `photo:${photoCue.id}`,
+        kind: "photo",
+        label:
+          photoCue.mode === "hide"
+            ? lang === "ko"
+              ? "사진 숨김"
+              : "Hide photo"
+            : photoCue.caption?.trim() || (lang === "ko" ? "사진" : "Photo"),
+        lat: stop.lat,
+        lon: stop.lon,
+        color: curColor,
+        tripIndex,
+        photoCue,
+        afterStopId: stop.id,
+      });
+    }
 
     if (stop.isHomeRegion) {
       // Home region: NO route line drawn, counted only in HUD statistics
@@ -978,6 +1043,7 @@ export function buildRouteStory(
           nextTrip();
         }
       }
+      stampPhoto();
       continue;
     }
 
@@ -1001,6 +1067,7 @@ export function buildRouteStory(
           tripIndex,
         });
       }
+      stampPhoto();
       continue;
     }
 
@@ -1023,8 +1090,8 @@ export function buildRouteStory(
 
     const doReturnHome = override === "home" ? true : override === "stay" ? false : defaultReturn;
 
-    if (doReturnHome && home) {
-      if (!stop.isHomeRegion && anchor) {
+    if (doReturnHome) {
+      if (home && !stop.isHomeRegion && anchor) {
         pushArc(anchor, { lat: home.lat, lon: home.lon, label: home.label }, {
           id: `ev:ret:${tKey}`,
           date: stop.endDate,
@@ -1034,30 +1101,32 @@ export function buildRouteStory(
           storyNodeId: `home:ret:${tKey}`,
         });
       }
-      // Show home-return node in list if either side is not Seoul, or if user wants to toggle
-      nodes.push({
-        id: `home:ret:${tKey}`,
-        kind: "home-return",
-        label: home.label,
-        lat: home.lat,
-        lon: home.lon,
-        color: curColor,
-        tripIndex,
-        transitionKey: tKey,
-        isDefaultReturn: defaultReturn,
-        afterStopId: stop.id,
-      });
+      if (home) {
+        nodes.push({
+          id: `home:ret:${tKey}`,
+          kind: "home-return",
+          label: home.label,
+          lat: home.lat,
+          lon: home.lon,
+          color: curColor,
+          tripIndex,
+          transitionKey: tKey,
+          isDefaultReturn: defaultReturn,
+          afterStopId: stop.id,
+        });
+        anchor = { lat: home.lat, lon: home.lon, label: home.label };
+        anchorIsOverseas = false;
+      }
       nextTrip();
-      anchor = { lat: home.lat, lon: home.lon, label: home.label };
-      anchorIsOverseas = false;
       resetOsTrip();
     } else {
-      const lastNode = nodes[nodes.length - 1];
-      if (lastNode && lastNode.kind === "visit") {
-        lastNode.transitionKey = tKey;
-        lastNode.isDefaultReturn = defaultReturn;
+      const lastVisitNode = [...nodes].reverse().find(n => n.kind === "visit");
+      if (lastVisitNode && lastVisitNode.kind === "visit") {
+        lastVisitNode.transitionKey = tKey;
+        lastVisitNode.isDefaultReturn = defaultReturn;
       }
     }
+    stampPhoto();
   }
 
   // Re-insert hidden nodes in chronological order so users can see & restore them in place

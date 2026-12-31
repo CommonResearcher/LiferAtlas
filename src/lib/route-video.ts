@@ -10,6 +10,7 @@ import {
   type MapStyleId,
 } from "./map-styles";
 import { computeCumulativeHudStats, type RouteDetailMode, type RoutePoint, type RouteStory } from "./route-engine";
+import type { StoredRoutePhoto } from "./route-photos";
 import {
   buildPlaybackPlan,
   easeEventProgress,
@@ -80,6 +81,91 @@ export const ROUTE_FONT_PRESETS: Record<
   },
 };
 
+export type RouteAspectId = "9:16" | "4:5" | "1:1" | "16:9";
+
+export interface RouteAspectSpec {
+  id: RouteAspectId;
+  label: string;
+  cssRatio: string;
+  ratioNum: number;
+  logW: number;
+  logH: number;
+  desktopW: number;
+  desktopH: number;
+  mobileW: number;
+  mobileH: number;
+  deadTop: number;
+  deadSide: number;
+  deadBottom: number;
+}
+
+export const ROUTE_ASPECT_PRESETS: Record<RouteAspectId, RouteAspectSpec> = {
+  "9:16": {
+    id: "9:16",
+    label: "9:16",
+    cssRatio: "9 / 16",
+    ratioNum: 9 / 16,
+    logW: 360,
+    logH: 640,
+    desktopW: 1008,
+    desktopH: 1792,
+    mobileW: 720,
+    mobileH: 1280,
+    deadTop: 73.33,
+    deadSide: 13.33,
+    deadBottom: 150,
+  },
+  "4:5": {
+    id: "4:5",
+    label: "4:5",
+    cssRatio: "4 / 5",
+    ratioNum: 4 / 5,
+    logW: 400,
+    logH: 500,
+    desktopW: 896,
+    desktopH: 1120,
+    mobileW: 704,
+    mobileH: 880,
+    deadTop: 14,
+    deadSide: 10,
+    deadBottom: 24,
+  },
+  "1:1": {
+    id: "1:1",
+    label: "1:1",
+    cssRatio: "1 / 1",
+    ratioNum: 1,
+    logW: 450,
+    logH: 450,
+    desktopW: 1024,
+    desktopH: 1024,
+    mobileW: 768,
+    mobileH: 768,
+    deadTop: 14,
+    deadSide: 10,
+    deadBottom: 24,
+  },
+  "16:9": {
+    id: "16:9",
+    label: "16:9",
+    cssRatio: "16 / 9",
+    ratioNum: 16 / 9,
+    logW: 640,
+    logH: 360,
+    desktopW: 1792,
+    desktopH: 1008,
+    mobileW: 1280,
+    mobileH: 720,
+    deadTop: 12,
+    deadSide: 14,
+    deadBottom: 22,
+  },
+};
+
+export const ROUTE_DOT_BASE = 0.7;
+export const ROUTE_LINE_BASE = 0.7;
+export const ROUTE_FONT_BASE = 1.1;
+
 const LOG_W = 360;
 const LOG_H = 640;
 
@@ -137,6 +223,8 @@ export async function prewarmLeafletTilesForPlan(
   abort: VideoAbortHandle,
   onProgress: (pct: number) => void,
   isTouchMobile = false,
+  logicalW = LOG_W,
+  logicalH = LOG_H,
 ): Promise<void> {
   const cfg = MAP_STYLES[mapStyle];
   const maxNative = cfg.maxNativeZoom ?? cfg.maxZoom;
@@ -145,7 +233,7 @@ export async function prewarmLeafletTilesForPlan(
   const addCamAtZoom = (cam: CameraState, z: number) => {
     const cz = Math.max(1, Math.min(maxNative, z));
     const n = Math.pow(2, cz);
-    for (const t of visibleTilesForCamera(cam, cz, 420, 740)) {
+    for (const t of visibleTilesForCamera(cam, cz, Math.round(logicalW * 1.16), Math.round(logicalH * 1.16))) {
       const wx = ((t.x % n) + n) % n;
       urls.add(buildTileUrl(cfg, cz, wx, t.y));
     }
@@ -232,6 +320,9 @@ export async function exportRouteVideo(opts: {
   lineScale?: number;
   fontScale?: number;
   fontPreset?: RouteFontPresetId;
+  hudInset?: number;
+  aspectRatio?: RouteAspectId;
+  routePhotos?: Record<string, StoredRoutePhoto>;
   viewMode?: "2d" | "globe";
   detailMode?: RouteDetailMode;
   abort: VideoAbortHandle;
@@ -251,9 +342,13 @@ export async function exportRouteVideo(opts: {
     abort,
     onPhase,
   } = opts;
-  const dotScale = Math.max(0.4, Math.min(2.2, opts.dotScale ?? 1));
-  const lineScale = Math.max(0.4, Math.min(2.5, opts.lineScale ?? 1));
-  const fontScale = Math.max(1, Math.min(2, opts.fontScale ?? 1));
+  const dotScale = Math.max(0.3, Math.min(2.5, (opts.dotScale ?? 1) * ROUTE_DOT_BASE));
+  const lineScale = Math.max(0.3, Math.min(2.5, (opts.lineScale ?? 1) * ROUTE_LINE_BASE));
+  const fontScale = Math.max(0.6, Math.min(2.5, (opts.fontScale ?? 1) * ROUTE_FONT_BASE));
+  const hudInset = Math.max(0, Math.min(30, opts.hudInset ?? 16));
+  const aspect = ROUTE_ASPECT_PRESETS[opts.aspectRatio ?? "9:16"] ?? ROUTE_ASPECT_PRESETS["9:16"];
+  const logW = aspect.logW;
+  const logH = aspect.logH;
   const fontSpec = ROUTE_FONT_PRESETS[opts.fontPreset ?? "source"] ?? ROUTE_FONT_PRESETS.source;
   const CANVAS_FONT = fontSpec.bodyFont;
   const DISPLAY_FONT = fontSpec.displayFont;
@@ -266,13 +361,13 @@ export async function exportRouteVideo(opts: {
     await Promise.race([document.fonts.ready, new Promise(resolve => window.setTimeout(resolve, 1500))]);
   }
 
-  // Exact 9:16 smartphone dimensions (multiples of 16)
-  const outW = isTouchMobile ? 720 : 1008;
-  const outH = isTouchMobile ? 1280 : 1792;
-  const sx = outW / LOG_W;
-  const sy = outH / LOG_H;
+  // Exact aspect-ratio video dimensions (multiples of 16)
+  const outW = isTouchMobile ? aspect.mobileW : aspect.desktopW;
+  const outH = isTouchMobile ? aspect.mobileH : aspect.desktopH;
+  const sx = outW / logW;
+  const sy = outH / logH;
 
-  const plan = buildPlaybackPlan(story, home, durationSec, LOG_W, LOG_H, detailMode);
+  const plan = buildPlaybackPlan(story, home, durationSec, logW, logH, detailMode);
   const cfg = MAP_STYLES[mapStyle];
   const isDark = Boolean(cfg.isDark);
   const useGlobe = viewMode === "globe";
@@ -300,6 +395,31 @@ export async function exportRouteVideo(opts: {
   const tiers = [...new Set(rawTiers.map(z => Math.max(1, Math.min(maxNative, z))))].sort((a, b) => a - b);
   let activeTiers = tiers;
 
+  // Preload all referenced route photo images before encoding frames
+  const photoImageMap = new Map<string, HTMLImageElement>();
+  const photoDict = opts.routePhotos ?? {};
+  const referencedPhotoIds = new Set<string>();
+  for (const ev of events) {
+    if (ev.activePhoto?.photoId) referencedPhotoIds.add(ev.activePhoto.photoId);
+  }
+  await Promise.all(
+    [...referencedPhotoIds].map(async pid => {
+      const stored = photoDict[pid];
+      if (!stored?.dataUrl) return;
+      try {
+        const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+          const el = new Image();
+          el.onload = () => resolve(el);
+          el.onerror = () => reject(new Error("photo load failed"));
+          el.src = stored.dataUrl;
+        });
+        photoImageMap.set(pid, img);
+      } catch {
+        // Ignore broken photo
+      }
+    }),
+  );
+
   try {
     onPhase({ phase: "prep", progress: 0 });
     if (useGlobe && globeStore) {
@@ -308,7 +428,7 @@ export async function exportRouteVideo(opts: {
       const extraOverviewTiles: { z: number; x: number; y: number }[] = [];
       for (const z of [4, Math.max(4, ovZ - 1), ovZ]) {
         if (z <= 3 || z > maxNative) continue;
-        for (const tile of visibleTilesForCamera(plan.overview, z)) {
+        for (const tile of visibleTilesForCamera(plan.overview, z, logW, logH)) {
           extraOverviewTiles.push(tile);
         }
       }
@@ -369,11 +489,11 @@ export async function exportRouteVideo(opts: {
         // Priority 1: Crisp HD tiles for every steady scene + overview
         for (const cam of steadyCams) {
           const targetZ = Math.max(baseZ, Math.min(capZ, Math.round(cam.zoom) + hdBoost));
-          for (const t of visibleTilesForCamera(cam, targetZ)) addTile(targetZ, t.x, t.y);
+          for (const t of visibleTilesForCamera(cam, targetZ, logW, logH)) addTile(targetZ, t.x, t.y);
           // Also include a coarser fallback 2 levels down (when > baseZ) so edges during transitions stay sharp
           const midZ = Math.max(baseZ + 2, targetZ - 2);
           if (midZ > baseZ && midZ < targetZ) {
-            for (const t of visibleTilesForCamera(cam, midZ)) addTile(midZ, t.x, t.y);
+            for (const t of visibleTilesForCamera(cam, midZ, logW, logH)) addTile(midZ, t.x, t.y);
           }
         }
         // Priority 2: Mid-res tiles along fast transitions (z=4, z=6)
@@ -382,7 +502,7 @@ export async function exportRouteVideo(opts: {
             const tz = Math.max(baseZ, Math.min(6, Math.ceil(cam.zoom)));
             for (const z of [4, 6]) {
               if (z <= baseZ || z > tz || z > capZ) continue;
-              for (const t of visibleTilesForCamera(cam, z)) addTile(z, t.x, t.y);
+              for (const t of visibleTilesForCamera(cam, z, logW, logH)) addTile(z, t.x, t.y);
             }
           }
         }
@@ -486,10 +606,10 @@ export async function exportRouteVideo(opts: {
       const centerX = lonToMercX(cam.pacLon) * worldPx;
       const centerY = latToMercY(cam.lat) * worldPx;
       const tileCss = 256 * Math.pow(2, cam.zoom - tierZ);
-      const originX = centerX - LOG_W / 2;
-      const originY = centerY - LOG_H / 2;
+      const originX = centerX - logW / 2;
+      const originY = centerY - logH / 2;
 
-      const tiles = visibleTilesForCamera(cam, tierZ);
+      const tiles = visibleTilesForCamera(cam, tierZ, logW, logH);
       ctx.imageSmoothingEnabled = true;
       ctx.imageSmoothingQuality = "high";
       for (const tile of tiles) {
@@ -542,7 +662,7 @@ export async function exportRouteVideo(opts: {
       }
       const boxW = Math.min(168, maxW + padX * 2);
       const boxH = padY * 2 + lines.length * lineH + (krTotal > 0 || osList.length > 0 ? 4 : 0);
-      const bx = LOG_W - boxW - 10;
+      const bx = logW - boxW - 10;
       const by = 12;
 
       ctx.shadowColor = "rgba(15, 23, 42, 0.14)";
@@ -588,7 +708,7 @@ export async function exportRouteVideo(opts: {
 
       const dateText = formatHudDate(te?.ev.date) || "LiferAtlas";
       const titleText = displayStop
-        ? displayStop.isOverseas && displayStop.label !== displayStop.countryLabel
+        ? displayStop.countryLabel && displayStop.label !== displayStop.countryLabel
           ? `${displayStop.countryLabel} · ${displayStop.label}`
           : displayStop.label
         : "";
@@ -624,28 +744,28 @@ export async function exportRouteVideo(opts: {
       const brandFont = 6.8 * Math.min(1.3, fontScale);
 
       ctx.save();
-      // Symmetric ~6px inner gap inside the 1080x1920 Reels safe zone (top dead zone 73.3px, side dead zones 13.3px @ 360x640)
-      const bx = 19;
-      const boxW = LOG_W - 38;
+      // Symmetric inner margin inside safe zone (Reels safe zone for 9:16; clean edge padding for other aspect ratios)
+      const bx = Math.round(aspect.deadSide + hudInset);
+      const boxW = Math.max(180, logW - bx * 2);
       const maxRightW = Math.round(boxW * 0.56);
 
-      ctx.font = `600 ${rFont1}px ${CANVAS_FONT}`;
+      ctx.font = `400 ${rFont1}px ${CANVAS_FONT}`;
       const rw1 = ctx.measureText(rLine1).width;
-      ctx.font = `500 ${rFont2}px ${CANVAS_FONT}`;
+      ctx.font = `400 ${rFont2}px ${CANVAS_FONT}`;
       const rw2 = ctx.measureText(rLine2).width;
       const rw3 = ctx.measureText(rLine3).width;
       const rightColW = Math.min(maxRightW, Math.max(rw1, rw2, rw3, 76 * Math.min(1.3, fontScale)));
 
       const padY = Math.round(8 * fontScale);
       const boxH = Math.round(16 + 39 * fontScale);
-      const by = 79;
+      const by = Math.round(aspect.deadTop + hudInset);
       const dividerX = bx + boxW - rightColW - 14;
       const leftMaxW = Math.max(60, dividerX - (bx + 11) - 10);
 
       // Sleek LiferAtlas label sits neatly inside the top dead zone just above the safe-zone line
       ctx.textAlign = "left";
       ctx.textBaseline = "bottom";
-      ctx.font = `600 ${brandFont}px ${DISPLAY_FONT}`;
+      ctx.font = `400 ${brandFont}px ${DISPLAY_FONT}`;
       ctx.shadowColor = "rgba(0, 0, 0, 0.55)";
       ctx.shadowBlur = 4;
       ctx.fillStyle = isDark || mapStyle === "satellite" ? "rgba(248, 250, 252, 0.86)" : "rgba(15, 23, 42, 0.78)";
@@ -653,11 +773,11 @@ export async function exportRouteVideo(opts: {
       ctx.shadowColor = "transparent";
       ctx.shadowBlur = 0;
 
-      // High-contrast crisp HUD card inside safe zone
+      // High-contrast crisp square eBird-style HUD card inside safe zone
       ctx.shadowColor = isDark ? "rgba(0, 0, 0, 0.42)" : "rgba(15, 23, 42, 0.16)";
       ctx.shadowBlur = 12;
       ctx.shadowOffsetY = 3;
-      drawRoundedRect(ctx, bx, by, boxW, boxH, 6);
+      drawRoundedRect(ctx, bx, by, boxW, boxH, 2);
       ctx.fillStyle = isDark ? "rgba(7, 15, 28, 0.86)" : "rgba(255, 255, 255, 0.93)";
       ctx.fill();
       ctx.shadowColor = "transparent";
@@ -684,70 +804,120 @@ export async function exportRouteVideo(opts: {
       ctx.textAlign = "left";
       ctx.textBaseline = "middle";
       if (subText) {
-        ctx.font = `600 ${lFont1}px ${CANVAS_FONT}`;
+        ctx.font = `400 ${lFont1}px ${CANVAS_FONT}`;
         ctx.fillStyle = mainColor;
         ctx.fillText(dateText, bx + 11, rowY1, leftMaxW);
-        ctx.font = `500 ${lFont2}px ${DISPLAY_FONT}`;
+        ctx.font = `400 ${lFont2}px ${DISPLAY_FONT}`;
         ctx.fillText(titleText, bx + 11, rowY2, leftMaxW);
         ctx.font = `400 ${lFont3}px ${CANVAS_FONT}`;
         ctx.fillStyle = subColor;
         ctx.fillText(subText, bx + 11, rowY3, leftMaxW);
       } else if (titleText) {
-        ctx.font = `600 ${lFont1}px ${CANVAS_FONT}`;
+        ctx.font = `400 ${lFont1}px ${CANVAS_FONT}`;
         ctx.fillStyle = mainColor;
         ctx.fillText(dateText, bx + 11, by + padY + innerH * 0.3, leftMaxW);
-        ctx.font = `500 ${lFont2}px ${DISPLAY_FONT}`;
+        ctx.font = `400 ${lFont2}px ${DISPLAY_FONT}`;
         ctx.fillText(titleText, bx + 11, by + padY + innerH * 0.72, leftMaxW);
       } else {
-        ctx.font = `600 ${lFont1}px ${CANVAS_FONT}`;
+        ctx.font = `400 ${lFont1}px ${CANVAS_FONT}`;
         ctx.fillStyle = mainColor;
         ctx.fillText(dateText, bx + 11, by + boxH / 2, leftMaxW);
       }
 
       // Right column: cumulative species / checklists / distance
       ctx.textAlign = "right";
-      ctx.font = `600 ${rFont1}px ${CANVAS_FONT}`;
+      ctx.font = `400 ${rFont1}px ${CANVAS_FONT}`;
       ctx.fillStyle = mainColor;
       ctx.fillText(rLine1, bx + boxW - 11, rowY1, maxRightW);
-      ctx.font = `500 ${rFont2}px ${CANVAS_FONT}`;
+      ctx.font = `400 ${rFont2}px ${CANVAS_FONT}`;
       ctx.fillStyle = subColor;
       ctx.fillText(rLine2, bx + boxW - 11, rowY2, maxRightW);
       ctx.fillText(rLine3, bx + boxW - 11, rowY3, maxRightW);
       ctx.restore();
     };
 
+    const drawBottomPhoto = (ctx: CanvasRenderingContext2D, eventIdx: number) => {
+      if (eventIdx < 0) return;
+      const te = plan.timedEvents[eventIdx];
+      const active = te?.ev.activePhoto;
+      if (!active?.photoId) return;
+      const img = photoImageMap.get(active.photoId);
+      if (!img) return;
+      const natW = Math.max(1, img.naturalWidth || img.width);
+      const natH = Math.max(1, img.naturalHeight || img.height);
+
+      const maxW = aspect.id === "16:9" ? Math.min(160, Math.round(logW * 0.26)) : Math.round(logW * 0.34);
+      const maxH = aspect.id === "16:9" ? Math.round(logH * 0.38) : Math.round(logH * 0.24);
+      const ratio = Math.min(maxW / natW, maxH / natH);
+      const drawW = Math.max(36, Math.round(natW * ratio));
+      const drawH = Math.max(36, Math.round(natH * ratio));
+      const caption = active.caption?.trim() ?? "";
+      const captionH = caption ? Math.round(14 * Math.min(1.25, fontScale) + 6) : 0;
+      const pad = 3;
+      const cardW = drawW + pad * 2;
+      const cardH = drawH + pad * 2 + captionH;
+
+      const bx = Math.round(aspect.deadSide + hudInset);
+      const by = Math.round(logH - aspect.deadBottom - hudInset - cardH);
+
+      ctx.save();
+      ctx.shadowColor = isDark ? "rgba(0, 0, 0, 0.55)" : "rgba(15, 23, 42, 0.24)";
+      ctx.shadowBlur = 12;
+      ctx.shadowOffsetY = 3;
+      drawRoundedRect(ctx, bx, by, cardW, cardH, 2);
+      ctx.fillStyle = isDark ? "rgba(7, 15, 28, 0.88)" : "rgba(255, 255, 255, 0.94)";
+      ctx.fill();
+      ctx.shadowColor = "transparent";
+      ctx.shadowBlur = 0;
+      ctx.shadowOffsetY = 0;
+      ctx.strokeStyle = isDark ? "rgba(255, 255, 255, 0.32)" : "rgba(15, 23, 42, 0.22)";
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
+      ctx.drawImage(img, bx + pad, by + pad, drawW, drawH);
+
+      if (caption) {
+        ctx.font = `400 ${8.5 * Math.min(1.25, fontScale)}px ${CANVAS_FONT}`;
+        ctx.fillStyle = isDark ? "#f8fafc" : "#1e293b";
+        ctx.textAlign = "left";
+        ctx.textBaseline = "middle";
+        ctx.fillText(caption, bx + pad + 2, by + pad + drawH + captionH / 2 + 0.5, drawW - 4);
+      }
+      ctx.restore();
+    };
+
     const drawPolarFade = (ctx: CanvasRenderingContext2D, mapTopY: number, mapBottomY: number, fadeU: number) => {
       const bgRgb = isDark ? "8, 17, 30" : "232, 238, 242";
       const needsTop = mapTopY > -20 || fadeU > 0.01;
-      const needsBottom = mapBottomY < LOG_H + 20 || fadeU > 0.01;
-      const fadeH = Math.max(76, 90 * fadeU + 56);
+      const needsBottom = mapBottomY < logH + 20 || fadeU > 0.01;
+      const fadeH = Math.max(54, Math.min(90 * fadeU + 56, logH * 0.24));
 
       ctx.save();
       if (needsTop) {
         const startY = Math.max(0, mapTopY);
         if (startY > 0) {
           ctx.fillStyle = `rgb(${bgRgb})`;
-          ctx.fillRect(0, 0, LOG_W, startY + 2);
+          ctx.fillRect(0, 0, logW, startY + 2);
         }
         const gTop = ctx.createLinearGradient(0, startY, 0, startY + fadeH);
         gTop.addColorStop(0, `rgba(${bgRgb}, 1)`);
         gTop.addColorStop(0.5, `rgba(${bgRgb}, 0.55)`);
         gTop.addColorStop(1, `rgba(${bgRgb}, 0)`);
         ctx.fillStyle = gTop;
-        ctx.fillRect(0, startY, LOG_W, fadeH);
+        ctx.fillRect(0, startY, logW, fadeH);
       }
       if (needsBottom) {
-        const endY = Math.min(LOG_H, mapBottomY);
-        if (endY < LOG_H) {
+        const endY = Math.min(logH, mapBottomY);
+        if (endY < logH) {
           ctx.fillStyle = `rgb(${bgRgb})`;
-          ctx.fillRect(0, endY - 2, LOG_W, LOG_H - endY + 2);
+          ctx.fillRect(0, endY - 2, logW, logH - endY + 2);
         }
         const gBot = ctx.createLinearGradient(0, endY, 0, endY - fadeH);
         gBot.addColorStop(0, `rgba(${bgRgb}, 1)`);
         gBot.addColorStop(0.5, `rgba(${bgRgb}, 0.55)`);
         gBot.addColorStop(1, `rgba(${bgRgb}, 0)`);
         ctx.fillStyle = gBot;
-        ctx.fillRect(0, endY - fadeH, LOG_W, fadeH);
+        ctx.fillRect(0, endY - fadeH, logW, fadeH);
       }
       ctx.restore();
     };
@@ -774,21 +944,29 @@ export async function exportRouteVideo(opts: {
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
 
-      // Top letterbox title (cleanly inside Reels 220px top dead zone & 4:5 Feed crop)
-      ctx.font = `600 ${20 * fontScale}px ${DISPLAY_FONT}`;
+      // Top letterbox title
+      const topY =
+        aspect.id === "9:16"
+          ? Math.round(108 + 8 * fontScale)
+          : Math.round(aspect.deadTop + 18 + 8 * fontScale);
+      ctx.font = `400 ${20 * fontScale}px ${DISPLAY_FONT}`;
       ctx.fillStyle = mainColor;
-      ctx.fillText(yearTitle, LOG_W / 2, Math.round(108 + 8 * fontScale));
+      ctx.fillText(yearTitle, logW / 2, topY);
 
-      // Bottom letterbox summary + LiferAtlas brand (cleanly ABOVE Reels 450px bottom dead zone @ y=490)
-      const summaryY = Math.round(452 - 5 * fontScale);
+      // Bottom letterbox summary + LiferAtlas brand
+      const summaryY =
+        aspect.id === "9:16"
+          ? Math.round(452 - 5 * fontScale)
+          : Math.round(logH - aspect.deadBottom - 20 - 4 * fontScale);
       if (summaryLine) {
-        ctx.font = `500 ${11 * fontScale}px ${CANVAS_FONT}`;
+        ctx.font = `400 ${11 * fontScale}px ${CANVAS_FONT}`;
         ctx.fillStyle = mainColor;
-        ctx.fillText(summaryLine, LOG_W / 2, summaryY, LOG_W - 36);
+        ctx.fillText(summaryLine, logW / 2, summaryY, logW - 36);
       }
-      ctx.font = `500 ${7 * Math.min(1.3, fontScale)}px ${DISPLAY_FONT}`;
+      ctx.font = `400 ${7 * Math.min(1.3, fontScale)}px ${DISPLAY_FONT}`;
       ctx.fillStyle = subColor;
-      ctx.fillText("LiferAtlas", LOG_W / 2, Math.min(478, summaryY + Math.round(12 * fontScale + 4)));
+      const brandMaxY = aspect.id === "9:16" ? 478 : logH - 10;
+      ctx.fillText("LiferAtlas", logW / 2, Math.min(brandMaxY, summaryY + Math.round(12 * fontScale + 4)));
       ctx.restore();
     };
 
@@ -805,8 +983,8 @@ export async function exportRouteVideo(opts: {
       const worldPx = 256 * Math.pow(2, cam.zoom);
       const centerX = lonToMercX(cam.pacLon) * worldPx;
       const centerY = latToMercY(cam.lat) * worldPx;
-      const originX = centerX - LOG_W / 2;
-      const originY = centerY - LOG_H / 2;
+      const originX = centerX - logW / 2;
+      const originY = centerY - logH / 2;
 
       const project = (lat: number, pacLon: number): [number, number] => [
         lonToMercX(pacLon) * worldPx - originX,
@@ -816,7 +994,7 @@ export async function exportRouteVideo(opts: {
       // 1. Background & dynamic basemap tiles
       ctx.setTransform(sx, 0, 0, sy, 0, 0);
       ctx.fillStyle = isDark ? "#08111e" : "#e8eef2";
-      ctx.fillRect(0, 0, LOG_W, LOG_H);
+      ctx.fillRect(0, 0, logW, logH);
 
       ctx.imageSmoothingEnabled = true;
       ctx.imageSmoothingQuality = "high";
@@ -842,7 +1020,7 @@ export async function exportRouteVideo(opts: {
         : mapStyle === "satellite"
           ? "rgba(10, 20, 32, 0.10)"
           : "rgba(255, 255, 255, 0.06)";
-      ctx.fillRect(0, 0, LOG_W, LOG_H);
+      ctx.fillRect(0, 0, logW, logH);
 
       // 2. Routes & destinations up to elapsedMs
       let lastStartedIdx = -1;
@@ -1008,7 +1186,7 @@ export async function exportRouteVideo(opts: {
             home,
             dotScale,
             lineScale,
-            logicalWidth: LOG_W,
+            logicalWidth: logW,
           });
         }
 
@@ -1045,6 +1223,7 @@ export async function exportRouteVideo(opts: {
           outCtx.save();
           outCtx.globalAlpha = 1 - gCam.finaleFadeU;
           drawBottomHud(outCtx, frameData.lastStartedIdx, frameData.liveDistanceKm);
+          drawBottomPhoto(outCtx, frameData.lastStartedIdx);
           if (showStatsHud) drawStatsHud(outCtx, frameData.lastStartedIdx);
           outCtx.restore();
         }
@@ -1060,6 +1239,7 @@ export async function exportRouteVideo(opts: {
         outCtx.save();
         outCtx.globalAlpha = 1 - finaleFadeU;
         drawBottomHud(outCtx, lastStartedIdx, liveDistanceKm);
+        drawBottomPhoto(outCtx, lastStartedIdx);
         if (showStatsHud) drawStatsHud(outCtx, lastStartedIdx);
         outCtx.restore();
       }

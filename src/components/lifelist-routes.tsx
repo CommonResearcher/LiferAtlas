@@ -3,9 +3,6 @@ import Leaflet from "leaflet";
 import "leaflet/dist/leaflet.css";
 import {
   BedDouble,
-  Check,
-  ChevronLeft,
-  ChevronRight,
   Crosshair,
   Eye,
   EyeOff,
@@ -13,7 +10,9 @@ import {
   Focus,
   Frame,
   Globe,
-  Home,
+  Image as ImageIcon,
+  ImageOff,
+  List,
   Map as MapIcon,
   MapPin,
   Maximize2,
@@ -23,7 +22,7 @@ import {
   Plus,
   RotateCcw,
   Route as RouteIcon,
-  Smartphone,
+  SlidersHorizontal,
   Square,
   Trash2,
   Upload,
@@ -43,21 +42,32 @@ import { loadNumberPref, loadPref, matchesSelectedYears, savePref } from "../lib
 import {
   buildRouteStory,
   computeCumulativeHudStats,
-  defaultRouteEdits,
   loadRouteEdits,
   saveRouteEdits,
-  sliceStoryByMonth,
   type CustomStop,
   type CustomStopKind,
   type RouteDetailMode,
   type RouteEdits,
+  type RoutePhotoCue,
   type StoryNode,
 } from "../lib/route-engine";
+import {
+  deleteRoutePhoto,
+  loadAllRoutePhotos,
+  prepareRoutePhoto,
+  saveRoutePhoto,
+  type StoredRoutePhoto,
+} from "../lib/route-photos";
 import { resolveRegionForChecklist } from "../lib/regions-kr";
 import {
   exportRouteVideo,
   prewarmLeafletTilesForPlan,
+  ROUTE_ASPECT_PRESETS,
+  ROUTE_DOT_BASE,
+  ROUTE_FONT_BASE,
   ROUTE_FONT_PRESETS,
+  ROUTE_LINE_BASE,
+  type RouteAspectId,
   type RouteFontPresetId,
 } from "../lib/route-video";
 import {
@@ -93,8 +103,11 @@ type PickTarget =
 
 type InsertDraft = {
   afterStopId: string;
-  stopKind: CustomStopKind;
+  stopKind: CustomStopKind | "photo";
   label: string;
+  photoShow?: boolean;
+  pendingPhoto?: StoredRoutePhoto | null;
+  photoBusy?: boolean;
 };
 
 type MobilePane = "list" | "map";
@@ -110,7 +123,7 @@ function escapeHtml(value: string): string {
 
 function makeCustomMarkerIcon(kind: CustomStopKind) {
   const cls = kind === "stay" ? "is-stay" : kind === "home" ? "is-home" : "";
-  const glyph = kind === "stay" ? "숙" : kind === "home" ? "집" : "경";
+  const glyph = kind === "stay" ? "숙" : kind === "home" ? "시" : "경";
   return Leaflet.divIcon({
     className: "routes-map-icon",
     html: `<span class="routes-marker-custom ${cls}">${glyph}</span>`,
@@ -138,18 +151,21 @@ export default function LifeListRoutes({
 }) {
   const { lang, isKo, L } = useLang();
   const [edits, setEdits] = useState<RouteEdits>(() => loadRouteEdits());
-  const [appliedEdits, setAppliedEdits] = useState<RouteEdits | null>(null);
-  const [selectedMonth, setSelectedMonth] = useState<string>("");
+  const [appliedEdits, setAppliedEdits] = useState<RouteEdits>(() => loadRouteEdits());
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [selectedEventId, setSelectedEventId] = useState<string | null>(null);
+  const [rangeStopIds, setRangeStopIds] = useState<string[]>([]);
   const [scrollNodeId, setScrollNodeId] = useState<{ id: string; seq: number } | null>(null);
   const [pickTarget, setPickTarget] = useState<PickTarget | null>(null);
   const [insertDraft, setInsertDraft] = useState<InsertDraft | null>(null);
+  const [routePhotos, setRoutePhotos] = useState<Record<string, StoredRoutePhoto>>({});
   const [showHomeMenu, setShowHomeMenu] = useState(false);
+  const [showSettingsMenu, setShowSettingsMenu] = useState(false);
+  const homeMenuRef = useRef<HTMLDivElement>(null);
+  const settingsMenuRef = useRef<HTMLDivElement>(null);
   const [mobilePane, setMobilePane] = useState<MobilePane>("list");
   const [mapStyle, setMapStyle] = useState<MapStyleId>(loadRoutesMapStyle);
   const [styleModalOpen, setStyleModalOpen] = useState(false);
-  const [phoneFrame, setPhoneFrame] = useState(true);
   const [fullscreen, setFullscreen] = useState(false);
 
   // Playback & Video state
@@ -159,9 +175,13 @@ export default function LifeListRoutes({
   const [videoDurationSec, setVideoDurationSec] = useState(() =>
     Math.round(loadNumberPref("routes.videoDurationSec", 20, 3, 120)),
   );
-  const [dotScale, setDotScale] = useState(() => loadNumberPref("routes.dotScale", 1, 0.4, 2.2));
-  const [lineScale, setLineScale] = useState(() => loadNumberPref("routes.lineScale", 1, 0.4, 2.5));
-  const [fontScale, setFontScale] = useState(() => loadNumberPref("routes.fontScale", 1, 1, 2));
+  const [dotScale, setDotScale] = useState(() => loadNumberPref("routes.dotScale.v2", 1, 0.4, 2.2));
+  const [lineScale, setLineScale] = useState(() => loadNumberPref("routes.lineScale.v2", 1, 0.4, 2.5));
+  const [fontScale, setFontScale] = useState(() => loadNumberPref("routes.fontScale.v2", 1, 0.7, 1.8));
+  const effectiveDotScale = dotScale * ROUTE_DOT_BASE;
+  const effectiveLineScale = lineScale * ROUTE_LINE_BASE;
+  const effectiveFontScale = fontScale * ROUTE_FONT_BASE;
+  const [hudInset, setHudInset] = useState(() => Math.round(loadNumberPref("routes.hudInset", 16, 0, 30)));
   const [fontPreset, setFontPreset] = useState<RouteFontPresetId>(() =>
     loadPref(
       "routes.fontPreset",
@@ -169,8 +189,15 @@ export default function LifeListRoutes({
       (v): v is RouteFontPresetId => typeof v === "string" && v in ROUTE_FONT_PRESETS,
     ),
   );
+  const [aspectRatio, setAspectRatio] = useState<RouteAspectId>(() =>
+    loadPref(
+      "routes.aspectRatio",
+      "9:16",
+      (v): v is RouteAspectId => typeof v === "string" && v in ROUTE_ASPECT_PRESETS,
+    ),
+  );
   const [viewMode, setViewMode] = useState<"2d" | "globe">(() =>
-    loadPref("routes.viewMode", "2d", (v): v is "2d" | "globe" => v === "2d" || v === "globe"),
+    loadPref("routes.viewMode.v2", "globe", (v): v is "2d" | "globe" => v === "2d" || v === "globe"),
   );
   const [detailMode, setDetailMode] = useState<RouteDetailMode>(() =>
     loadPref("routes.detailMode", "detailed", (v): v is RouteDetailMode => v === "detailed" || v === "summary"),
@@ -207,6 +234,7 @@ export default function LifeListRoutes({
   const arcLayerRef = useRef<Leaflet.LayerGroup | null>(null);
   const styleDialogRef = useRef<HTMLDialogElement>(null);
   const filePickerRef = useRef<HTMLInputElement>(null);
+  const photoInputRef = useRef<HTMLInputElement>(null);
   const nodeElMapRef = useRef<Map<string, HTMLDivElement>>(new Map());
   const videoAbortRef = useRef<VideoAbortHandle | null>(null);
   const pickTargetRef = useRef<PickTarget | null>(null);
@@ -217,27 +245,45 @@ export default function LifeListRoutes({
   }, [edits]);
 
   useEffect(() => {
+    let cancelled = false;
+    void loadAllRoutePhotos().then(loaded => {
+      if (!cancelled) setRoutePhotos(loaded);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
     savePref("routes.videoDurationSec", videoDurationSec);
   }, [videoDurationSec]);
 
   useEffect(() => {
-    savePref("routes.dotScale", dotScale);
+    savePref("routes.dotScale.v2", dotScale);
   }, [dotScale]);
 
   useEffect(() => {
-    savePref("routes.lineScale", lineScale);
+    savePref("routes.lineScale.v2", lineScale);
   }, [lineScale]);
 
   useEffect(() => {
-    savePref("routes.fontScale", fontScale);
+    savePref("routes.fontScale.v2", fontScale);
   }, [fontScale]);
+
+  useEffect(() => {
+    savePref("routes.hudInset", hudInset);
+  }, [hudInset]);
 
   useEffect(() => {
     savePref("routes.fontPreset", fontPreset);
   }, [fontPreset]);
 
   useEffect(() => {
-    savePref("routes.viewMode", viewMode);
+    savePref("routes.aspectRatio", aspectRatio);
+  }, [aspectRatio]);
+
+  useEffect(() => {
+    savePref("routes.viewMode.v2", viewMode);
   }, [viewMode]);
 
   useEffect(() => {
@@ -284,43 +330,37 @@ export default function LifeListRoutes({
     });
   }, [checklists, country, year]);
 
-  const fullStory = useMemo(
+  const story = useMemo(
     () => buildRouteStory(filteredChecklists, edits, lang, detailMode),
     [filteredChecklists, edits, lang, detailMode],
   );
 
-  const story = useMemo(
-    () => sliceStoryByMonth(fullStory, selectedMonth, lang),
-    [fullStory, selectedMonth, lang],
-  );
+  const aspectSpec = ROUTE_ASPECT_PRESETS[aspectRatio];
 
-  const fullGenerated = useMemo(
-    () => (appliedEdits ? buildRouteStory(filteredChecklists, appliedEdits, lang, detailMode) : null),
+  const generated = useMemo(
+    () => buildRouteStory(filteredChecklists, appliedEdits, lang, detailMode),
     [appliedEdits, filteredChecklists, lang, detailMode],
   );
 
-  const generated = useMemo(
-    () => (fullGenerated ? sliceStoryByMonth(fullGenerated, selectedMonth, lang) : null),
-    [fullGenerated, selectedMonth, lang],
-  );
-
   const isDirty = useMemo(
-    () => Boolean(appliedEdits && JSON.stringify(appliedEdits) !== JSON.stringify(edits)),
+    () => JSON.stringify(appliedEdits) !== JSON.stringify(edits),
     [appliedEdits, edits],
   );
 
+  // Auto-sync edits to preview when preview is visible (desktop split or mobile preview tab)
   useEffect(() => {
-    if (selectedMonth && !fullStory.monthOptions.some(([m]) => m === selectedMonth)) {
-      setSelectedMonth("");
+    if (!isDirty) return;
+    if (mobilePane === "map" || window.innerWidth >= 1000) {
+      setAppliedEdits(edits);
     }
-  }, [fullStory.monthOptions, selectedMonth]);
+  }, [edits, isDirty, mobilePane]);
 
   const playbackPlan = useMemo(
     () =>
-      generated && generated.events.length
-        ? buildPlaybackPlan(generated, edits.home, videoDurationSec, 360, 640, detailMode)
+      generated.events.length
+        ? buildPlaybackPlan(generated, edits.home, videoDurationSec, aspectSpec.logW, aspectSpec.logH, detailMode)
         : null,
-    [generated, edits.home, videoDurationSec, detailMode],
+    [generated, edits.home, videoDurationSec, aspectSpec.logW, aspectSpec.logH, detailMode],
   );
 
   // Reset playback when generated events change
@@ -368,8 +408,8 @@ export default function LifeListRoutes({
     if (!m) return;
     if (viewMode === "globe") {
       const ov = playbackPlan.overview;
-      const hostW = mapHostRef.current?.clientWidth || 360;
-      const zoomAdjust = Math.log2(Math.max(0.5, hostW / 360));
+      const hostW = mapHostRef.current?.clientWidth || aspectSpec.logW;
+      const zoomAdjust = Math.log2(Math.max(0.5, hostW / aspectSpec.logW));
       m.setView([ov.lat, ov.pacLon], ov.zoom + zoomAdjust, { animate: false });
       return;
     }
@@ -492,11 +532,33 @@ export default function LifeListRoutes({
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         if (styleModalOpen || videoModalOpen) return;
+        if (showSettingsMenu) {
+          setShowSettingsMenu(false);
+          return;
+        }
+        if (showHomeMenu) {
+          setShowHomeMenu(false);
+          return;
+        }
         if (pickTarget) {
           setPickTarget(null);
           return;
         }
+        if (rangeStopIds.length > 0) {
+          setRangeStopIds([]);
+          return;
+        }
         if (fullscreen && !document.fullscreenElement) setFullscreen(false);
+      }
+    };
+    const onPointerDown = (e: MouseEvent) => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (showHomeMenu && homeMenuRef.current && !homeMenuRef.current.contains(target)) {
+        setShowHomeMenu(false);
+      }
+      if (showSettingsMenu && settingsMenuRef.current && !settingsMenuRef.current.contains(target)) {
+        setShowSettingsMenu(false);
       }
     };
     const syncNative = () => {
@@ -506,12 +568,14 @@ export default function LifeListRoutes({
       }
     };
     window.addEventListener("keydown", onKey);
+    document.addEventListener("mousedown", onPointerDown);
     document.addEventListener("fullscreenchange", syncNative);
     return () => {
       window.removeEventListener("keydown", onKey);
+      document.removeEventListener("mousedown", onPointerDown);
       document.removeEventListener("fullscreenchange", syncNative);
     };
-  }, [fullscreen, pickTarget, styleModalOpen, videoModalOpen]);
+  }, [fullscreen, pickTarget, rangeStopIds.length, showHomeMenu, showSettingsMenu, styleModalOpen, videoModalOpen]);
 
   useEffect(() => {
     const el = panelRef.current;
@@ -532,9 +596,12 @@ export default function LifeListRoutes({
   }, [fullscreen]);
 
   useEffect(() => {
-    const timer = window.setTimeout(() => mapRef.current?.invalidateSize(), 80);
+    const timer = window.setTimeout(() => {
+      mapRef.current?.invalidateSize();
+      if (viewMode === "globe") setGlobeTick(t => t + 1);
+    }, 80);
     return () => window.clearTimeout(timer);
-  }, [mobilePane, phoneFrame]);
+  }, [mobilePane, aspectRatio, viewMode]);
 
   const handleMapClickForPick = useCallback((lat: number, lon: number) => {
     const target = pickTargetRef.current;
@@ -545,7 +612,7 @@ export default function LifeListRoutes({
     if (target.kind === "home") {
       setEdits(prev => ({
         ...prev,
-        home: { label: prev.home?.label || "집", lat: roundedLat, lon: normLon },
+        home: { label: prev.home?.label || "시작점", lat: roundedLat, lon: normLon },
       }));
     } else if (target.kind === "new-stop") {
       const stop: CustomStop = {
@@ -554,7 +621,7 @@ export default function LifeListRoutes({
         kind: target.stopKind,
         label:
           target.label.trim() ||
-          (target.stopKind === "stay" ? "숙소" : target.stopKind === "home" ? "집" : "경유지"),
+          (target.stopKind === "stay" ? "숙소" : target.stopKind === "home" ? "시작점" : "경유지"),
         lat: roundedLat,
         lon: normLon,
       };
@@ -696,7 +763,7 @@ export default function LifeListRoutes({
 
   const fitKeyRef = useRef("");
   useEffect(() => {
-    const key = `${country}|${year}|${selectedMonth}|${story.stops.length}`;
+    const key = `${country}|${year}|${story.stops.length}`;
     if (fitKeyRef.current === key) return;
     fitKeyRef.current = key;
     if (story.stops.length) {
@@ -707,7 +774,7 @@ export default function LifeListRoutes({
         fitView();
       }
     }
-  }, [country, year, selectedMonth, story.stops.length, viewMode, computeGlobeOverviewCam, fitView]);
+  }, [country, year, story.stops.length, viewMode, computeGlobeOverviewCam, fitView]);
 
   const globeModeFitRef = useRef(false);
   useEffect(() => {
@@ -830,8 +897,8 @@ export default function LifeListRoutes({
       dots,
       pulses,
       home: edits.home,
-      dotScale,
-      lineScale,
+      dotScale: effectiveDotScale,
+      lineScale: effectiveLineScale,
       logicalWidth: cssW,
     });
   }, [
@@ -845,8 +912,8 @@ export default function LifeListRoutes({
     edits.home,
     selectedEventId,
     selectedNodeId,
-    dotScale,
-    lineScale,
+    effectiveDotScale,
+    effectiveLineScale,
   ]);
 
   // Draw dots for non-Seoul region centers + home + custom markers
@@ -889,7 +956,7 @@ export default function LifeListRoutes({
     for (const g of grouped.values()) {
       const isSel = selectedNodeId === g.lastNodeId;
       const baseRadius = (g.isOverseas ? 3.0 : 2.3) + Math.min(1.2, Math.log2(g.visits) * 0.4) + (isSel ? 1.8 : 0);
-      const radius = Math.max(0.8, baseRadius * dotScale);
+      const radius = Math.max(0.8, baseRadius * effectiveDotScale);
       const marker = Leaflet.circleMarker([g.lat, toPacificLon(g.lon)], {
         radius,
         color: isSel ? "#ffffff" : "rgba(255,255,255,0.75)",
@@ -947,14 +1014,14 @@ export default function LifeListRoutes({
       const pacLon = toPacificLon(edits.home.lon);
       // Soft halo dot + crisp small core dot (same minimal style as region dots)
       Leaflet.circleMarker([edits.home.lat, pacLon], {
-        radius: Math.max(0.8, 6.5 * dotScale),
+        radius: Math.max(0.8, 6.5 * effectiveDotScale),
         color: "transparent",
         fillColor: "#fef08a",
         fillOpacity: 0.25,
         interactive: false,
       }).addTo(layer);
       const hm = Leaflet.circleMarker([edits.home.lat, pacLon], {
-        radius: Math.max(0.8, 3.4 * dotScale),
+        radius: Math.max(0.8, 3.4 * effectiveDotScale),
         color: "rgba(255,255,255,0.9)",
         weight: 1.1,
         fillColor: "#fef08a",
@@ -963,7 +1030,7 @@ export default function LifeListRoutes({
       hm.bindTooltip(escapeHtml(edits.home.label), { direction: "top", offset: [0, -6] });
       hm.addTo(layer);
     }
-  }, [story.stops, generated, activeUpToIdx, edits.home, selectedNodeId, dotScale, isKo, handleMapClickForPick]);
+  }, [story.stops, generated, activeUpToIdx, edits.home, selectedNodeId, effectiveDotScale, isKo, handleMapClickForPick]);
 
   // Draw directional colored curved arcs (progressive draw during playback/scrubbing)
   useEffect(() => {
@@ -981,7 +1048,7 @@ export default function LifeListRoutes({
         // Soft outer glow line (thin & crisp)
         Leaflet.polyline(ev.coords, {
           color: isSelected ? "#ffffff" : ev.color,
-          weight: Math.max(0.4, (isSelected ? 5.2 : 2.8) * lineScale),
+          weight: Math.max(0.4, (isSelected ? 5.2 : 2.8) * effectiveLineScale),
           opacity: isSelected ? 0.28 : 0.16,
           lineCap: "round",
           lineJoin: "round",
@@ -990,7 +1057,7 @@ export default function LifeListRoutes({
         // Bright crisp core line
         const line = Leaflet.polyline(ev.coords, {
           color: isSelected ? "#ffffff" : ev.color,
-          weight: Math.max(0.4, (isSelected ? 2.4 : ev.isAir ? 1.2 : 1.1) * lineScale),
+          weight: Math.max(0.4, (isSelected ? 2.4 : ev.isAir ? 1.2 : 1.1) * effectiveLineScale),
           opacity: isSelected ? 1 : 0.88,
           lineCap: "round",
           lineJoin: "round",
@@ -1034,7 +1101,7 @@ export default function LifeListRoutes({
           // Outer glow (thin halo)
           Leaflet.polyline(pts, {
             color: te.ev.color,
-            weight: Math.max(0.4, (done ? (isFinale ? 3.2 : 2.8) : 4.0) * lineScale),
+            weight: Math.max(0.4, (done ? (isFinale ? 3.2 : 2.8) : 4.0) * effectiveLineScale),
             opacity: done ? (isFinale ? 0.25 : 0.14) : 0.24,
             lineCap: "round",
             lineJoin: "round",
@@ -1043,7 +1110,7 @@ export default function LifeListRoutes({
           // Bright crisp core
           Leaflet.polyline(pts, {
             color: te.ev.color,
-            weight: Math.max(0.4, (done ? (isFinale ? 1.3 : 1.05) : 1.6) * lineScale),
+            weight: Math.max(0.4, (done ? (isFinale ? 1.3 : 1.05) : 1.6) * effectiveLineScale),
             opacity: done ? (isFinale ? 0.94 : 0.78) : 0.98,
             lineCap: "round",
             lineJoin: "round",
@@ -1052,7 +1119,7 @@ export default function LifeListRoutes({
           if (!done) {
             Leaflet.polyline(pts, {
               color: "#ffffff",
-              weight: Math.max(0.4, 0.6 * lineScale),
+              weight: Math.max(0.4, 0.6 * effectiveLineScale),
               opacity: 0.80,
               lineCap: "round",
               lineJoin: "round",
@@ -1063,14 +1130,14 @@ export default function LifeListRoutes({
 
         if (!done) {
           Leaflet.circleMarker([head[0], head[1]], {
-            radius: Math.max(0.8, (te.ev.isAir ? 5.2 : 4.6) * dotScale),
+            radius: Math.max(0.8, (te.ev.isAir ? 5.2 : 4.6) * effectiveDotScale),
             color: "transparent",
             fillColor: te.ev.color,
             fillOpacity: 0.24,
             interactive: false,
           }).addTo(layer);
           Leaflet.circleMarker([head[0], head[1]], {
-            radius: Math.max(0.8, (te.ev.isAir ? 2.4 : 2.1) * dotScale),
+            radius: Math.max(0.8, (te.ev.isAir ? 2.4 : 2.1) * effectiveDotScale),
             color: "#ffffff",
             weight: 0.9,
             fillColor: te.ev.color,
@@ -1090,15 +1157,22 @@ export default function LifeListRoutes({
         }).addTo(layer);
       }
     }
-  }, [generated, playMs, playbackPlan, selectedEventId, dotScale, lineScale, handleMapClickForPick]);
+  }, [generated, playMs, playbackPlan, selectedEventId, effectiveDotScale, effectiveLineScale, handleMapClickForPick]);
 
-  const handleGenerate = () => {
-    setAppliedEdits(edits);
-    setSelectedEventId(null);
-    setPlaying(false);
-    setPlayMs(null);
-    if (window.innerWidth < 1000) setMobilePane("map");
-    window.setTimeout(() => fitView(), 80);
+  const handleOpenPreview = () => {
+    if (isDirty) {
+      setAppliedEdits(edits);
+      setSelectedEventId(null);
+      setPlaying(false);
+      setPlayMs(null);
+      window.setTimeout(() => fitView(), 90);
+    }
+    setMobilePane("map");
+  };
+
+  const handleOpenVideoModal = () => {
+    if (isDirty) setAppliedEdits(edits);
+    setVideoModalOpen(true);
   };
 
   const handleTogglePlay = async () => {
@@ -1115,7 +1189,7 @@ export default function LifeListRoutes({
     }
 
     const startFromZero = playMs === null || playMs >= playbackPlan.totalMs;
-    const planKey = `${mapStyle}|${viewMode}|${detailMode}|${videoDurationSec}|${playbackPlan.timedEvents.length}|${playbackPlan.overview.lat.toFixed(2)}|${playbackPlan.overview.pacLon.toFixed(2)}`;
+    const planKey = `${mapStyle}|${viewMode}|${detailMode}|${aspectRatio}|${videoDurationSec}|${playbackPlan.timedEvents.length}|${playbackPlan.overview.lat.toFixed(2)}|${playbackPlan.overview.pacLon.toFixed(2)}`;
 
     if (playPreloadedKeyRef.current !== planKey) {
       const abort: VideoAbortHandle = { cancelled: false };
@@ -1143,6 +1217,8 @@ export default function LifeListRoutes({
             abort,
             pct => setPlayPrepProgress(pct),
             isTouchMobile,
+            aspectSpec.logW,
+            aspectSpec.logH,
           );
           if (abort.cancelled) return;
           const m = mapRef.current;
@@ -1170,9 +1246,9 @@ export default function LifeListRoutes({
 
   const handleStartVideo = async (sec: number) => {
     const map = mapRef.current;
-    const targetStory = generated ?? story;
+    const targetStory = isDirty ? story : generated;
     if (!map || !targetStory.events.length) return;
-    if (!appliedEdits) setAppliedEdits(edits);
+    if (isDirty) setAppliedEdits(edits);
 
     const abort: VideoAbortHandle = { cancelled: false };
     videoAbortRef.current = abort;
@@ -1181,7 +1257,7 @@ export default function LifeListRoutes({
     const isTouchMobile =
       /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) ||
       (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
-    const labelTag = [country || (isKo ? "전세계" : "World"), selectedMonth || year.replaceAll(",", "-") || ""].filter(Boolean).join("-");
+    const labelTag = [country || (isKo ? "전세계" : "World"), year.replaceAll(",", "-") || ""].filter(Boolean).join("-");
 
     try {
       await exportRouteVideo({
@@ -1198,6 +1274,9 @@ export default function LifeListRoutes({
         lineScale,
         fontScale,
         fontPreset,
+        hudInset,
+        aspectRatio,
+        routePhotos,
         viewMode,
         detailMode,
         abort,
@@ -1222,15 +1301,118 @@ export default function LifeListRoutes({
     setVideoState(null);
   };
 
-  const handleToggleTransition = (tKey: string, nextVal: "stay" | "home", isDefaultReturn: boolean) => {
+  const handleUnblockTrip = (nodesInGroup: StoryNode[]) => {
+    const keys = nodesInGroup
+      .filter(n => n.kind === "visit" && n.transitionKey)
+      .map(n => ({ key: n.transitionKey!, isDefaultReturn: Boolean(n.isDefaultReturn) }));
+    if (!keys.length) return;
     setEdits(prev => {
       const next = { ...prev.transitionOverrides };
-      const defaultVal = isDefaultReturn ? "home" : "stay";
-      if (nextVal === defaultVal) delete next[tKey];
-      else next[tKey] = nextVal;
+      for (const { key, isDefaultReturn } of keys) {
+        if (isDefaultReturn) delete next[key];
+        else next[key] = "home";
+      }
       return { ...prev, transitionOverrides: next };
     });
+    setRangeStopIds([]);
   };
+
+  const rangeSelection = useMemo(() => {
+    if (!rangeStopIds.length) return null;
+    const idxMap = new Map<string, number>();
+    story.stops.forEach((s, idx) => idxMap.set(s.id, idx));
+    const firstIdx = idxMap.get(rangeStopIds[0]);
+    if (firstIdx === undefined) return null;
+    if (rangeStopIds.length === 1) {
+      return {
+        startIdx: firstIdx,
+        endIdx: firstIdx,
+        count: 1,
+        ids: new Set<string>([rangeStopIds[0]]),
+        ready: false,
+      };
+    }
+    const secondIdx = idxMap.get(rangeStopIds[1]);
+    if (secondIdx === undefined) {
+      return {
+        startIdx: firstIdx,
+        endIdx: firstIdx,
+        count: 1,
+        ids: new Set<string>([rangeStopIds[0]]),
+        ready: false,
+      };
+    }
+    const startIdx = Math.min(firstIdx, secondIdx);
+    const endIdx = Math.max(firstIdx, secondIdx);
+    const ids = new Set<string>();
+    for (let i = startIdx; i <= endIdx; i++) ids.add(story.stops[i].id);
+    return {
+      startIdx,
+      endIdx,
+      count: endIdx - startIdx + 1,
+      ids,
+      ready: endIdx > startIdx,
+    };
+  }, [rangeStopIds, story.stops]);
+
+  const handleSelectRangeStop = (stopId: string) => {
+    setRangeStopIds(prev => {
+      if (prev.length === 0) return [stopId];
+      if (prev.length === 1) {
+        if (prev[0] === stopId) return [];
+        return [prev[0], stopId];
+      }
+      return [stopId];
+    });
+  };
+
+  const handleGroupSelectedRange = () => {
+    if (!rangeSelection || !rangeSelection.ready) return;
+    const { startIdx, endIdx } = rangeSelection;
+    setEdits(prev => {
+      const next = { ...prev.transitionOverrides };
+      for (let i = startIdx; i < endIdx; i++) {
+        const fromStop = story.stops[i];
+        const toStop = story.stops[i + 1];
+        if (!fromStop || !toStop) continue;
+        next[`${fromStop.id}->${toStop.id}`] = "stay";
+      }
+      return { ...prev, transitionOverrides: next };
+    });
+    setRangeStopIds([]);
+  };
+
+  const tripGroups = useMemo(() => {
+    type TripGroup = {
+      key: string;
+      color?: string;
+      isHidden?: boolean;
+      nodes: StoryNode[];
+    };
+    const groups: TripGroup[] = [];
+    for (const node of story.nodes) {
+      // Implicitly returning home between blocks — hide home-start / home-return / home-end filler rows
+      if (node.kind === "home-start" || node.kind === "home-return" || node.kind === "home-end") {
+        continue;
+      }
+      if (node.kind === "hidden") {
+        groups.push({ key: node.id, isHidden: true, nodes: [node] });
+        continue;
+      }
+      const prev = groups[groups.length - 1];
+      const prevTrip = prev && !prev.isHidden ? prev.nodes[0]?.tripIndex : undefined;
+      if (prev && !prev.isHidden && prevTrip !== undefined && prevTrip === node.tripIndex) {
+        prev.nodes.push(node);
+      } else {
+        groups.push({
+          key: `trip:${node.tripIndex ?? node.id}:${node.id}`,
+          color: node.color,
+          nodes: [node],
+        });
+      }
+    }
+    return groups;
+  }, [story.nodes]);
 
   const handleHideStop = (subIds: string[]) => {
     if (!subIds.length) return;
@@ -1254,53 +1436,74 @@ export default function LifeListRoutes({
     setEdits(prev => ({ ...prev, hiddenSubIds: [] }));
   };
 
-  const handleFocusNode = (node: StoryNode) => {
-    setSelectedNodeId(node.id);
-    setSelectedEventId(null);
-    if (viewMode === "globe" && !node.stop?.isHomeRegion) {
-      const canvas = globeCanvasRef.current;
-      const w = canvas?.clientWidth || 360;
-      const h = canvas?.clientHeight || 640;
-      const targetZoom = node.stop?.isOverseas ? 3.8 : 6.0;
-      globeCamRef.current = {
-        lat: node.lat,
-        lon: normalizeLon(node.lon),
-        camD: Math.min(globeCamRef.current.camD, zoomToGlobeDistance(targetZoom, node.lat, w, h)),
-      };
-      setGlobeTick(t => t + 1);
-    } else {
-      const m = mapRef.current;
-      if (m && !node.stop?.isHomeRegion) {
-        m.setView([node.lat, toPacificLon(node.lon)], Math.max(m.getZoom(), node.stop?.isOverseas ? 4 : 7), { animate: true });
-      }
-    }
-    if (window.innerWidth < 1000) setMobilePane("map");
-  };
-
-  const handleStepMonth = (dir: -1 | 1) => {
-    const opts = fullStory.monthOptions;
-    if (!opts.length) return;
-    if (!selectedMonth) {
-      setSelectedMonth(dir === -1 ? opts[opts.length - 1][0] : opts[0][0]);
-      return;
-    }
-    const idx = opts.findIndex(([m]) => m === selectedMonth);
-    if (idx < 0) {
-      setSelectedMonth("");
-      return;
-    }
-    const nextIdx = idx + dir;
-    if (nextIdx < 0 || nextIdx >= opts.length) setSelectedMonth("");
-    else setSelectedMonth(opts[nextIdx][0]);
-  };
-
   const handleStartPick = (target: PickTarget) => {
     setPickTarget(target);
     if (window.innerWidth < 1000) setMobilePane("map");
   };
 
-  const handleConfirmInsert = () => {
+  const handlePickPhotoFile = async (file: File) => {
+    setInsertDraft(d => (d ? { ...d, photoBusy: true } : d));
+    try {
+      const prepared = await prepareRoutePhoto(file);
+      setInsertDraft(d => (d ? { ...d, pendingPhoto: prepared, photoBusy: false } : d));
+    } catch {
+      setInsertDraft(d => (d ? { ...d, photoBusy: false } : d));
+      alert(L("사진을 불러오는 중 오류가 발생했습니다.", "Failed to load image."));
+    }
+  };
+
+  const handleDeletePhotoCue = (cue: RoutePhotoCue) => {
+    setEdits(prev => {
+      const nextCues = (prev.photoCues ?? []).filter(c => c.id !== cue.id);
+      if (cue.photoId && !nextCues.some(c => c.photoId === cue.photoId)) {
+        void deleteRoutePhoto(cue.photoId);
+        setRoutePhotos(map => {
+          const copy = { ...map };
+          delete copy[cue.photoId!];
+          return copy;
+        });
+      }
+      return { ...prev, photoCues: nextCues };
+    });
+  };
+
+  const handleConfirmInsert = async () => {
     if (!insertDraft) return;
+    if (insertDraft.stopKind === "photo") {
+      const show = insertDraft.photoShow !== false;
+      if (show) {
+        if (!insertDraft.pendingPhoto) {
+          photoInputRef.current?.click();
+          return;
+        }
+        const photo = insertDraft.pendingPhoto;
+        await saveRoutePhoto(photo);
+        setRoutePhotos(prev => ({ ...prev, [photo.id]: photo }));
+        const cue: RoutePhotoCue = {
+          id: `pc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          afterStopId: insertDraft.afterStopId,
+          mode: "show",
+          photoId: photo.id,
+          caption: insertDraft.label.trim() || undefined,
+        };
+        setEdits(prev => ({
+          ...prev,
+          photoCues: [...(prev.photoCues ?? []).filter(c => c.afterStopId !== insertDraft.afterStopId), cue],
+        }));
+      } else {
+        const cue: RoutePhotoCue = {
+          id: `pc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          afterStopId: insertDraft.afterStopId,
+          mode: "hide",
+        };
+        setEdits(prev => ({
+          ...prev,
+          photoCues: [...(prev.photoCues ?? []).filter(c => c.afterStopId !== insertDraft.afterStopId), cue],
+        }));
+      }
+      setInsertDraft(null);
+      return;
+    }
     if (insertDraft.stopKind === "home" && edits.home) {
       const stop: CustomStop = {
         id: `cs-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -1360,13 +1563,12 @@ export default function LifeListRoutes({
 
   const pickLabel = pickTarget
     ? pickTarget.kind === "home"
-      ? L("집 위치", "Home location")
+      ? L("시작점 위치", "Start point")
       : pickTarget.kind === "new-stop"
         ? pickTarget.label || L("추가할 지점", "New stop")
         : pickTarget.label || L("수정할 지점", "Stop location")
     : "";
 
-  const effectiveStartFromHome = edits.startFromHome ?? true;
   const missingSpeciesKeys =
     checklists.length > 0 && !checklists.some(c => Array.isArray(c.speciesKeys) && c.speciesKeys.length > 0);
   const eventCountForVideo = (generated ?? story).events.length;
@@ -1380,7 +1582,7 @@ export default function LifeListRoutes({
       data-fullscreen={fullscreen || undefined}
       data-mobile-pane={mobilePane}
       data-picking={pickTarget ? "true" : undefined}
-      data-phone-frame={phoneFrame ? "true" : "false"}
+      data-phone-frame="true"
       data-dark-sat={MAP_STYLES[mapStyle].isDark ? "true" : undefined}
     >
       {onUploadFile && (
@@ -1396,223 +1598,340 @@ export default function LifeListRoutes({
           }}
         />
       )}
+      <input
+        hidden
+        ref={photoInputRef}
+        type="file"
+        accept="image/*"
+        onChange={e => {
+          const file = e.target.files?.[0];
+          e.target.value = "";
+          if (file) void handlePickPhotoFile(file);
+        }}
+      />
+      {/* Sharp eBird-style Top Header Bar */}
+      <div className="routes-topbar" role="toolbar" aria-label={L("경로 상단 설정", "Route toolbar")}>
+        {/* Start point selector */}
+        <div className="routes-tb-group routes-tb-home" ref={homeMenuRef}>
+          <div className="routes-home-info">
+            <MapPin size={14} aria-hidden="true" />
+            <span className="routes-home-label">{L("시작점", "Start")}:</span>
+            <strong title={edits.home?.label}>{edits.home ? edits.home.label : L("미설정", "Not set")}</strong>
+          </div>
+          <div className="routes-home-actions">
+            <button
+              type="button"
+              className={pickTarget?.kind === "home" ? "routes-mini-btn is-active" : "routes-mini-btn"}
+              onClick={() => {
+                setShowHomeMenu(false);
+                handleStartPick({ kind: "home" });
+              }}
+            >
+              <Crosshair size={12} />
+              {L("지도 찍기", "Pick")}
+            </button>
+            <button
+              type="button"
+              className={showHomeMenu ? "routes-mini-btn is-active" : "routes-mini-btn"}
+              aria-expanded={showHomeMenu}
+              onClick={() => {
+                setShowSettingsMenu(false);
+                setShowHomeMenu(v => !v);
+              }}
+            >
+              {L("기록 선택", "From list")}
+            </button>
+            {edits.home && (
+              <button
+                type="button"
+                className="routes-mini-btn plain"
+                aria-label={L("시작점 초기화", "Clear start point")}
+                onClick={() => setEdits(prev => ({ ...prev, home: null }))}
+              >
+                <X size={13} />
+              </button>
+            )}
+          </div>
+          {showHomeMenu && (
+            <div className="routes-home-menu routes-popover">
+              {krHomeCandidates.length === 0 ? (
+                <p>{L("위치 정보가 있는 체크리스트가 없습니다.", "No geolocated checklists found.")}</p>
+              ) : (
+                krHomeCandidates.slice(0, 60).map(c => (
+                  <button
+                    key={c.subId}
+                    type="button"
+                    onClick={() => {
+                      const reg = resolveRegionForChecklist(
+                        { sp: c.sp, cc: c.cc, county: c.county, loc: c.loc, lat: c.lat!, lon: c.lon! },
+                        lang,
+                        "summary",
+                      );
+                      setEdits(prev => ({
+                        ...prev,
+                        home: { label: c.loc, lat: c.lat!, lon: c.lon!, regionKey: reg.regionKey },
+                      }));
+                      setShowHomeMenu(false);
+                    }}
+                  >
+                    <span className="truncate">{c.loc}</span>
+                    <small>{c.date}</small>
+                  </button>
+                ))
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Right cluster: Detail | Settings popover | Desktop Save */}
+        <div className="routes-tb-group routes-tb-right">
+          <div className="routes-view-toggle" role="group" aria-label={L("경로 상세도", "Route detail mode")}>
+            <button
+              type="button"
+              aria-pressed={detailMode === "detailed"}
+              onClick={() => setDetailMode("detailed")}
+            >
+              {L("상세", "Detailed")}
+            </button>
+            <button
+              type="button"
+              aria-pressed={detailMode === "summary"}
+              onClick={() => setDetailMode("summary")}
+            >
+              {L("요약", "Summary")}
+            </button>
+          </div>
+
+          <div className="routes-settings-anchor" ref={settingsMenuRef}>
+            <button
+              type="button"
+              className={showSettingsMenu ? "routes-mini-btn is-active" : "routes-mini-btn"}
+              aria-expanded={showSettingsMenu}
+              aria-label={L("경로 표시 설정", "Route display settings")}
+              onClick={() => {
+                setShowHomeMenu(false);
+                setShowSettingsMenu(v => !v);
+              }}
+            >
+              <SlidersHorizontal size={13} aria-hidden="true" />
+              {L("설정", "Settings")}
+            </button>
+
+            {showSettingsMenu && (
+              <div className="routes-settings-popover routes-popover" role="dialog" aria-label={L("경로 표시 설정", "Route display settings")}>
+                <div className="routes-settings-head">
+                  <strong>{L("표시 및 영상 설정", "Display & video settings")}</strong>
+                  <button
+                    type="button"
+                    className="routes-mini-btn plain"
+                    aria-label={L("닫기", "Close")}
+                    onClick={() => setShowSettingsMenu(false)}
+                  >
+                    <X size={13} />
+                  </button>
+                </div>
+
+                <div className="routes-style-sliders" role="group" aria-label={L("점 크기, 선 두께, 글자 크기 및 박스 여백", "Dot size, line width, font size and HUD margin")}>
+                  <div className="routes-slider-field">
+                    <div className="routes-slider-head">
+                      <label htmlFor="routes-dot-scale">{L("점 크기", "Dot size")}</label>
+                      <button
+                        type="button"
+                        className={Math.abs(dotScale - 1) > 0.001 ? "routes-slider-val is-modified" : "routes-slider-val"}
+                        title={L("100%로 초기화", "Reset to 100%")}
+                        onClick={() => setDotScale(1)}
+                      >
+                        {Math.round(dotScale * 100)}%
+                        {Math.abs(dotScale - 1) > 0.001 && <RotateCcw size={10} aria-hidden="true" />}
+                      </button>
+                    </div>
+                    <input
+                      id="routes-dot-scale"
+                      type="range"
+                      min={0.4}
+                      max={2.2}
+                      step={0.1}
+                      value={dotScale}
+                      onChange={e => setDotScale(Number(e.target.value))}
+                    />
+                  </div>
+
+                  <div className="routes-slider-field">
+                    <div className="routes-slider-head">
+                      <label htmlFor="routes-line-scale">{L("선 두께", "Line width")}</label>
+                      <button
+                        type="button"
+                        className={Math.abs(lineScale - 1) > 0.001 ? "routes-slider-val is-modified" : "routes-slider-val"}
+                        title={L("100%로 초기화", "Reset to 100%")}
+                        onClick={() => setLineScale(1)}
+                      >
+                        {Math.round(lineScale * 100)}%
+                        {Math.abs(lineScale - 1) > 0.001 && <RotateCcw size={10} aria-hidden="true" />}
+                      </button>
+                    </div>
+                    <input
+                      id="routes-line-scale"
+                      type="range"
+                      min={0.4}
+                      max={2.5}
+                      step={0.1}
+                      value={lineScale}
+                      onChange={e => setLineScale(Number(e.target.value))}
+                    />
+                  </div>
+
+                  <div className="routes-slider-field">
+                    <div className="routes-slider-head">
+                      <label htmlFor="routes-font-scale">{L("글자 크기", "Font size")}</label>
+                      <button
+                        type="button"
+                        className={Math.abs(fontScale - 1) > 0.001 ? "routes-slider-val is-modified" : "routes-slider-val"}
+                        title={L("100%로 초기화", "Reset to 100%")}
+                        onClick={() => setFontScale(1)}
+                      >
+                        {Math.round(fontScale * 100)}%
+                        {Math.abs(fontScale - 1) > 0.001 && <RotateCcw size={10} aria-hidden="true" />}
+                      </button>
+                    </div>
+                    <input
+                      id="routes-font-scale"
+                      type="range"
+                      min={0.7}
+                      max={1.8}
+                      step={0.1}
+                      value={fontScale}
+                      onChange={e => setFontScale(Number(e.target.value))}
+                    />
+                  </div>
+
+                  <div className="routes-slider-field">
+                    <div className="routes-slider-head">
+                      <label htmlFor="routes-hud-inset">{L("박스 여백", "HUD margin")}</label>
+                      <button
+                        type="button"
+                        className={hudInset !== 16 ? "routes-slider-val is-modified" : "routes-slider-val"}
+                        title={L("기본 여백(16px)으로 초기화", "Reset to default (16px)")}
+                        onClick={() => setHudInset(16)}
+                      >
+                        {hudInset}px
+                        {hudInset !== 16 && <RotateCcw size={10} aria-hidden="true" />}
+                      </button>
+                    </div>
+                    <input
+                      id="routes-hud-inset"
+                      type="range"
+                      min={0}
+                      max={30}
+                      step={2}
+                      value={hudInset}
+                      onChange={e => setHudInset(Number(e.target.value))}
+                    />
+                  </div>
+                </div>
+
+                <div className="routes-font-row" role="group" aria-label={L("화면 비율 선택", "Aspect ratio")}>
+                  <span className="routes-font-label">{L("화면 비율", "Aspect ratio")}</span>
+                  <div className="routes-aspect-pills">
+                    {(Object.values(ROUTE_ASPECT_PRESETS)).map(spec => (
+                      <button
+                        key={spec.id}
+                        type="button"
+                        className={aspectRatio === spec.id ? "routes-font-pill is-active" : "routes-font-pill"}
+                        aria-pressed={aspectRatio === spec.id}
+                        onClick={() => setAspectRatio(spec.id)}
+                      >
+                        {spec.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="routes-font-row" role="group" aria-label={L("영상 글꼴 선택", "Video font preset")}>
+                  <span className="routes-font-label">{L("영상 글꼴", "Video font")}</span>
+                  <div className="routes-font-pills">
+                    {(Object.entries(ROUTE_FONT_PRESETS) as [RouteFontPresetId, (typeof ROUTE_FONT_PRESETS)[RouteFontPresetId]][]).map(
+                      ([id, spec]) => (
+                        <button
+                          key={id}
+                          type="button"
+                          className={fontPreset === id ? "routes-font-pill is-active" : "routes-font-pill"}
+                          style={{ fontFamily: spec.displayFont }}
+                          aria-pressed={fontPreset === id}
+                          onClick={() => setFontPreset(id)}
+                        >
+                          {isKo ? spec.labelKo : spec.labelEn}
+                        </button>
+                      ),
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {videoState ? (
+            <button
+              type="button"
+              className="routes-mini-btn danger-ghost routes-desktop-save-btn"
+              onClick={handleCancelVideo}
+            >
+              <Square size={12} />
+              {videoState.phase === "prep"
+                ? isKo ? `지도 ${videoState.progress}%` : `Map ${videoState.progress}%`
+                : isKo ? `녹화 ${videoState.progress}%` : `Rec ${videoState.progress}%`}
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="routes-mini-btn routes-video-btn routes-desktop-save-btn"
+              disabled={eventCountForVideo === 0}
+              onClick={handleOpenVideoModal}
+            >
+              <Film size={13} />
+              {L("저장", "Save")}
+            </button>
+          )}
+        </div>
+      </div>
+
       <div className="routes-mobile-switch" role="tablist" aria-label={L("경로 보기 전환", "Routes view")}>
         <button type="button" role="tab" aria-selected={mobilePane === "list"} onClick={() => setMobilePane("list")}>
-          {L(`편집 목록 (${story.stops.length})`, `Editor (${story.stops.length})`)}
+          <List size={14} />
+          {L("목록 편집", "Edit List")}
         </button>
-        <button type="button" role="tab" aria-selected={mobilePane === "map"} onClick={() => setMobilePane("map")}>
+        <button type="button" role="tab" aria-selected={mobilePane === "map"} onClick={handleOpenPreview}>
           <MapIcon size={14} />
-          {L("9:16 지도", "9:16 Map")}
+          {L("미리보기", "Preview")}
         </button>
+        {videoState ? (
+          <button
+            type="button"
+            className="routes-mobile-save-btn danger-ghost"
+            onClick={handleCancelVideo}
+          >
+            <Square size={13} />
+            {videoState.phase === "prep"
+              ? isKo ? `지도 ${videoState.progress}%` : `Map ${videoState.progress}%`
+              : isKo ? `녹화 ${videoState.progress}%` : `Rec ${videoState.progress}%`}
+          </button>
+        ) : (
+          <button
+            type="button"
+            className="routes-mobile-save-btn routes-video-btn"
+            disabled={eventCountForVideo === 0}
+            onClick={handleOpenVideoModal}
+          >
+            <Film size={14} />
+            {L("저장", "Save")}
+          </button>
+        )}
       </div>
 
       <div className="routes-split">
         {/* Left pane: Editor */}
         <aside className="routes-editor" aria-label={L("경로 편집", "Route editor")}>
-          <div className="routes-setup-box">
-            <div className="routes-home-row">
-              <div className="routes-home-info">
-                <Home size={15} aria-hidden="true" />
-                <span className="routes-home-label">{L("집", "Home")}:</span>
-                <strong title={edits.home?.label}>{edits.home ? edits.home.label : L("미설정", "Not set")}</strong>
-              </div>
-              <div className="routes-home-actions">
-                <button
-                  type="button"
-                  className={pickTarget?.kind === "home" ? "routes-mini-btn is-active" : "routes-mini-btn"}
-                  onClick={() => handleStartPick({ kind: "home" })}
-                >
-                  <Crosshair size={13} />
-                  {L("지도에서 찍기", "Pick")}
-                </button>
-                <button
-                  type="button"
-                  className="routes-mini-btn"
-                  aria-expanded={showHomeMenu}
-                  onClick={() => setShowHomeMenu(v => !v)}
-                >
-                  {L("기록에서 선택", "From list")}
-                </button>
-                {edits.home && (
-                  <button
-                    type="button"
-                    className="routes-mini-btn plain"
-                    aria-label={L("집 위치 초기화", "Clear home")}
-                    onClick={() => setEdits(prev => ({ ...prev, home: null }))}
-                  >
-                    <X size={13} />
-                  </button>
-                )}
-              </div>
-            </div>
-
-            {showHomeMenu && (
-              <div className="routes-home-menu">
-                {krHomeCandidates.length === 0 ? (
-                  <p>{L("위치 정보가 있는 체크리스트가 없습니다.", "No geolocated checklists found.")}</p>
-                ) : (
-                  krHomeCandidates.slice(0, 60).map(c => (
-                    <button
-                      key={c.subId}
-                      type="button"
-                      onClick={() => {
-                        const reg = resolveRegionForChecklist(
-                          { sp: c.sp, cc: c.cc, county: c.county, loc: c.loc, lat: c.lat!, lon: c.lon! },
-                          lang,
-                          "summary",
-                        );
-                        setEdits(prev => ({
-                          ...prev,
-                          home: { label: c.loc, lat: c.lat!, lon: c.lon!, regionKey: reg.regionKey },
-                        }));
-                        setShowHomeMenu(false);
-                      }}
-                    >
-                      <span className="truncate">{c.loc}</span>
-                      <small>{c.date}</small>
-                    </button>
-                  ))
-                )}
-              </div>
-            )}
-
-            <div className="routes-start-flags">
-              <label className="routes-flag-check">
-                <input
-                  type="checkbox"
-                  checked={effectiveStartFromHome}
-                  onChange={e => setEdits(prev => ({ ...prev, startFromHome: e.target.checked }))}
-                />
-                <span>{L("첫 기록 집에서 출발", "Start from home")}</span>
-              </label>
-              <div className="routes-start-toggles">
-                <div className="routes-view-toggle" role="group" aria-label={L("경로 상세도", "Route detail mode")}>
-                  <button
-                    type="button"
-                    aria-pressed={detailMode === "detailed"}
-                    onClick={() => setDetailMode("detailed")}
-                  >
-                    {L("상세", "Detailed")}
-                  </button>
-                  <button
-                    type="button"
-                    aria-pressed={detailMode === "summary"}
-                    onClick={() => setDetailMode("summary")}
-                  >
-                    {L("요약", "Summary")}
-                  </button>
-                </div>
-                <div className="routes-view-toggle" role="group" aria-label={L("지도 표시 방식", "Map view mode")}>
-                  <button
-                    type="button"
-                    aria-pressed={viewMode === "2d"}
-                    onClick={() => setViewMode("2d")}
-                  >
-                    <MapIcon size={11} aria-hidden="true" />
-                    {L("2D 지도", "2D")}
-                  </button>
-                  <button
-                    type="button"
-                    aria-pressed={viewMode === "globe"}
-                    onClick={() => setViewMode("globe")}
-                  >
-                    <Globe size={11} aria-hidden="true" />
-                    {L("3D 지구본", "3D Globe")}
-                  </button>
-                </div>
-              </div>
-            </div>
-            <div className="routes-style-sliders" role="group" aria-label={L("점 크기, 선 두께 및 글자 크기", "Dot size, line width and font size")}>
-              <div className="routes-slider-field">
-                <div className="routes-slider-head">
-                  <label htmlFor="routes-dot-scale">{L("점 크기", "Dot size")}</label>
-                  <button
-                    type="button"
-                    className={Math.abs(dotScale - 1) > 0.001 ? "routes-slider-val is-modified" : "routes-slider-val"}
-                    title={L("100%로 초기화", "Reset to 100%")}
-                    onClick={() => setDotScale(1)}
-                  >
-                    {Math.round(dotScale * 100)}%
-                    {Math.abs(dotScale - 1) > 0.001 && <RotateCcw size={10} aria-hidden="true" />}
-                  </button>
-                </div>
-                <input
-                  id="routes-dot-scale"
-                  type="range"
-                  min={0.4}
-                  max={2.2}
-                  step={0.1}
-                  value={dotScale}
-                  onChange={e => setDotScale(Number(e.target.value))}
-                />
-              </div>
-              <div className="routes-slider-field">
-                <div className="routes-slider-head">
-                  <label htmlFor="routes-line-scale">{L("선 두께", "Line width")}</label>
-                  <button
-                    type="button"
-                    className={Math.abs(lineScale - 1) > 0.001 ? "routes-slider-val is-modified" : "routes-slider-val"}
-                    title={L("100%로 초기화", "Reset to 100%")}
-                    onClick={() => setLineScale(1)}
-                  >
-                    {Math.round(lineScale * 100)}%
-                    {Math.abs(lineScale - 1) > 0.001 && <RotateCcw size={10} aria-hidden="true" />}
-                  </button>
-                </div>
-                <input
-                  id="routes-line-scale"
-                  type="range"
-                  min={0.4}
-                  max={2.5}
-                  step={0.1}
-                  value={lineScale}
-                  onChange={e => setLineScale(Number(e.target.value))}
-                />
-              </div>
-              <div className="routes-slider-field">
-                <div className="routes-slider-head">
-                  <label htmlFor="routes-font-scale">{L("글자 크기", "Font size")}</label>
-                  <button
-                    type="button"
-                    className={Math.abs(fontScale - 1) > 0.001 ? "routes-slider-val is-modified" : "routes-slider-val"}
-                    title={L("100%로 초기화", "Reset to 100%")}
-                    onClick={() => setFontScale(1)}
-                  >
-                    {Math.round(fontScale * 100)}%
-                    {Math.abs(fontScale - 1) > 0.001 && <RotateCcw size={10} aria-hidden="true" />}
-                  </button>
-                </div>
-                <input
-                  id="routes-font-scale"
-                  type="range"
-                  min={1}
-                  max={2}
-                  step={0.1}
-                  value={fontScale}
-                  onChange={e => setFontScale(Number(e.target.value))}
-                />
-              </div>
-            </div>
-            <div className="routes-font-row" role="group" aria-label={L("영상 글꼴 선택", "Video font preset")}>
-              <span className="routes-font-label">{L("글꼴", "Font")}</span>
-              <div className="routes-font-pills">
-                {(Object.entries(ROUTE_FONT_PRESETS) as [RouteFontPresetId, (typeof ROUTE_FONT_PRESETS)[RouteFontPresetId]][]).map(
-                  ([id, spec]) => (
-                    <button
-                      key={id}
-                      type="button"
-                      className={fontPreset === id ? "routes-font-pill is-active" : "routes-font-pill"}
-                      style={{ fontFamily: spec.displayFont }}
-                      aria-pressed={fontPreset === id}
-                      onClick={() => setFontPreset(id)}
-                    >
-                      {isKo ? spec.labelKo : spec.labelEn}
-                    </button>
-                  ),
-                )}
-              </div>
-            </div>
-            {missingSpeciesKeys && (
+          {missingSpeciesKeys && (
+            <div className="routes-reupload-bar">
               <div className="routes-reupload-note" role="note">
                 <span>
                   {L(
@@ -1631,84 +1950,7 @@ export default function LifeListRoutes({
                   </button>
                 )}
               </div>
-            )}
-          </div>
-
-          {fullStory.monthOptions.length > 0 && (
-            <div className="routes-month-bar" role="group" aria-label={L("월별 보기", "Filter by month")}>
-              <button type="button" className="routes-mini-btn" aria-label={L("이전 월", "Prev month")} onClick={() => handleStepMonth(-1)}>
-                <ChevronLeft size={14} />
-              </button>
-              <select aria-label={L("월 선택", "Select month")} value={selectedMonth} onChange={e => setSelectedMonth(e.target.value)}>
-                <option value="">
-                  {isKo ? `전체 기간 (${filteredChecklists.length}건)` : `All months (${filteredChecklists.length})`}
-                </option>
-                {fullStory.monthOptions.map(([m, cnt]) => {
-                  const [y, mo] = m.split("-");
-                  return (
-                    <option key={m} value={m}>
-                      {isKo ? `${y}년 ${Number(mo)}월 (${cnt}건)` : `${m} (${cnt})`}
-                    </option>
-                  );
-                })}
-              </select>
-              <button type="button" className="routes-mini-btn" aria-label={L("다음 월", "Next month")} onClick={() => handleStepMonth(1)}>
-                <ChevronRight size={14} />
-              </button>
             </div>
-          )}
-
-          <div className="routes-action-bar">
-            <button type="button" className="primary routes-generate-btn" onClick={handleGenerate}>
-              <RouteIcon size={15} />
-              {!appliedEdits ? L("생성", "Generate") : isDirty ? L("다시 생성", "Regenerate") : L("생성됨", "Generated")}
-            </button>
-
-            {videoState ? (
-              <button type="button" className="routes-mini-btn danger-ghost" onClick={handleCancelVideo}>
-                <Square size={12} />
-                {videoState.phase === "prep"
-                  ? isKo ? `지도 ${videoState.progress}%` : `Map ${videoState.progress}%`
-                  : isKo ? `녹화 ${videoState.progress}%` : `Rec ${videoState.progress}%`}
-              </button>
-            ) : (
-              <button
-                type="button"
-                className="routes-mini-btn routes-video-btn"
-                disabled={eventCountForVideo === 0}
-                onClick={() => setVideoModalOpen(true)}
-              >
-                <Film size={13} />
-                {L("영상 만들기", "Make Video")}
-              </button>
-            )}
-
-            <span
-              className="routes-autosave-badge"
-              title={L("편집 내용은 이 브라우저에 자동 저장됩니다.", "Saved automatically in this browser.")}
-            >
-              <Check size={11} />
-              {L("저장됨", "Saved")}
-            </span>
-
-            <button
-              type="button"
-              className="routes-mini-btn plain"
-              title={L("편집 내용 초기화", "Reset edits")}
-              onClick={() => {
-                setEdits(defaultRouteEdits());
-                setAppliedEdits(null);
-                setInsertDraft(null);
-              }}
-            >
-              <Trash2 size={13} />
-            </button>
-          </div>
-
-          {isDirty && (
-            <p className="routes-dirty-note">
-              {L("편집 내용이 바뀌었습니다. '다시 생성'을 눌러 9:16 지도에 반영하세요.", "Changes made. Click Regenerate to update the map.")}
-            </p>
           )}
 
           {edits.hiddenSubIds.length > 0 && (
@@ -1725,224 +1967,385 @@ export default function LifeListRoutes({
             </div>
           )}
 
-          {/* Visit list */}
+          {rangeSelection && (
+            <div className="routes-range-bar" role="status">
+              <span className="routes-range-info">
+                {rangeSelection.ready
+                  ? isKo
+                    ? `${rangeSelection.count}개 일정 선택 (${formatDateRange(story.stops[rangeSelection.startIdx].startDate, story.stops[rangeSelection.endIdx].endDate)})`
+                    : `${rangeSelection.count} stops selected`
+                  : L("연결할 끝 일정을 하나 더 클릭하세요", "Click another stop to select range")}
+              </span>
+              <div className="routes-range-actions">
+                {rangeSelection.ready && (
+                  <button
+                    type="button"
+                    className="primary routes-mini-btn routes-range-apply-btn"
+                    onClick={handleGroupSelectedRange}
+                  >
+                    {L("블록 설정", "Group block")}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="routes-mini-btn"
+                  onClick={() => setRangeStopIds([])}
+                >
+                  {L("취소", "Cancel")}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Visit blocks grouped by trip (gaps between groups imply returning home) */}
           <div className="routes-list">
-            {story.nodes.map((node, idx) => {
-              const nextNode = story.nodes[idx + 1];
-              const stop = node.stop;
-              const isHiddenNode = node.kind === "hidden";
-              const isVisitNode = node.kind === "visit";
-              const isInsertOpen = Boolean(isVisitNode && stop && insertDraft?.afterStopId === stop.id);
+            {tripGroups.map(group => {
+              const visitCount = group.nodes.filter(n => n.kind === "visit").length;
+              const routeStopCount = group.nodes.filter(n => n.kind === "visit" || n.kind === "custom").length;
+              const isLinkedBlock = !group.isHidden && routeStopCount >= 2;
+              const canUnblock = isLinkedBlock && group.nodes.some(n => n.kind === "visit" && n.transitionKey);
+              const firstDate = group.nodes.find(n => n.stop)?.stop?.startDate ?? "";
+              const lastDate = [...group.nodes].reverse().find(n => n.stop)?.stop?.endDate ?? firstDate;
 
               return (
-                <div className="routes-entry" key={node.id}>
-                  <div
-                    ref={el => {
-                      if (el) nodeElMapRef.current.set(node.id, el);
-                      else nodeElMapRef.current.delete(node.id);
-                    }}
-                    className={`routes-item is-${node.kind}${stop?.isHomeRegion && !isHiddenNode ? " is-seoul" : ""}${stop?.isOverseas && !isHiddenNode ? " is-overseas" : ""}${selectedNodeId === node.id ? " is-selected" : ""}`}
-                    onClick={() => {
-                      if (!isHiddenNode) handleFocusNode(node);
-                    }}
-                  >
-                    <span
-                      className="routes-item-icon"
-                      style={!isHiddenNode && node.color ? { borderColor: node.color, color: node.color } : undefined}
-                      aria-hidden="true"
-                    >
-                      {isHiddenNode ? (
-                        <EyeOff size={12} />
-                      ) : node.kind === "home-start" || node.kind === "home-return" || node.kind === "home-end" ? (
-                        <Home size={13} />
-                      ) : node.kind === "custom" ? (
-                        node.customStop?.kind === "stay" ? <BedDouble size={13} /> : <MapPin size={13} />
-                      ) : (
-                        <span className="routes-dot-glyph" style={{ background: stop?.isHomeRegion ? "#94a3b8" : node.color }} />
+                <div
+                  key={group.key}
+                  className={isLinkedBlock ? "routes-trip-group is-linked" : "routes-trip-group"}
+                  style={isLinkedBlock && group.color ? ({ "--trip-color": group.color } as CSSProperties) : undefined}
+                >
+                  {isLinkedBlock && (
+                    <div className="routes-trip-group-head">
+                      <span className="routes-trip-group-meta">
+                        {formatDateRange(firstDate, lastDate)}
+                        {isKo ? ` · ${visitCount}개 일정` : ` · ${visitCount} stops`}
+                      </span>
+                      {canUnblock && (
+                        <button
+                          type="button"
+                          className="routes-mini-btn routes-unblock-btn"
+                          onClick={() => handleUnblockTrip(group.nodes)}
+                        >
+                          {L("블록 해제", "Unlink")}
+                        </button>
                       )}
-                    </span>
+                    </div>
+                  )}
 
-                    <div className="routes-item-body">
-                      <div className="routes-item-title">
-                        <strong>
-                          {node.kind === "home-start"
-                            ? L(`${node.label} 출발`, `Depart ${node.label}`)
-                            : node.kind === "home-return"
-                              ? L(`${node.label} 귀가·재출발`, `Return to ${node.label}`)
-                              : node.kind === "home-end"
-                                ? L(`${node.label} 복귀`, `Return ${node.label}`)
-                                : node.label}
-                        </strong>
-                        {isHiddenNode && <span className="routes-kind-pill is-muted">{L("숨김", "Hidden")}</span>}
-                        {!isHiddenNode && stop?.isHomeRegion && <span className="routes-kind-pill is-muted">{L("통계만", "Stats")}</span>}
-                        {!isHiddenNode && stop?.isOverseas && <span className="routes-iata-pill">{stop.cc}</span>}
-                        {node.kind === "custom" && node.customStop && (
-                          <span className="routes-kind-pill">
-                            {node.customStop.kind === "stay" ? L("숙소", "Stay") : node.customStop.kind === "home" ? L("집", "Home") : L("경유", "Stop")}
-                          </span>
-                        )}
-                      </div>
+                  <div className="routes-trip-group-items">
+                    {group.nodes.map(node => {
+                      const stop = node.stop;
+                      const isHiddenNode = node.kind === "hidden";
+                      const isVisitNode = node.kind === "visit";
+                      const isPhotoNode = node.kind === "photo" && Boolean(node.photoCue);
+                      const photoThumb = isPhotoNode && node.photoCue?.photoId ? routePhotos[node.photoCue.photoId] : undefined;
+                      const isRangeSelected = Boolean(isVisitNode && stop && rangeSelection?.ids.has(stop.id));
+                      const isInsertOpen = Boolean(isVisitNode && stop && insertDraft?.afterStopId === stop.id);
 
-                      {stop && (
-                        <div className="routes-item-meta">
-                          <span>{formatDateRange(stop.startDate, stop.endDate)}</span>
-                          {stop.isOverseas ? (
-                            <strong>
-                              {isKo ? `${stop.stayDays}일 · ${stop.speciesCount}종` : `${stop.stayDays}d · ${stop.speciesCount} species`}
-                            </strong>
-                          ) : (
-                            <span>
-                              {isKo
-                                ? `체크리스트 ${stop.checklistCount}건`
-                                : `${stop.checklistCount} ${stop.checklistCount === 1 ? "checklist" : "checklists"}`}
+                      return (
+                        <div className="routes-entry" key={node.id}>
+                          <div
+                            ref={el => {
+                              if (el) nodeElMapRef.current.set(node.id, el);
+                              else nodeElMapRef.current.delete(node.id);
+                            }}
+                            className={`routes-item is-${node.kind}${isPhotoNode && node.photoCue?.mode === "hide" ? " is-photo-hide" : ""}${stop?.isHomeRegion && !isHiddenNode ? " is-seoul" : ""}${stop?.isOverseas && !isHiddenNode ? " is-overseas" : ""}${selectedNodeId === node.id ? " is-selected" : ""}${isRangeSelected ? " is-range-selected" : ""}`}
+                            onClick={() => {
+                              if (isVisitNode && stop) handleSelectRangeStop(stop.id);
+                            }}
+                          >
+                            <span
+                              className="routes-item-icon"
+                              style={!isHiddenNode && !isPhotoNode && node.color ? { borderColor: node.color, color: node.color } : undefined}
+                              aria-hidden="true"
+                            >
+                              {isHiddenNode ? (
+                                <EyeOff size={12} />
+                              ) : isPhotoNode ? (
+                                node.photoCue?.mode === "hide" ? (
+                                  <ImageOff size={13} />
+                                ) : photoThumb ? (
+                                  <img className="routes-photo-thumb" src={photoThumb.dataUrl} alt="" />
+                                ) : (
+                                  <ImageIcon size={13} />
+                                )
+                              ) : node.kind === "custom" ? (
+                                node.customStop?.kind === "stay" ? <BedDouble size={13} /> : <MapPin size={13} />
+                              ) : (
+                                <span className="routes-dot-glyph" style={{ background: stop?.isHomeRegion ? "#94a3b8" : node.color }} />
+                              )}
                             </span>
+
+                            <div className="routes-item-body">
+                              <div className="routes-item-title">
+                                <strong>{node.label}</strong>
+                                {isHiddenNode && <span className="routes-kind-pill is-muted">{L("숨김", "Hidden")}</span>}
+                                {!isHiddenNode && stop?.isHomeRegion && <span className="routes-kind-pill is-muted">{L("통계만", "Stats")}</span>}
+                                {!isHiddenNode && stop?.isOverseas && <span className="routes-iata-pill">{stop.cc}</span>}
+                                {node.kind === "custom" && node.customStop && (
+                                  <span className="routes-kind-pill">
+                                    {node.customStop.kind === "stay" ? L("숙소", "Stay") : node.customStop.kind === "home" ? L("시작점", "Start") : L("경유", "Stop")}
+                                  </span>
+                                )}
+                                {isPhotoNode && node.photoCue && (
+                                  <span className={node.photoCue.mode === "hide" ? "routes-kind-pill is-muted" : "routes-kind-pill is-photo"}>
+                                    {node.photoCue.mode === "hide" ? L("사진 숨김", "Hide photo") : L("사진", "Photo")}
+                                  </span>
+                                )}
+                              </div>
+
+                              {stop && (
+                                <div className="routes-item-meta">
+                                  <span>{formatDateRange(stop.startDate, stop.endDate)}</span>
+                                  {stop.isOverseas ? (
+                                    <span>
+                                      {isKo
+                                        ? `${stop.speciesCount}종 · 체크리스트 ${stop.checklistCount}건`
+                                        : `${stop.speciesCount} species · ${stop.checklistCount} ${stop.checklistCount === 1 ? "checklist" : "checklists"}`}
+                                    </span>
+                                  ) : (
+                                    <span>
+                                      {isKo
+                                        ? `체크리스트 ${stop.checklistCount}건`
+                                        : `${stop.checklistCount} ${stop.checklistCount === 1 ? "checklist" : "checklists"}`}
+                                    </span>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+
+                            <div className="routes-item-actions" onClick={e => e.stopPropagation()}>
+                              {isHiddenNode && stop && (
+                                <button
+                                  type="button"
+                                  className="routes-mini-btn routes-restore-btn"
+                                  onClick={() => handleRestoreStop(stop.subIds)}
+                                >
+                                  <Eye size={12} />
+                                  {L("복원", "Restore")}
+                                </button>
+                              )}
+                              {isVisitNode && stop && (
+                                <div className="routes-item-action-stack">
+                                  <button
+                                    type="button"
+                                    className="routes-mini-btn plain routes-icon-action"
+                                    title={L("경로에서 숨기기", "Hide from route")}
+                                    aria-label={L("경로에서 숨기기", "Hide from route")}
+                                    onClick={() => handleHideStop(stop.subIds)}
+                                  >
+                                    <EyeOff size={12} />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className={isInsertOpen ? "routes-mini-btn is-active routes-icon-action" : "routes-mini-btn plain routes-icon-action"}
+                                    title={L("숙소/경유지/사진 추가", "Add stay, stop or photo")}
+                                    aria-label={L("숙소/경유지/사진 추가", "Add stay, stop or photo")}
+                                    onClick={() =>
+                                      setInsertDraft(
+                                        isInsertOpen
+                                          ? null
+                                          : { afterStopId: stop.id, stopKind: "stay", label: "", photoShow: true, pendingPhoto: null },
+                                      )
+                                    }
+                                  >
+                                    <Plus size={12} />
+                                  </button>
+                                </div>
+                              )}
+                              {isPhotoNode && node.photoCue && (
+                                <button
+                                  type="button"
+                                  className="routes-mini-btn plain routes-icon-action"
+                                  title={L("삭제", "Delete")}
+                                  aria-label={L("삭제", "Delete")}
+                                  onClick={() => handleDeletePhotoCue(node.photoCue!)}
+                                >
+                                  <Trash2 size={12} />
+                                </button>
+                              )}
+                              {node.kind === "custom" && node.customStop && (
+                                <div className="routes-item-action-stack">
+                                  <button
+                                    type="button"
+                                    className="routes-mini-btn plain routes-icon-action"
+                                    title={L("위치 수정", "Move pin")}
+                                    onClick={() => handleStartPick({ kind: "edit-stop", stopId: node.customStop!.id, label: node.label })}
+                                  >
+                                    <Crosshair size={12} />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="routes-mini-btn plain routes-icon-action"
+                                    title={L("삭제", "Delete")}
+                                    onClick={() =>
+                                      setEdits(prev => ({
+                                        ...prev,
+                                        customStops: prev.customStops.filter(s => s.id !== node.customStop!.id),
+                                      }))
+                                    }
+                                  >
+                                    <Trash2 size={12} />
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          </div>
+
+                          {isInsertOpen && insertDraft && (
+                            <div className="routes-insert-card">
+                              <div className="routes-insert-kinds">
+                                {(
+                                  [
+                                    ["stay", L("숙소", "Stay")],
+                                    ["waypoint", L("경유지", "Stop")],
+                                    ["home", L("시작점", "Start")],
+                                    ["photo", L("사진", "Photo")],
+                                  ] as [CustomStopKind | "photo", string][]
+                                ).map(([k, label]) => (
+                                  <button
+                                    key={k}
+                                    type="button"
+                                    className={insertDraft.stopKind === k ? "is-active" : undefined}
+                                    onClick={() =>
+                                      setInsertDraft(d =>
+                                        d ? { ...d, stopKind: k, photoShow: d.photoShow ?? true } : d,
+                                      )
+                                    }
+                                  >
+                                    {label}
+                                  </button>
+                                ))}
+                              </div>
+
+                              {insertDraft.stopKind === "photo" ? (
+                                <>
+                                  <label className="routes-flag-check">
+                                    <input
+                                      type="checkbox"
+                                      checked={insertDraft.photoShow !== false}
+                                      onChange={e =>
+                                        setInsertDraft(d => (d ? { ...d, photoShow: e.target.checked } : d))
+                                      }
+                                    />
+                                    <span>
+                                      {L(
+                                        "사진 표시 (해제하면 이 일정부터 사진 숨김)",
+                                        "Show photo (uncheck to hide from here)",
+                                      )}
+                                    </span>
+                                  </label>
+
+                                  {insertDraft.photoShow !== false && (
+                                    <>
+                                      <div className="routes-photo-picker-row">
+                                        {insertDraft.pendingPhoto && (
+                                          <img
+                                            className="routes-photo-draft-preview"
+                                            src={insertDraft.pendingPhoto.dataUrl}
+                                            alt=""
+                                          />
+                                        )}
+                                        <button
+                                          type="button"
+                                          className="routes-mini-btn"
+                                          disabled={insertDraft.photoBusy}
+                                          onClick={() => photoInputRef.current?.click()}
+                                        >
+                                          <ImageIcon size={13} />
+                                          {insertDraft.photoBusy
+                                            ? L("불러오는 중...", "Loading...")
+                                            : insertDraft.pendingPhoto
+                                              ? L("다른 사진 선택", "Change photo")
+                                              : L("사진 선택", "Choose photo")}
+                                        </button>
+                                      </div>
+                                      <input
+                                        type="text"
+                                        placeholder={L("사진 캡션 (선택)", "Caption (optional)")}
+                                        value={insertDraft.label}
+                                        onChange={e =>
+                                          setInsertDraft(d => (d ? { ...d, label: e.target.value } : d))
+                                        }
+                                      />
+                                    </>
+                                  )}
+
+                                  <div className="routes-insert-actions">
+                                    <button
+                                      type="button"
+                                      className="primary"
+                                      disabled={
+                                        insertDraft.photoBusy ||
+                                        (insertDraft.photoShow !== false && !insertDraft.pendingPhoto)
+                                      }
+                                      onClick={() => void handleConfirmInsert()}
+                                    >
+                                      {insertDraft.photoShow === false ? (
+                                        <>
+                                          <ImageOff size={13} />
+                                          {L("사진 숨김 적용", "Hide photo here")}
+                                        </>
+                                      ) : (
+                                        <>
+                                          <ImageIcon size={13} />
+                                          {L("사진 추가", "Add photo")}
+                                        </>
+                                      )}
+                                    </button>
+                                    <button type="button" onClick={() => setInsertDraft(null)}>
+                                      {L("취소", "Cancel")}
+                                    </button>
+                                  </div>
+                                </>
+                              ) : (
+                                <>
+                                  <input
+                                    type="text"
+                                    placeholder={insertDraft.stopKind === "stay" ? L("숙소 이름", "Stay name") : L("지점 이름", "Stop name")}
+                                    value={insertDraft.label}
+                                    onChange={e => setInsertDraft(d => (d ? { ...d, label: e.target.value } : d))}
+                                  />
+                                  <div className="routes-insert-actions">
+                                    <button type="button" className="primary" onClick={() => void handleConfirmInsert()}>
+                                      <Crosshair size={13} />
+                                      {insertDraft.stopKind === "home" && edits.home
+                                        ? L("시작점 경유 추가", "Add start point")
+                                        : L("지도에서 위치 찍기", "Pick on map")}
+                                    </button>
+                                    <button type="button" onClick={() => setInsertDraft(null)}>
+                                      {L("취소", "Cancel")}
+                                    </button>
+                                  </div>
+                                </>
+                              )}
+                            </div>
                           )}
                         </div>
-                      )}
-                    </div>
-
-                    <div className="routes-item-actions" onClick={e => e.stopPropagation()}>
-                      {isHiddenNode && stop && (
-                        <button
-                          type="button"
-                          className="routes-mini-btn routes-restore-btn"
-                          onClick={() => handleRestoreStop(stop.subIds)}
-                        >
-                          <Eye size={12} />
-                          {L("복원", "Restore")}
-                        </button>
-                      )}
-                      {node.kind === "home-return" && node.transitionKey && (
-                        <button
-                          type="button"
-                          className="routes-mini-btn"
-                          onClick={() => handleToggleTransition(node.transitionKey!, "stay", Boolean(node.isDefaultReturn))}
-                        >
-                          <BedDouble size={12} />
-                          {L("연박·연계", "Link")}
-                        </button>
-                      )}
-                      {isVisitNode && node.transitionKey && (
-                        <button
-                          type="button"
-                          className="routes-mini-btn"
-                          onClick={() => handleToggleTransition(node.transitionKey!, "home", Boolean(node.isDefaultReturn))}
-                        >
-                          <Home size={12} />
-                          {L("집 귀가", "Home")}
-                        </button>
-                      )}
-                      {isVisitNode && stop && (
-                        <button
-                          type="button"
-                          className="routes-mini-btn plain"
-                          title={L("경로에서 숨기기", "Hide from route")}
-                          aria-label={L("경로에서 숨기기", "Hide from route")}
-                          onClick={() => handleHideStop(stop.subIds)}
-                        >
-                          <EyeOff size={12} />
-                        </button>
-                      )}
-                      {node.kind === "custom" && node.customStop && (
-                        <>
-                          <button
-                            type="button"
-                            className="routes-mini-btn plain"
-                            title={L("위치 수정", "Move pin")}
-                            onClick={() => handleStartPick({ kind: "edit-stop", stopId: node.customStop!.id, label: node.label })}
-                          >
-                            <Crosshair size={12} />
-                          </button>
-                          <button
-                            type="button"
-                            className="routes-mini-btn plain"
-                            title={L("삭제", "Delete")}
-                            onClick={() =>
-                              setEdits(prev => ({
-                                ...prev,
-                                customStops: prev.customStops.filter(s => s.id !== node.customStop!.id),
-                              }))
-                            }
-                          >
-                            <Trash2 size={12} />
-                          </button>
-                        </>
-                      )}
-                    </div>
+                      );
+                    })}
                   </div>
-
-                  {nextNode && !isHiddenNode && (
-                    <div className="routes-connector" style={{ borderLeftColor: node.color || "#cbd5e1" }}>
-                      {isVisitNode && stop && (
-                        <button
-                          type="button"
-                          className="routes-add-chip"
-                          onClick={() =>
-                            setInsertDraft(isInsertOpen ? null : { afterStopId: stop.id, stopKind: "stay", label: "" })
-                          }
-                        >
-                          <Plus size={12} />
-                          {L("숙소/경유지 추가", "Add stop")}
-                        </button>
-                      )}
-                    </div>
-                  )}
-
-                  {isInsertOpen && insertDraft && (
-                    <div className="routes-insert-card">
-                      <div className="routes-insert-kinds">
-                        {(
-                          [
-                            ["stay", L("숙소", "Stay")],
-                            ["waypoint", L("경유지", "Stop")],
-                            ["home", L("집", "Home")],
-                          ] as [CustomStopKind, string][]
-                        ).map(([k, label]) => (
-                          <button
-                            key={k}
-                            type="button"
-                            className={insertDraft.stopKind === k ? "is-active" : undefined}
-                            onClick={() => setInsertDraft(d => (d ? { ...d, stopKind: k } : d))}
-                          >
-                            {label}
-                          </button>
-                        ))}
-                      </div>
-                      <input
-                        type="text"
-                        placeholder={insertDraft.stopKind === "stay" ? L("숙소 이름", "Stay name") : L("지점 이름", "Stop name")}
-                        value={insertDraft.label}
-                        onChange={e => setInsertDraft(d => (d ? { ...d, label: e.target.value } : d))}
-                      />
-                      <div className="routes-insert-actions">
-                        <button type="button" className="primary" onClick={handleConfirmInsert}>
-                          <Crosshair size={13} />
-                          {insertDraft.stopKind === "home" && edits.home
-                            ? L("집 경유 추가", "Add home")
-                            : L("지도에서 위치 찍기", "Pick on map")}
-                        </button>
-                        <button type="button" onClick={() => setInsertDraft(null)}>
-                          {L("취소", "Cancel")}
-                        </button>
-                      </div>
-                    </div>
-                  )}
                 </div>
               );
             })}
           </div>
         </aside>
 
-        {/* Right pane: 9:16 Smartphone Preview + Map */}
+        {/* Right pane: Preview + Map */}
         <div className="routes-map-pane">
           <div className="routes-stage-wrap">
             <div
-              className={phoneFrame ? "routes-phone-frame" : "routes-phone-frame is-full"}
+              className="routes-phone-frame"
+              data-aspect={aspectRatio}
               style={
                 {
-                  "--routes-font-scale": String(fontScale),
+                  "--routes-aspect": aspectSpec.cssRatio,
+                  "--routes-aspect-num": String(aspectSpec.ratioNum),
+                  "--routes-font-scale": String(effectiveFontScale),
                   "--routes-hud-font": ROUTE_FONT_PRESETS[fontPreset].bodyFont,
                   "--routes-hud-display-font": ROUTE_FONT_PRESETS[fontPreset].displayFont,
+                  "--routes-hud-inset-x": `${((aspectSpec.deadSide + hudInset) / aspectSpec.logW) * 100}%`,
+                  "--routes-hud-inset-y": `${((aspectSpec.deadTop + hudInset) / aspectSpec.logH) * 100}%`,
+                  "--routes-photo-bottom": `${((aspectSpec.deadBottom + hudInset) / aspectSpec.logH) * 100}%`,
                 } as CSSProperties
               }
             >
@@ -2059,12 +2462,10 @@ export default function LifeListRoutes({
                     </strong>
                     {activeDisplayStop ? (
                       <span>
-                        {activeDisplayStop.isOverseas && activeDisplayStop.label !== activeDisplayStop.countryLabel
+                        {activeDisplayStop.countryLabel && activeDisplayStop.label !== activeDisplayStop.countryLabel
                           ? `${activeDisplayStop.countryLabel} · ${activeDisplayStop.label}`
                           : activeDisplayStop.label}
                       </span>
-                    ) : !generated ? (
-                      <span>{L("좌측에서 '생성'을 눌러 주세요", "Click Generate on the left")}</span>
                     ) : null}
                     {activeDisplayStop && (() => {
                       const cc = activeDisplayStop.cc || (activeDisplayStop.isKorea ? "KR" : "");
@@ -2097,8 +2498,22 @@ export default function LifeListRoutes({
                 </div>
               </div>
 
-              {/* Optional preview-only Instagram Reels safe-zone guide (1080x1920: top 220px / bottom 450px / right icons) */}
-              {reelsGuide && (
+              {/* Optional bottom-left photo overlay (persists until next photo or hide cue; fades out into finale) */}
+              {activeEvent?.activePhoto?.photoId && routePhotos[activeEvent.activePhoto.photoId] && (
+                <div
+                  className="routes-hud-photo"
+                  style={finaleFadeU > 0 ? { opacity: Math.max(0, 1 - finaleFadeU) } : undefined}
+                >
+                  <img
+                    src={routePhotos[activeEvent.activePhoto.photoId].dataUrl}
+                    alt={activeEvent.activePhoto.caption || L("경로 사진", "Route photo")}
+                  />
+                  {activeEvent.activePhoto.caption && <span>{activeEvent.activePhoto.caption}</span>}
+                </div>
+              )}
+
+              {/* Optional preview-only Instagram Reels safe-zone guide (9:16 only) */}
+              {reelsGuide && aspectRatio === "9:16" && (
                 <div className="routes-reels-guide" aria-hidden="true">
                   <div className="routes-reels-guide-top">
                     <span>{L("DEAD ZONE 220px (상단 UI)", "DEAD ZONE 220px")}</span>
@@ -2260,26 +2675,18 @@ export default function LifeListRoutes({
             >
               <Globe size={16} />
             </button>
-            <button
-              type="button"
-              className="tab-icon-btn"
-              title={phoneFrame ? L("전체 폭 채우기", "Fill width") : L("9:16 비율 보기", "9:16 frame")}
-              aria-label={phoneFrame ? L("전체 폭 채우기", "Fill width") : L("9:16 비율 보기", "9:16 frame")}
-              aria-pressed={phoneFrame}
-              onClick={() => setPhoneFrame(v => !v)}
-            >
-              <Smartphone size={16} />
-            </button>
-            <button
-              type="button"
-              className="tab-icon-btn"
-              title={reelsGuide ? L("릴스 가이드 숨기기", "Hide Reels guide") : L("인스타 릴스 안전 영역 가이드", "Instagram Reels safe-zone guide")}
-              aria-label={reelsGuide ? L("릴스 가이드 숨기기", "Hide Reels guide") : L("인스타 릴스 안전 영역 가이드", "Instagram Reels safe-zone guide")}
-              aria-pressed={reelsGuide}
-              onClick={() => setReelsGuide(v => !v)}
-            >
-              <Frame size={16} />
-            </button>
+            {aspectRatio === "9:16" && (
+              <button
+                type="button"
+                className="tab-icon-btn"
+                title={reelsGuide ? L("릴스 가이드 숨기기", "Hide Reels guide") : L("인스타 릴스 안전 영역 가이드", "Instagram Reels safe-zone guide")}
+                aria-label={reelsGuide ? L("릴스 가이드 숨기기", "Hide Reels guide") : L("인스타 릴스 안전 영역 가이드", "Instagram Reels safe-zone guide")}
+                aria-pressed={reelsGuide}
+                onClick={() => setReelsGuide(v => !v)}
+              >
+                <Frame size={16} />
+              </button>
+            )}
             <button
               type="button"
               className="tab-icon-btn"
@@ -2354,7 +2761,7 @@ export default function LifeListRoutes({
 
       <VideoDurationDialog
         open={videoModalOpen}
-        title={L("경로 영상 만들기 (9:16)", "Create Route Video (9:16)")}
+        title={L(`경로 영상 저장 (${aspectRatio})`, `Save Route Video (${aspectRatio})`)}
         speciesCount={eventCountForVideo}
         durationSec={videoDurationSec}
         itemUnitKo="구간"
