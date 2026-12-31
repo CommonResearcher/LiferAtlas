@@ -6,6 +6,7 @@ import {
   Crosshair,
   Eye,
   EyeOff,
+  ExternalLink,
   Film,
   Focus,
   Frame,
@@ -90,6 +91,7 @@ import {
   sliceCoordsProgress,
 } from "../lib/route-playback";
 import type { VideoAbortHandle } from "../lib/video-export";
+import { hotspotUrl } from "./species-detail-parts";
 import { VideoDurationDialog } from "./video-duration-dialog";
 
 // Detailed country/region breakdown HUD is kept in code and hidden so the 9:16 map stays clean and wide.
@@ -1350,6 +1352,18 @@ export default function LifeListRoutes({
     };
   }, [rangeStopIds, story.stops]);
 
+  const selectedHotspots = useMemo(() => {
+    if (rangeSelection?.count !== 1) return [];
+    const subIds = new Set(story.stops[rangeSelection.startIdx].subIds);
+    const places = new Map<string, string>();
+    for (const visit of filteredChecklists) {
+      if (!subIds.has(visit.subId)) continue;
+      const url = hotspotUrl(visit.locId);
+      if (url) places.set(url, visit.loc || visit.locId || url);
+    }
+    return [...places];
+  }, [rangeSelection, story.stops, filteredChecklists]);
+
   const handleSelectRangeStop = (stopId: string) => {
     setRangeStopIds(prev => {
       if (prev.length === 0) return [stopId];
@@ -2334,6 +2348,17 @@ export default function LifeListRoutes({
               );
             })}
           </div>
+          {selectedHotspots.length > 0 && (
+            <div className="routes-hotspots">
+              <strong>{L("eBird 핫스팟", "eBird hotspots")}</strong>
+              {selectedHotspots.map(([url, name]) => (
+                <a key={url} href={url} target="_blank" rel="noopener noreferrer">
+                  {name}
+                  <ExternalLink size={14} aria-hidden="true" />
+                </a>
+              ))}
+            </div>
+          )}
         </aside>
 
         {/* Right pane: Preview + Map */}

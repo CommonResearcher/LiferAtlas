@@ -6698,6 +6698,25 @@ dialog.bird-preview {
   font-weight: 400;
   color: #475569;
 }
+.routes-hotspots {
+  flex: none;
+  max-height: 30%;
+  overflow-y: auto;
+  padding: 8px 12px;
+  border-top: 1px solid var(--atlas-accent-border);
+  background: var(--atlas-accent-wash);
+  font-size: 0.8rem;
+}
+.routes-hotspots a {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 0;
+  color: var(--atlas-accent-ink);
+  text-decoration: underline;
+  overflow-wrap: anywhere;
+}
+.routes-hotspots svg { flex: none; }
 .routes-range-bar {
   flex: none;
   display: flex;
