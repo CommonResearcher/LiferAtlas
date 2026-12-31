@@ -6,7 +6,6 @@ import {
   Crosshair,
   Eye,
   EyeOff,
-  ExternalLink,
   Film,
   Focus,
   Frame,
@@ -91,6 +90,7 @@ import {
   sliceCoordsProgress,
 } from "../lib/route-playback";
 import type { VideoAbortHandle } from "../lib/video-export";
+import { RouteChecklists } from "./route-checklists";
 import { checklistUrl } from "./species-detail-parts";
 import { VideoDurationDialog } from "./video-duration-dialog";
 
@@ -1367,6 +1367,22 @@ export default function LifeListRoutes({
     return [...links];
   }, [rangeSelection, story.stops, filteredChecklists]);
 
+  const photoStopId = rangeSelection?.count === 1 ? story.stops[rangeSelection.startIdx].id : undefined;
+  const selectedCue = edits.photoCues?.find(c => c.afterStopId === photoStopId);
+  const changeChecklistPhoto = useCallback((cue?: RoutePhotoCue, photo?: StoredRoutePhoto, removeId?: string) => {
+    if (!photoStopId) return;
+    setRoutePhotos(prev => {
+      const next = { ...prev };
+      if (photo) next[photo.id] = photo;
+      if (removeId) delete next[removeId];
+      return next;
+    });
+    setEdits(prev => {
+      const others = (prev.photoCues ?? []).filter(c => c.afterStopId !== photoStopId);
+      return { ...prev, photoCues: cue ? [...others, cue] : others };
+    });
+  }, [photoStopId]);
+
   const handleSelectRangeStop = (stopId: string) => {
     setRangeStopIds(prev => {
       if (prev.length === 0) return [stopId];
@@ -2351,16 +2367,10 @@ export default function LifeListRoutes({
               );
             })}
           </div>
-          {selectedChecklists.length > 0 && (
-            <div className="routes-checklists">
-              <strong>{L("eBird 체크리스트", "eBird checklists")}</strong>
-              {selectedChecklists.map(([url, name]) => (
-                <a key={url} href={url} target="_blank" rel="noopener noreferrer">
-                  {name}
-                  <ExternalLink size={14} aria-hidden="true" />
-                </a>
-              ))}
-            </div>
+          {photoStopId && selectedChecklists.length > 0 && (
+            <RouteChecklists key={photoStopId} stopId={photoStopId} links={selectedChecklists}
+              cue={selectedCue} photo={selectedCue?.photoId ? routePhotos[selectedCue.photoId] : undefined}
+              onChange={changeChecklistPhoto} />
           )}
         </aside>
 

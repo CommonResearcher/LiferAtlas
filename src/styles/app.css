@@ -6707,6 +6707,15 @@ dialog.bird-preview {
   background: var(--atlas-accent-wash);
   font-size: 0.8rem;
 }
+.routes-checklist-heading, .routes-checklist-feedback, .routes-checklist-heading label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.routes-checklist-heading { flex-wrap: wrap; }
+.routes-checklist-heading label { cursor: pointer; }
+.routes-checklist-feedback { color: var(--atlas-muted); margin-top: 4px; }
 .routes-checklists a {
   display: flex;
   align-items: center;
