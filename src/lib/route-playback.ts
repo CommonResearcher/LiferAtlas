@@ -9,17 +9,26 @@ export type CameraState = {
 };
 
 export type TimedEvent = {
-  photoStartMs?: number;
   ev: RouteEvent;
   startMs: number;
   endMs: number;
   targetZoom: number;
 };
 
-export function photoOpacity(event: TimedEvent | undefined, elapsedMs: number, durationSec: number): number {
-  if (event?.photoStartMs == null || elapsedMs < event.photoStartMs) return 0;
-  const remainingMs = event.photoStartMs + durationSec * 1000 - elapsedMs;
-  return easeInOutCubic(Math.max(0, Math.min(1, remainingMs / 300)));
+export function sampleRoutePhoto(plan: PlaybackPlan, elapsedMs: number, durationSec: number) {
+  const cues = plan.photoCues;
+  let low = 0;
+  let high = cues.length;
+  while (low < high) {
+    const mid = Math.floor((low + high) / 2);
+    if (cues[mid].atMs <= elapsedMs) low = mid + 1;
+    else high = mid;
+  }
+  const cue = cues[low - 1];
+  if (!cue?.photo) return null;
+  const remainingMs = cue.atMs + durationSec * 1000 - elapsedMs;
+  if (remainingMs <= 0) return null;
+  return { ...cue.photo, opacity: easeInOutCubic(Math.min(1, remainingMs / 300)) };
 }
 
 export type PlaybackPlan = {
@@ -29,6 +38,7 @@ export type PlaybackPlan = {
   finaleZoomMs: number;
   holdMs: number;
   timedEvents: TimedEvent[];
+  photoCues: { atMs: number; photo: RouteEvent["activePhoto"] }[];
   overview: CameraState;
   samples: CameraState[];
   sampleStepMs: number;
@@ -531,15 +541,13 @@ export function buildPlaybackPlan(
     sceneMeta.push({ scene, legTimings });
   }
 
-  // One photo can span multiple legs. Only a new cue restarts its timer.
-  let previous: TimedEvent | undefined;
-  for (const event of timedEvents) {
-    const cue = event.ev.activePhoto;
-    if (cue) {
-      event.photoStartMs = previous?.ev.activePhoto?.cueId === cue.cueId
-        ? previous.photoStartMs : event.startMs;
-    }
-    previous = event;
+  // Legs can overlap. Switch photos on arrival, independently of which leg started last.
+  const photoCues: PlaybackPlan["photoCues"] = [];
+  for (const { ev, startMs, endMs } of timedEvents) {
+    const previous = photoCues.at(-1);
+    if (ev.activePhoto?.cueId === previous?.photo?.cueId) continue;
+    const arrival = ev.kind === "arc" && ev.distKm > 0 ? endMs : startMs;
+    photoCues.push({ atMs: Math.max(arrival, previous?.atMs ?? 0), photo: ev.activePhoto });
   }
 
   const cruiseZoomForDist = (distKm: number): number => {
@@ -709,6 +717,7 @@ export function buildPlaybackPlan(
     finaleZoomMs,
     holdMs,
     timedEvents,
+    photoCues,
     overview,
     samples,
     sampleStepMs,

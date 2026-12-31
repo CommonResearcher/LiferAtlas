@@ -84,7 +84,7 @@ import {
 } from "../lib/route-globe";
 import {
   buildPlaybackPlan,
-  photoOpacity,
+  sampleRoutePhoto,
   easeEventProgress,
   easeInOutCubic,
   sampleCamera,
@@ -181,7 +181,7 @@ export default function LifeListRoutes({
   const [dotScale, setDotScale] = useState(() => loadNumberPref("routes.dotScale.v2", 1, 0.4, 2.2));
   const [lineScale, setLineScale] = useState(() => loadNumberPref("routes.lineScale.v2", 1, 0.4, 2.5));
   const [photoDurationSec, setPhotoDurationSec] = useState(() =>
-    Math.round(loadNumberPref("routes.photoDurationSec", 3, 1, 5)),
+    Math.round(loadNumberPref("routes.photoDurationSec", 2, 1, 5)),
   );
   const [fontScale, setFontScale] = useState(() => loadNumberPref("routes.fontScale.v2", 1, 0.7, 1.8));
   const effectiveDotScale = dotScale * ROUTE_DOT_BASE;
@@ -462,9 +462,9 @@ export default function LifeListRoutes({
     return generated.events[activeUpToIdx];
   }, [generated, activeUpToIdx]);
 
-  const photoEvent = playbackPlan?.timedEvents[activeUpToIdx];
-  const photo = photoEvent?.ev.activePhoto;
-  const photoAlpha = playMs === null ? 0 : photoOpacity(photoEvent, playMs, photoDurationSec);
+  const photo = playbackPlan && playMs !== null
+    ? sampleRoutePhoto(playbackPlan, playMs, photoDurationSec)
+    : null;
 
   const finaleFadeU = useMemo(() => {
     if (playMs === null || !playbackPlan) return 0;
@@ -2301,8 +2301,8 @@ export default function LifeListRoutes({
                                     />
                                     <span>
                                       {L(
-                                        `사진 표시 (이 일정부터 ${photoDurationSec}초, 해제 시 즉시 숨김)`,
-                                        `Show for ${photoDurationSec}s (uncheck to hide here)`,
+                                        `사진 표시 (도착 후 ${photoDurationSec}초, 해제 시 도착부터 숨김)`,
+                                        `Show for ${photoDurationSec}s on arrival (uncheck to hide on arrival)`,
                                       )}
                                     </span>
                                   </label>
@@ -2576,10 +2576,10 @@ export default function LifeListRoutes({
               </div>
 
               {/* Optional bottom-left photo overlay */}
-              {photoAlpha > 0 && photo && routePhotos[photo.photoId] && (
+              {photo && routePhotos[photo.photoId] && (
                 <img
                   className="routes-hud-photo"
-                  style={{ opacity: photoAlpha * (1 - finaleFadeU) }}
+                  style={{ opacity: photo.opacity * (1 - finaleFadeU) }}
                   src={routePhotos[photo.photoId].dataUrl}
                   alt={photo.caption || L("경로 사진", "Route photo")}
                 />

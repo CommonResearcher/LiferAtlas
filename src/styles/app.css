@@ -6848,11 +6848,14 @@ dialog.bird-preview {
   color: rgba(248, 250, 252, 0.86);
   text-shadow: 0 1px 4px rgba(0, 0, 0, 0.65);
 }
-.routes-hud-bottom {
+.routes-hud-bottom,
+.routes-hud-photo {
+  border: 1px solid rgba(15, 23, 42, 0.2);
   border-radius: 2px;
+}
+.routes-hud-bottom {
   padding: calc(7px * var(--routes-font-scale, 1)) calc(10px * var(--routes-font-scale, 1));
   background: rgba(255, 255, 255, 0.93);
-  border: 1px solid rgba(15, 23, 42, 0.2);
   box-shadow: 0 3px 12px rgba(15, 23, 42, 0.16);
   display: flex;
   align-items: center;
@@ -6918,9 +6921,11 @@ dialog.bird-preview {
   color: rgba(30, 41, 59, 0.76);
   line-height: 1.25;
 }
+.routes-panel[data-dark-sat="true"] :is(.routes-hud-bottom, .routes-hud-photo) {
+  border-color: rgba(255, 255, 255, 0.28);
+}
 .routes-panel[data-dark-sat="true"] .routes-hud-bottom {
   background: rgba(7, 15, 28, 0.86);
-  border-color: rgba(255, 255, 255, 0.28);
   box-shadow: 0 3px 14px rgba(0, 0, 0, 0.44);
 }
 .routes-panel[data-dark-sat="true"] .routes-hud-bottom-left strong,
