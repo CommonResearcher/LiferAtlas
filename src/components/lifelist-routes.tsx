@@ -38,7 +38,7 @@ import {
   toPacificLon,
   type MapStyleId,
 } from "../lib/map-styles";
-import { loadNumberPref, loadPref, savePref } from "../lib/prefs";
+import { loadNumberPref, loadPref, matchesSelectedYears, savePref } from "../lib/prefs";
 import {
   buildRouteStory,
   computeCumulativeHudStats,
@@ -52,7 +52,7 @@ import {
   type RouteEdits,
   type StoryNode,
 } from "../lib/route-engine";
-import { exportRouteVideo } from "../lib/route-video";
+import { exportRouteVideo, prewarmLeafletTilesForPlan } from "../lib/route-video";
 import {
   buildGlobeFrameDataFromPlan,
   buildStaticGlobeFrameData,
@@ -67,8 +67,8 @@ import {
 } from "../lib/route-globe";
 import {
   buildPlaybackPlan,
+  easeEventProgress,
   easeInOutCubic,
-  easeOutCubic,
   sampleCamera,
   sliceCoordsProgress,
 } from "../lib/route-playback";
@@ -163,6 +163,10 @@ export default function LifeListRoutes({
   );
   const [globeTick, setGlobeTick] = useState(0);
   const [videoState, setVideoState] = useState<{ phase: "prep" | "record"; progress: number } | null>(null);
+  const [playPrepProgress, setPlayPrepProgress] = useState<number | null>(null);
+  const playPrepAbortRef = useRef<VideoAbortHandle | null>(null);
+  const playPreloadedKeyRef = useRef<string>("");
+  const globePreloadedCapZRef = useRef<number>(12);
   const playRafRef = useRef<number | null>(null);
   const playStartWallRef = useRef<number>(0);
   const playStartOffsetRef = useRef<number>(0);
@@ -255,7 +259,7 @@ export default function LifeListRoutes({
   const filteredChecklists = useMemo(() => {
     const src = checklists ?? [];
     return src.filter(c => {
-      if (year && !c.date.startsWith(`${year}-`)) return false;
+      if (year && !matchesSelectedYears(c.date, year)) return false;
       if (country && (c.cc || "").toUpperCase() !== country) return false;
       return true;
     });
@@ -302,6 +306,12 @@ export default function LifeListRoutes({
 
   // Reset playback when generated events change
   useEffect(() => {
+    if (playPrepAbortRef.current) {
+      playPrepAbortRef.current.cancelled = true;
+      playPrepAbortRef.current = null;
+    }
+    setPlayPrepProgress(null);
+    playPreloadedKeyRef.current = "";
     setPlaying(false);
     setPlayMs(null);
   }, [generated]);
@@ -332,14 +342,19 @@ export default function LifeListRoutes({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [playing, playbackPlan]);
 
-  // Follow dynamic camera while playing or scrubbing
+  // Follow dynamic camera while playing or scrubbing (in globe mode, pre-position Leaflet at finale overview so 2D tiles load before the dissolve!)
   useEffect(() => {
     if (playMs === null || !playbackPlan) return;
     const m = mapRef.current;
     if (!m) return;
+    if (viewMode === "globe") {
+      const ov = playbackPlan.overview;
+      m.setView([ov.lat, ov.pacLon], ov.zoom, { animate: false });
+      return;
+    }
     const cam = sampleCamera(playbackPlan, playMs);
     m.setView([cam.lat, cam.pacLon], cam.zoom, { animate: false });
-  }, [playMs, playbackPlan]);
+  }, [playMs, playbackPlan, viewMode]);
 
   const activeUpToIdx = useMemo(() => {
     if (!generated || !generated.events.length) return -1;
@@ -369,7 +384,7 @@ export default function LifeListRoutes({
         total += te.ev.distKm;
       } else {
         const u = Math.max(0, Math.min(1, (playMs - te.startMs) / Math.max(1, te.endMs - te.startMs)));
-        total += te.ev.distKm * easeOutCubic(u);
+        total += te.ev.distKm * easeEventProgress(te.ev, u);
       }
     }
     return total;
@@ -387,12 +402,17 @@ export default function LifeListRoutes({
     return easeInOutCubic((playMs - finaleStart) / Math.max(1, playbackPlan.finaleZoomMs));
   }, [playMs, playbackPlan]);
 
+  const globeFinaleMapBlend = useMemo(() => {
+    if (viewMode !== "globe" || playMs === null || finaleFadeU <= 0.12) return 0;
+    return easeInOutCubic(Math.min(1, (finaleFadeU - 0.12) / 0.68));
+  }, [viewMode, playMs, finaleFadeU]);
+
   const showPolarFade = useMemo(() => {
-    if (viewMode === "globe") return false;
+    if (viewMode === "globe") return globeFinaleMapBlend > 0.01;
     if (finaleFadeU > 0.01) return true;
     if (playMs === null && generated) return true;
     return false;
-  }, [viewMode, finaleFadeU, playMs, generated]);
+  }, [viewMode, globeFinaleMapBlend, finaleFadeU, playMs, generated]);
 
   const finaleTitle = useMemo(() => {
     const src = generated ?? story;
@@ -573,6 +593,7 @@ export default function LifeListRoutes({
       maxZoom: cfg.maxZoom,
       ...(cfg.maxNativeZoom ? { maxNativeZoom: cfg.maxNativeZoom } : {}),
       ...(cfg.subdomains ? { subdomains: cfg.subdomains } : {}),
+      crossOrigin: "anonymous",
       attribution: cfg.attribution,
     });
     layer.addTo(m);
@@ -689,8 +710,8 @@ export default function LifeListRoutes({
       const h = Math.max(1, canvas.clientHeight);
       const maxD = zoomToGlobeDistance(0.2, 0, w, h);
       const cur = globeCamRef.current;
-      const distFromSurface = Math.max(0.045, (cur.camD - 1) * Math.exp(e.deltaY * 0.0014));
-      cur.camD = Math.max(1.045, Math.min(maxD, 1 + distFromSurface));
+      const distFromSurface = Math.max(0.0025, (cur.camD - 1) * Math.exp(e.deltaY * 0.0014));
+      cur.camD = Math.max(1.0025, Math.min(maxD, 1 + distFromSurface));
       setGlobeTick(t => t + 1);
     };
     canvas.addEventListener("wheel", onWheel, { passive: false });
@@ -699,6 +720,19 @@ export default function LifeListRoutes({
       canvas.removeEventListener("wheel", onWheel);
     };
   }, [viewMode, playMs]);
+
+  // Pre-warm globe base & initial scene detail tiles as soon as a playback plan is ready
+  useEffect(() => {
+    if (viewMode !== "globe" || !playbackPlan) return;
+    const store = globeStoreRef.current;
+    if (!store) return;
+    const bump = () => setGlobeTick(t => t + 1);
+    store.ensureBaseTiles(mapStyle, bump);
+    const first = playbackPlan.samples[0];
+    if (first && first.zoom >= 1.9) {
+      store.ensureDetailTiles(mapStyle, first.lat, normalizeLon(first.pacLon), first.zoom, bump);
+    }
+  }, [viewMode, mapStyle, playbackPlan]);
 
   // Render 3D globe frame (static interactive orbit or synchronized playback)
   useEffect(() => {
@@ -754,7 +788,11 @@ export default function LifeListRoutes({
 
     const bump = () => setGlobeTick(t => t + 1);
     store.ensureBaseTiles(mapStyle, bump);
-    const detailPatch = store.ensureDetailTiles(mapStyle, camLat, camLon, approxZoom, bump);
+    const detailPatch =
+      playMs !== null
+        ? store.prepareSyncDetailForCamera(mapStyle, camLat, camLon, approxZoom, globePreloadedCapZRef.current) ??
+          store.ensureDetailTiles(mapStyle, camLat, camLon, approxZoom, bump)
+        : store.ensureDetailTiles(mapStyle, camLat, camLon, approxZoom, bump);
 
     globeLastBasisRef.current = renderer.renderFrame(ctx, cw, ch, {
       camLat,
@@ -961,7 +999,7 @@ export default function LifeListRoutes({
       if (playMs < te.startMs) continue;
       const done = playMs >= te.endMs;
       const rawU = done ? 1 : (playMs - te.startMs) / Math.max(1, te.endMs - te.startMs);
-      const eased = easeOutCubic(rawU);
+      const eased = easeEventProgress(te.ev, rawU);
 
       if (te.ev.kind === "arc" && te.ev.coords.length >= 2) {
         const { pts, head } = done
@@ -1039,13 +1077,68 @@ export default function LifeListRoutes({
     window.setTimeout(() => fitView(), 80);
   };
 
-  const handleTogglePlay = () => {
+  const handleTogglePlay = async () => {
     if (!playbackPlan) return;
+    if (playPrepAbortRef.current) {
+      playPrepAbortRef.current.cancelled = true;
+      playPrepAbortRef.current = null;
+      setPlayPrepProgress(null);
+      return;
+    }
     if (playing) {
       setPlaying(false);
       return;
     }
-    if (playMs === null || playMs >= playbackPlan.totalMs) {
+
+    const startFromZero = playMs === null || playMs >= playbackPlan.totalMs;
+    const planKey = `${mapStyle}|${viewMode}|${detailMode}|${videoDurationSec}|${playbackPlan.timedEvents.length}|${playbackPlan.overview.lat.toFixed(2)}|${playbackPlan.overview.pacLon.toFixed(2)}`;
+
+    if (playPreloadedKeyRef.current !== planKey) {
+      const abort: VideoAbortHandle = { cancelled: false };
+      playPrepAbortRef.current = abort;
+      setPlayPrepProgress(0);
+      const isTouchMobile =
+        /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) ||
+        (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+      try {
+        if (viewMode === "globe" && globeStoreRef.current) {
+          const capZ = await globeStoreRef.current.preloadForPlan(
+            mapStyle,
+            playbackPlan,
+            abort,
+            pct => setPlayPrepProgress(pct),
+            isTouchMobile,
+          );
+          if (abort.cancelled) return;
+          globePreloadedCapZRef.current = capZ;
+          setGlobeTick(t => t + 1);
+        } else {
+          await prewarmLeafletTilesForPlan(
+            mapStyle,
+            playbackPlan,
+            abort,
+            pct => setPlayPrepProgress(pct),
+            isTouchMobile,
+          );
+          if (abort.cancelled) return;
+          const m = mapRef.current;
+          const first = playbackPlan.samples[0];
+          if (m && first) {
+            m.setView([first.lat, first.pacLon], first.zoom, { animate: false });
+            await new Promise(r => window.setTimeout(r, 120));
+          }
+        }
+        if (abort.cancelled) return;
+        playPreloadedKeyRef.current = planKey;
+      } catch {
+        // Proceed with playback even if some tiles failed to prewarm
+      } finally {
+        if (playPrepAbortRef.current === abort) playPrepAbortRef.current = null;
+        setPlayPrepProgress(null);
+      }
+    }
+
+    if (startFromZero) {
       setPlayMs(0);
     }
     setPlaying(true);
@@ -1064,7 +1157,7 @@ export default function LifeListRoutes({
     const isTouchMobile =
       /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) ||
       (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
-    const labelTag = [country || (isKo ? "전세계" : "World"), selectedMonth || year || ""].filter(Boolean).join("-");
+    const labelTag = [country || (isKo ? "전세계" : "World"), selectedMonth || year.replaceAll(",", "-") || ""].filter(Boolean).join("-");
 
     try {
       await exportRouteVideo({
@@ -1799,13 +1892,25 @@ export default function LifeListRoutes({
               <div
                 ref={mapHostRef}
                 className="routes-map-canvas"
-                style={viewMode === "globe" ? { visibility: "hidden", pointerEvents: "none" } : undefined}
+                style={
+                  viewMode === "globe" && globeFinaleMapBlend <= 0.001
+                    ? { visibility: "hidden", pointerEvents: "none" }
+                    : undefined
+                }
               />
 
               {viewMode === "globe" && (
                 <canvas
                   ref={globeCanvasRef}
                   className="routes-globe-canvas"
+                  style={
+                    globeFinaleMapBlend > 0.001
+                      ? {
+                          opacity: Math.max(0, 1 - globeFinaleMapBlend),
+                          pointerEvents: globeFinaleMapBlend > 0.5 ? "none" : undefined,
+                        }
+                      : undefined
+                  }
                   aria-label={L("3차원 지구본 경로", "3D Globe routes")}
                   onPointerDown={e => {
                     e.currentTarget.setPointerCapture(e.pointerId);
@@ -1868,8 +1973,16 @@ export default function LifeListRoutes({
               {/* Soft polar top/bottom fade to prevent harsh ±85° clipping */}
               {showPolarFade && (
                 <>
-                  <div className="routes-polar-fade is-top" aria-hidden="true" />
-                  <div className="routes-polar-fade is-bottom" aria-hidden="true" />
+                  <div
+                    className="routes-polar-fade is-top"
+                    aria-hidden="true"
+                    style={viewMode === "globe" ? { opacity: globeFinaleMapBlend } : undefined}
+                  />
+                  <div
+                    className="routes-polar-fade is-bottom"
+                    aria-hidden="true"
+                    style={viewMode === "globe" ? { opacity: globeFinaleMapBlend } : undefined}
+                  />
                 </>
               )}
 
@@ -1892,13 +2005,21 @@ export default function LifeListRoutes({
                   ) : !generated ? (
                     <span>{L("좌측에서 '생성'을 눌러 주세요", "Click Generate on the left")}</span>
                   ) : null}
-                  {activeDisplayStop?.isOverseas && (
-                    <small>
-                      {isKo
-                        ? `${(activeEvent?.overseasTripSpecies ?? activeDisplayStop.speciesCount).toLocaleString()}종 · 체크리스트 ${(activeEvent?.overseasTripChecklists ?? activeDisplayStop.checklistCount).toLocaleString()}개`
-                        : `${(activeEvent?.overseasTripSpecies ?? activeDisplayStop.speciesCount).toLocaleString()} sp. · ${(activeEvent?.overseasTripChecklists ?? activeDisplayStop.checklistCount).toLocaleString()} lists`}
-                    </small>
-                  )}
+                  {activeDisplayStop && (() => {
+                    const cc = activeDisplayStop.cc || (activeDisplayStop.isKorea ? "KR" : "");
+                    const cInfo = cc ? hudStats.countryStats?.[cc] : undefined;
+                    const cPrefix = activeDisplayStop.isKorea ? (isKo ? "한국" : "Korea") : activeDisplayStop.countryLabel;
+                    const cSp = cInfo?.species ?? (activeDisplayStop.isOverseas ? (activeEvent?.overseasTripSpecies ?? activeDisplayStop.speciesCount) : 0);
+                    const cChk = cInfo?.checklists ?? (activeDisplayStop.isOverseas ? (activeEvent?.overseasTripChecklists ?? activeDisplayStop.checklistCount) : 0);
+                    if (cSp <= 0 && cChk <= 0) return null;
+                    return (
+                      <small>
+                        {isKo
+                          ? `${cPrefix} ${cSp.toLocaleString()}종 · 체크리스트 ${cChk.toLocaleString()}개`
+                          : `${cPrefix} ${cSp.toLocaleString()} sp. · ${cChk.toLocaleString()} lists`}
+                      </small>
+                    );
+                  })()}
                 </div>
 
                 <div className="routes-hud-bottom-right">
@@ -1990,10 +2111,29 @@ export default function LifeListRoutes({
                   <button
                     type="button"
                     className="routes-play-btn"
-                    aria-label={playing ? L("일시정지", "Pause") : L("재생", "Play")}
-                    onClick={handleTogglePlay}
+                    aria-label={
+                      playPrepProgress !== null
+                        ? L("지도 로딩 취소", "Cancel map preloading")
+                        : playing
+                          ? L("일시정지", "Pause")
+                          : L("재생", "Play")
+                    }
+                    title={
+                      playPrepProgress !== null
+                        ? isKo ? `지도 불러오는 중 ${playPrepProgress}%` : `Loading map ${playPrepProgress}%`
+                        : undefined
+                    }
+                    onClick={() => void handleTogglePlay()}
                   >
-                    {playing ? <Pause size={14} /> : <Play size={14} />}
+                    {playPrepProgress !== null ? (
+                      <span style={{ fontSize: "9px", fontWeight: 700, fontVariantNumeric: "tabular-nums" }}>
+                        {playPrepProgress}%
+                      </span>
+                    ) : playing ? (
+                      <Pause size={14} />
+                    ) : (
+                      <Play size={14} />
+                    )}
                   </button>
                   <input
                     type="range"

@@ -194,6 +194,7 @@ export type HudStats = {
   koreaSpecies: number;
   koreaRegions: { regionKey: string; label: string; visits: number }[];
   overseasCountries: { cc: string; label: string; visits: number; species: number }[];
+  countryStats: Record<string, { label: string; species: number; checklists: number }>;
 };
 
 export type RouteStory = {
@@ -353,6 +354,7 @@ export function computeCumulativeHudStats(
   const krSpecies = new Set<string>();
   const krRegions = new Map<string, { regionKey: string; label: string; visits: number }>();
   const osCountries = new Map<string, { cc: string; label: string; visits: number; species: Set<string> }>();
+  const countryBuckets = new Map<string, { label: string; species: Set<string>; checklists: number }>();
   let totalChecklists = 0;
   let totalDistanceKm = 0;
 
@@ -367,6 +369,23 @@ export function computeCumulativeHudStats(
       for (const sp of ev.statsSpeciesKeys) {
         allSpecies.add(sp);
         if (ev.statsIsKorea) krSpecies.add(sp);
+      }
+    }
+
+    const cc = ev.statsCc || (ev.statsIsKorea ? "KR" : "");
+    if (cc) {
+      let cBucket = countryBuckets.get(cc);
+      if (!cBucket) {
+        cBucket = {
+          label: ev.statsCountryLabel || cc,
+          species: new Set(),
+          checklists: 0,
+        };
+        countryBuckets.set(cc, cBucket);
+      }
+      if (ev.statsChecklistCount) cBucket.checklists += ev.statsChecklistCount;
+      if (ev.statsSpeciesKeys) {
+        for (const sp of ev.statsSpeciesKeys) cBucket.species.add(sp);
       }
     }
 
@@ -389,6 +408,15 @@ export function computeCumulativeHudStats(
     }
   }
 
+  const countryStats: Record<string, { label: string; species: number; checklists: number }> = {};
+  for (const [cc, bucket] of countryBuckets) {
+    countryStats[cc] = {
+      label: bucket.label,
+      species: bucket.species.size,
+      checklists: bucket.checklists,
+    };
+  }
+
   return {
     totalSpecies: allSpecies.size,
     totalChecklists,
@@ -398,6 +426,7 @@ export function computeCumulativeHudStats(
     overseasCountries: [...osCountries.values()]
       .map(c => ({ cc: c.cc, label: c.label, visits: c.visits, species: c.species.size }))
       .sort((a, b) => b.visits - a.visits || b.species - a.species || a.label.localeCompare(b.label, "ko")),
+    countryStats,
   };
 }
 
@@ -507,7 +536,7 @@ export function buildRouteStory(
       nodes: hiddenNodes,
       events: [],
       skippedNoCoords,
-      stats: { totalSpecies: 0, totalChecklists: 0, totalDistanceKm: 0, koreaSpecies: 0, koreaRegions: [], overseasCountries: [] },
+      stats: { totalSpecies: 0, totalChecklists: 0, totalDistanceKm: 0, koreaSpecies: 0, koreaRegions: [], overseasCountries: [], countryStats: {} },
       monthOptions,
       firstIsOverseas: false,
     };
@@ -1023,7 +1052,7 @@ export function sliceStoryByMonth(story: RouteStory, month: string, lang: Lang):
       stops: [],
       nodes: monthHiddenNodes,
       events: [],
-      stats: { totalSpecies: 0, totalChecklists: 0, totalDistanceKm: 0, koreaSpecies: 0, koreaRegions: [], overseasCountries: [] },
+      stats: { totalSpecies: 0, totalChecklists: 0, totalDistanceKm: 0, koreaSpecies: 0, koreaRegions: [], overseasCountries: [], countryStats: {} },
     };
   }
   const stopIds = new Set(stops.map(s => s.id));

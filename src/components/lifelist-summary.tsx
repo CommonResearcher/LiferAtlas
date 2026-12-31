@@ -2,6 +2,7 @@ import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRe
 import {
   BookOpen,
   CalendarDays,
+  Check,
   ExternalLink,
   FileImage,
   Globe,
@@ -39,12 +40,16 @@ import {
 import { speciesKey, type LifeListEntry, type StoredLifeList } from "../lib/life-list";
 import {
   buildNavHash,
+  formatYearSelection,
   isNavTab,
   loadInitialNavState,
   loadPref,
+  matchesSelectedYears,
+  parseSelectedYears,
   savePref,
   parseNavHash,
   saveNavPrefs,
+  serializeSelectedYears,
   type NavState,
   type NavTab,
 } from "../lib/prefs";
@@ -436,7 +441,17 @@ export function LifeListSummary({
     return [...counts.entries()].sort((a, b) => b[0].localeCompare(a[0]));
   }, [activeSpecies]);
 
-  const effectiveYear = year && yearOptions.some(([y]) => y === year) ? year : "";
+  const availableYears = useMemo(() => yearOptions.map(([y]) => y), [yearOptions]);
+
+  const selectedYearList = useMemo(() => {
+    const avail = new Set(availableYears);
+    return parseSelectedYears(year).filter(y => avail.has(y));
+  }, [year, availableYears]);
+
+  const effectiveYear = useMemo(
+    () => serializeSelectedYears(selectedYearList, availableYears),
+    [selectedYearList, availableYears],
+  );
 
   const navigate = useCallback(
     (patch: Partial<NavState>, mode: "push" | "replace" = "push") => {
@@ -447,7 +462,13 @@ export function LifeListSummary({
       let nextYear = patch.year !== undefined ? patch.year : prev.year;
       if (nextYear) {
         const pool = nextCountry ? (countrySpeciesMap.get(nextCountry) ?? []) : worldSpecies;
-        if (!pool.some(s => s.date?.slice(0, 4) === nextYear)) nextYear = "";
+        const poolYears = new Set<string>();
+        for (const s of pool) {
+          const y = s.date?.slice(0, 4);
+          if (y) poolYears.add(y);
+        }
+        const kept = parseSelectedYears(nextYear).filter(y => poolYears.has(y));
+        nextYear = serializeSelectedYears(kept, [...poolYears]);
       }
       if (nextTab === prev.tab && nextCountry === prev.country && nextYear === prev.year) {
         return;
@@ -470,6 +491,15 @@ export function LifeListSummary({
   const handleTabChange = useCallback((nextTab: NavTab) => navigate({ tab: nextTab }), [navigate]);
   const handleCountryChange = useCallback((nextCountry: string) => navigate({ country: nextCountry }), [navigate]);
   const handleYearChange = useCallback((nextYear: string) => navigate({ year: nextYear }), [navigate]);
+  const toggleYearOption = useCallback(
+    (targetYear: string) => {
+      const current = new Set(parseSelectedYears(effectiveYear));
+      if (current.has(targetYear)) current.delete(targetYear);
+      else current.add(targetYear);
+      handleYearChange(serializeSelectedYears(current, availableYears));
+    },
+    [effectiveYear, availableYears, handleYearChange],
+  );
 
   useEffect(() => {
     const initial: NavState = {
@@ -534,7 +564,7 @@ export function LifeListSummary({
   const term = speciesKey(query);
   const yearSpecies = useMemo(() => {
     if (tab === "guide" || !effectiveYear) return activeSpecies;
-    return activeSpecies.filter(s => s.date?.slice(0, 4) === effectiveYear);
+    return activeSpecies.filter(s => matchesSelectedYears(s.date, effectiveYear));
   }, [activeSpecies, effectiveYear, tab]);
 
   const [selectedFamilies, setSelectedFamilies] = useState<string[] | null>(() =>
@@ -768,13 +798,16 @@ export function LifeListSummary({
     const src = lifeList.checklists ?? [];
     if (!effectiveCountry && !effectiveYear) return src.length;
     return src.filter(c => {
-      if (effectiveYear && !c.date.startsWith(`${effectiveYear}-`)) return false;
+      if (effectiveYear && !matchesSelectedYears(c.date, effectiveYear)) return false;
       if (effectiveCountry && (c.cc || "").toUpperCase() !== effectiveCountry) return false;
       return true;
     }).length;
   }, [lifeList.checklists, effectiveCountry, effectiveYear]);
 
-  const filterLabel = [activeCountryLabel, effectiveYear ? (isKo ? `${effectiveYear}년` : effectiveYear) : ""]
+  const activeYearFullLabel = formatYearSelection(effectiveYear, isKo);
+  const activeYearCompactLabel = formatYearSelection(effectiveYear, isKo, { compact: true });
+
+  const filterLabel = [activeCountryLabel, effectiveYear ? activeYearFullLabel : ""]
     .filter(Boolean)
     .join(" · ");
 
@@ -804,13 +837,13 @@ export function LifeListSummary({
             aria-haspopup="dialog"
             aria-expanded={yearModalOpen}
             data-filtered={effectiveYear ? "true" : undefined}
-            title={`${L("연도", "Year")}: ${effectiveYear || L("전체 기간", "All Years")}`}
+            title={`${L("연도", "Year")}: ${activeYearFullLabel}`}
             onClick={() => setYearModalOpen(true)}
           >
             <span className="year-label-full">
-              {effectiveYear || L("전체 기간", "All Years")}
+              {activeYearCompactLabel}
             </span>
-            <span className="year-label-short">{effectiveYear || L("전체 기간", "All Years")}</span>
+            <span className="year-label-short">{activeYearCompactLabel}</span>
           </button>
         )}
         {tab !== "routes" && (
@@ -1418,11 +1451,11 @@ export function LifeListSummary({
           <>
             <header className="map-family-dialog-head">
               <div className="min-w-0">
-                <h2>{L("연도 선택", "Select Year")}</h2>
+                <h2>{L("연도 선택", "Select Years")}</h2>
                 <small>
                   {isKo
-                    ? `현재: ${effectiveYear ? `${effectiveYear}년` : "전체 기간"} · ${scopedSpecies.length}종`
-                    : `Current: ${effectiveYear || "All Years"} · ${scopedSpecies.length} species`}
+                    ? `현재: ${activeYearFullLabel} · ${tab === "routes" ? `체크리스트 ${filteredRouteChecklistsCount.toLocaleString()}개` : `${scopedSpecies.length}종`}`
+                    : `Current: ${activeYearFullLabel} · ${tab === "routes" ? `${filteredRouteChecklistsCount.toLocaleString()} checklists` : `${scopedSpecies.length} species`}`}
                 </small>
               </div>
               <button
@@ -1436,17 +1469,17 @@ export function LifeListSummary({
             </header>
 
             <div className="filter-picker-scroll">
-              <div className="filter-picker-grid filter-picker-grid-year" role="radiogroup" aria-label={L("연도 목록", "Year list")}>
+              <div className="filter-picker-grid filter-picker-grid-year" role="group" aria-label={L("연도 목록 (복수 선택 가능)", "Year list (multi-select)")}>
                 <button
                   type="button"
-                  role="radio"
+                  role="checkbox"
                   aria-checked={!effectiveYear}
                   className={!effectiveYear ? "filter-picker-card is-selected" : "filter-picker-card"}
-                  onClick={() => {
-                    handleYearChange("");
-                    setYearModalOpen(false);
-                  }}
+                  onClick={() => handleYearChange("")}
                 >
+                  <span className="family-filter-check" aria-hidden="true">
+                    {!effectiveYear && <Check size={11} strokeWidth={3} />}
+                  </span>
                   <strong className="filter-picker-label">{L("전체 기간", "All Years")}</strong>
                   <small className="filter-picker-count">
                     {isKo ? `${activeSpecies.length}종` : `${activeSpecies.length} sp.`}
@@ -1454,19 +1487,19 @@ export function LifeListSummary({
                 </button>
 
                 {yearOptions.map(([y, cnt]) => {
-                  const selected = effectiveYear === y;
+                  const selected = selectedYearList.includes(y);
                   return (
                     <button
                       key={y}
                       type="button"
-                      role="radio"
+                      role="checkbox"
                       aria-checked={selected}
                       className={selected ? "filter-picker-card is-selected" : "filter-picker-card"}
-                      onClick={() => {
-                        handleYearChange(y);
-                        setYearModalOpen(false);
-                      }}
+                      onClick={() => toggleYearOption(y)}
                     >
+                      <span className="family-filter-check" aria-hidden="true">
+                        {selected && <Check size={11} strokeWidth={3} />}
+                      </span>
                       <strong className="filter-picker-label">{isKo ? `${y}년` : y}</strong>
                       <small className="filter-picker-count">{isKo ? `${cnt}종` : `${cnt} sp.`}</small>
                     </button>
@@ -1474,6 +1507,18 @@ export function LifeListSummary({
                 })}
               </div>
             </div>
+
+            <footer className="map-family-dialog-foot">
+              <button
+                type="button"
+                className="primary"
+                onClick={() => setYearModalOpen(false)}
+              >
+                {isKo
+                  ? `확인 (${tab === "routes" ? `${filteredRouteChecklistsCount.toLocaleString()}개` : `${scopedSpecies.length}종`})`
+                  : `Apply (${tab === "routes" ? filteredRouteChecklistsCount.toLocaleString() : scopedSpecies.length})`}
+              </button>
+            </footer>
           </>
         )}
       </dialog>

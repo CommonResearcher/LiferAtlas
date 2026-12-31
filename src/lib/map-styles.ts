@@ -128,3 +128,125 @@ export function toPacificLon(lon: number): number {
   if (wrapped < PACIFIC_SPLIT_LON) wrapped += 360;
   return wrapped;
 }
+
+export type CorsTileImage = ImageBitmap | HTMLImageElement;
+
+export function buildTileUrl(cfg: { url: string; subdomains?: string }, z: number, x: number, y: number): string {
+  const subs = cfg.subdomains;
+  const s = subs ? subs[Math.abs(x + y) % subs.length] : "a";
+  return cfg.url
+    .replace("{s}", s)
+    .replace("{z}", String(z))
+    .replace("{x}", String(x))
+    .replace("{y}", String(y));
+}
+
+export function disposeCorsTile(tile: CorsTileImage | null | undefined): void {
+  if (!tile) return;
+  if (typeof ImageBitmap !== "undefined" && tile instanceof ImageBitmap) {
+    try {
+      tile.close();
+    } catch {}
+    return;
+  }
+  const img = tile as HTMLImageElement;
+  if (img.src && img.src.startsWith("blob:")) {
+    try {
+      URL.revokeObjectURL(img.src);
+    } catch {}
+  }
+  img.src = "";
+}
+
+async function decodeBlobToTile(blob: Blob): Promise<CorsTileImage | null> {
+  if (!blob || blob.size === 0) return null;
+  if (typeof createImageBitmap === "function") {
+    try {
+      const bmp = await createImageBitmap(blob);
+      if (bmp.width > 0 && bmp.height > 0) return bmp;
+      bmp.close();
+    } catch {
+      // Fall through to HTMLImageElement decode
+    }
+  }
+  const objUrl = URL.createObjectURL(blob);
+  return new Promise<HTMLImageElement | null>(resolve => {
+    const img = new Image();
+    img.onload = () => {
+      const finish = () => {
+        if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+          resolve(img);
+        } else {
+          try {
+            URL.revokeObjectURL(objUrl);
+          } catch {}
+          resolve(null);
+        }
+      };
+      if (typeof img.decode === "function") {
+        img.decode().then(finish).catch(finish);
+      } else {
+        finish();
+      }
+    };
+    img.onerror = () => {
+      try {
+        URL.revokeObjectURL(objUrl);
+      } catch {}
+      resolve(null);
+    };
+    img.src = objUrl;
+  });
+}
+
+/**
+ * Loads a map tile via fetch(mode: "cors") -> ImageBitmap/Blob Image so mobile Safari
+ * and Chrome never fail on non-CORS cached <img> entries (common when tile CDNs omit
+ * `Vary: Origin`). Automatically retries with `cache: "reload"` on transient failures.
+ */
+export async function loadCorsTile(
+  url: string,
+  opts?: { retries?: number; timeoutMs?: number; forceReload?: boolean; isCancelled?: () => boolean },
+): Promise<CorsTileImage | null> {
+  const retries = opts?.retries ?? 2;
+  const timeoutMs = opts?.timeoutMs ?? 12000;
+  const forceReload = Boolean(opts?.forceReload);
+  const isCancelled = opts?.isCancelled;
+
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    if (isCancelled?.()) return null;
+    const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const timer =
+      controller && typeof window !== "undefined"
+        ? window.setTimeout(() => controller.abort(), timeoutMs)
+        : null;
+    try {
+      const resp = await fetch(url, {
+        mode: "cors",
+        credentials: "omit",
+        cache: forceReload || attempt > 0 ? "reload" : "default",
+        signal: controller?.signal,
+      });
+      if (resp.ok) {
+        const blob = await resp.blob();
+        if (isCancelled?.()) return null;
+        const decoded = await decodeBlobToTile(blob);
+        if (decoded) {
+          if (isCancelled?.()) {
+            disposeCorsTile(decoded);
+            return null;
+          }
+          return decoded;
+        }
+      }
+    } catch {
+      // Retry on transient network/CORS/timeout errors
+    } finally {
+      if (timer !== null) window.clearTimeout(timer);
+    }
+    if (attempt < retries && !isCancelled?.()) {
+      await new Promise(r => setTimeout(r, 300 * (attempt + 1)));
+    }
+  }
+  return null;
+}

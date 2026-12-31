@@ -1,8 +1,15 @@
-import { MAP_STYLES, type MapStyleId } from "./map-styles";
+import {
+  buildTileUrl,
+  disposeCorsTile,
+  loadCorsTile,
+  MAP_STYLES,
+  type CorsTileImage,
+  type MapStyleId,
+} from "./map-styles";
 import type { RouteEvent, RoutePoint } from "./route-engine";
 import {
   clampMercLat,
-  easeOutCubic,
+  easeEventProgress,
   latToMercY,
   lonToMercX,
   type CameraState,
@@ -65,6 +72,8 @@ export type GlobeArcItem = {
 
 export type DetailPatch = {
   key: string;
+  winKey: string;
+  targetCount: number;
   canvas: HTMLCanvasElement;
   mx0: number;
   my0: number;
@@ -139,16 +148,16 @@ export function zoomToGlobeDistance(zoom: number, lat: number, width: number, he
   const halfAng =
     (180 / (256 * Math.pow(2, zoom))) * 2 * Math.PI * Math.max(0.25, Math.cos(clamp(lat, -85, 85) * DEG));
   const rawD = 1 + halfAng / Math.max(0.08, tanX);
-  return clamp(rawD, 1.045, maxD);
+  return clamp(rawD, 1.0025, maxD);
 }
 
 export function globeDistanceToApproxZoom(camD: number, lat: number, width: number, height: number): number {
   const tanY = TAN_Y;
   const tanX = tanY * (Math.max(1, width) / Math.max(1, height));
-  const halfAng = Math.max(0.002, (camD - 1) * Math.max(0.08, tanX));
+  const halfAng = Math.max(0.0002, (camD - 1) * Math.max(0.08, tanX));
   const cosLat = Math.max(0.25, Math.cos(clamp(lat, -85, 85) * DEG));
   const worldRatio = (360 * Math.PI * cosLat) / (256 * halfAng);
-  return clamp(Math.log2(worldRatio), 0.5, 9.5);
+  return clamp(Math.log2(worldRatio), 0.5, 13.0);
 }
 
 export function projectGlobe3D(p: Vec3, basis: GlobeBasis): { sx: number; sy: number; visible: boolean } {
@@ -277,45 +286,6 @@ export function slicePoints3D(pts: Vec3[], progress: number): { pts: Vec3[]; hea
   return { pts: sub, head };
 }
 
-async function loadCorsTile(url: string, retries = 2): Promise<HTMLImageElement | null> {
-  const attemptLoad = () =>
-    new Promise<HTMLImageElement | null>(resolve => {
-      const img = new Image();
-      img.crossOrigin = "anonymous";
-      img.onload = () => {
-        if (typeof img.decode === "function") {
-          img
-            .decode()
-            .then(() => resolve(img))
-            .catch(() => resolve(img));
-        } else {
-          resolve(img);
-        }
-      };
-      img.onerror = () => resolve(null);
-      img.src = url;
-    });
-
-  for (let attempt = 0; attempt <= retries; attempt++) {
-    const img = await attemptLoad();
-    if (img) return img;
-    if (attempt < retries) {
-      await new Promise(r => setTimeout(r, 250 * (attempt + 1)));
-    }
-  }
-  return null;
-}
-
-function buildTileUrl(cfg: { url: string; subdomains?: string }, z: number, x: number, y: number): string {
-  const subs = cfg.subdomains;
-  const s = subs ? subs[Math.abs(x + y) % subs.length] : "a";
-  return cfg.url
-    .replace("{s}", s)
-    .replace("{z}", String(z))
-    .replace("{x}", String(x))
-    .replace("{y}", String(y));
-}
-
 async function runWithConcurrency<T>(tasks: (() => Promise<T>)[], limit: number): Promise<void> {
   let nextIdx = 0;
   const workers = Array.from({ length: Math.min(limit, tasks.length) }, async () => {
@@ -328,13 +298,14 @@ async function runWithConcurrency<T>(tasks: (() => Promise<T>)[], limit: number)
 }
 
 export class GlobeTileStore {
-  private cache = new Map<string, HTMLImageElement>();
-  private inFlight = new Map<string, Promise<HTMLImageElement | null>>();
+  private cache = new Map<string, CorsTileImage>();
+  private inFlight = new Map<string, Promise<CorsTileImage | null>>();
   private baseCanvas = document.createElement("canvas");
   private baseVersion = "";
   private baseReady = false;
   private detailCanvas = document.createElement("canvas");
   private detailPatch: DetailPatch | null = null;
+  private preloadedHdOffset = 1.15;
   private loadingBaseKey = "";
   private loadingDetailKey = "";
   private disposed = false;
@@ -347,13 +318,25 @@ export class GlobeTileStore {
     return this.baseVersion;
   }
 
+  getCachedTile(mapStyle: MapStyleId, z: number, x: number, y: number): CorsTileImage | undefined {
+    const n = Math.pow(2, z);
+    const wx = ((x % n) + n) % n;
+    return this.cache.get(`${mapStyle}/${z}/${wx}/${y}`);
+  }
+
   getDetailPatch(mapStyle: MapStyleId, zoom: number): DetailPatch | null {
-    if (zoom < 3.6 || !this.detailPatch) return null;
+    if (zoom < 1.9 || !this.detailPatch) return null;
     if (!this.detailPatch.key.startsWith(`${mapStyle}|`)) return null;
     return this.detailPatch;
   }
 
-  private fetchTile(mapStyle: MapStyleId, z: number, x: number, y: number): Promise<HTMLImageElement | null> {
+  private fetchTile(
+    mapStyle: MapStyleId,
+    z: number,
+    x: number,
+    y: number,
+    opts?: { forceReload?: boolean; isCancelled?: () => boolean },
+  ): Promise<CorsTileImage | null> {
     const n = Math.pow(2, z);
     const wx = ((x % n) + n) % n;
     if (y < 0 || y >= n) return Promise.resolve(null);
@@ -366,10 +349,19 @@ export class GlobeTileStore {
     const cfg = MAP_STYLES[mapStyle];
     const url = buildTileUrl(cfg, z, wx, y);
     const fallbackUrl = buildTileUrl(MAP_STYLES.blank, Math.min(z, MAP_STYLES.blank.maxZoom), wx, y);
+    const forceReload = Boolean(opts?.forceReload);
+    const isCancelled = () => this.disposed || Boolean(opts?.isCancelled?.());
     const p = (async () => {
-      const img = (await loadCorsTile(url)) ?? (mapStyle !== "blank" ? await loadCorsTile(fallbackUrl) : null);
+      const img =
+        (await loadCorsTile(url, { retries: forceReload ? 1 : 2, forceReload, isCancelled })) ??
+        (mapStyle !== "blank" && !isCancelled()
+          ? await loadCorsTile(fallbackUrl, { retries: 1, forceReload: true, isCancelled })
+          : null);
       this.inFlight.delete(key);
-      if (this.disposed) return null;
+      if (isCancelled()) {
+        disposeCorsTile(img);
+        return null;
+      }
       if (img) this.cache.set(key, img);
       return img;
     })();
@@ -377,24 +369,40 @@ export class GlobeTileStore {
     return p;
   }
 
-  private composeBase(mapStyle: MapStyleId, z: number, sizePx: number) {
-    const n = Math.pow(2, z);
-    const tilePx = sizePx / n;
+  private composeBase(mapStyle: MapStyleId, z: number, sizePx: number, fallbackZ?: number): number {
     this.baseCanvas.width = sizePx;
     this.baseCanvas.height = sizePx;
     const ctx = this.baseCanvas.getContext("2d");
-    if (!ctx) return;
+    if (!ctx) return 0;
     const isDark = Boolean(MAP_STYLES[mapStyle].isDark);
     ctx.fillStyle = isDark ? "#08111e" : "#1e3a5f";
     ctx.fillRect(0, 0, sizePx, sizePx);
-    for (let ty = 0; ty < n; ty++) {
-      for (let tx = 0; tx < n; tx++) {
-        const img = this.cache.get(`${mapStyle}/${z}/${tx}/${ty}`);
-        if (img) ctx.drawImage(img, tx * tilePx, ty * tilePx, tilePx + 0.5, tilePx + 0.5);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
+
+    let drawn = 0;
+    const drawZoom = (zoom: number) => {
+      const n = Math.pow(2, zoom);
+      const tilePx = sizePx / n;
+      for (let ty = 0; ty < n; ty++) {
+        for (let tx = 0; tx < n; tx++) {
+          const img = this.cache.get(`${mapStyle}/${zoom}/${tx}/${ty}`);
+          if (img) {
+            ctx.drawImage(img, tx * tilePx, ty * tilePx, tilePx + 0.5, tilePx + 0.5);
+            drawn++;
+          }
+        }
       }
+    };
+    if (fallbackZ !== undefined && fallbackZ > 0 && fallbackZ < z) {
+      drawZoom(fallbackZ);
     }
-    this.baseReady = true;
-    this.baseVersion = `${mapStyle}|z${z}|${Date.now()}`;
+    drawZoom(z);
+    if (drawn > 0) {
+      this.baseReady = true;
+      this.baseVersion = `${mapStyle}|z${z}|${Date.now()}`;
+    }
+    return drawn;
   }
 
   ensureBaseTiles(mapStyle: MapStyleId, onUpdate: () => void): void {
@@ -437,7 +445,7 @@ export class GlobeTileStore {
           }
           await runWithConcurrency(hiTasks, 12);
           if (this.disposed || this.loadingBaseKey !== key) return;
-          this.composeBase(mapStyle, zHi, 2048);
+          this.composeBase(mapStyle, zHi, 2048, zFast);
           onUpdate();
         }
       } finally {
@@ -446,53 +454,109 @@ export class GlobeTileStore {
     })();
   }
 
-  private computeDetailWindow(mapStyle: MapStyleId, camLat: number, camLon: number, zoom: number, capZ = 10) {
+  private computeDetailWindow(
+    mapStyle: MapStyleId,
+    camLat: number,
+    camLon: number,
+    zoom: number,
+    capZ = 12,
+    hdOffset = 1.15,
+  ) {
     const maxNative = MAP_STYLES[mapStyle].maxNativeZoom ?? MAP_STYLES[mapStyle].maxZoom;
-    const detailZ = clamp(Math.round(zoom), 4, Math.min(capZ, maxNative));
+    // Target crisp 1.15x-2.2x Retina/HD sharpness with a tight dynamic grid sized to actual 9:16 coverage
+    const detailZ = clamp(Math.floor(zoom + hdOffset), 4, Math.min(capZ, maxNative));
     const n = Math.pow(2, detailZ);
-    const grid = 4;
+    const scalePow = Math.pow(2, Math.max(0, detailZ - zoom));
+    const gridX = Math.min(n, clamp(Math.ceil(1.45 * scalePow) + 1, 3, 5));
+    const gridY = Math.min(n, clamp(Math.ceil(2.55 * scalePow) + 1, 4, 8));
     const cMx = lonToMercX(normalizeLon(camLon));
     const cMy = latToMercY(clampMercLat(camLat));
-    const tx0 = Math.floor(cMx * n - grid / 2);
-    const ty0 = clamp(Math.floor(cMy * n - grid / 2), 0, Math.max(0, n - grid));
+    const tx0 = Math.floor(cMx * n - gridX / 2);
+    const ty0 = clamp(Math.floor(cMy * n - gridY / 2), 0, Math.max(0, n - gridY));
     const wrapTx0 = ((tx0 % n) + n) % n;
     return {
       detailZ,
       n,
-      grid,
+      gridX,
+      gridY,
       wrapTx0,
       ty0,
       mx0: wrapTx0 / n,
       my0: ty0 / n,
-      spanX: grid / n,
-      spanY: grid / n,
-      key: `${mapStyle}|${detailZ}|${wrapTx0}|${ty0}`,
+      spanX: gridX / n,
+      spanY: gridY / n,
+      key: `${mapStyle}|${detailZ}|${wrapTx0}|${ty0}|${gridX}x${gridY}`,
     };
   }
 
   private composeDetail(mapStyle: MapStyleId, win: ReturnType<GlobeTileStore["computeDetailWindow"]>): boolean {
-    const sizePx = 1024;
-    const tilePx = sizePx / win.grid;
+    // 2048x2048 power-of-two WebGL texture: full 256px/tile resolution across 5x8 portrait grid!
+    const wPx = 2048;
+    const hPx = 2048;
     let drawn = 0;
-    this.detailCanvas.width = sizePx;
-    this.detailCanvas.height = sizePx;
+    this.detailCanvas.width = wPx;
+    this.detailCanvas.height = hPx;
     const ctx = this.detailCanvas.getContext("2d");
     if (!ctx) return false;
-    ctx.clearRect(0, 0, sizePx, sizePx);
-    for (let dy = 0; dy < win.grid; dy++) {
-      for (let dx = 0; dx < win.grid; dx++) {
+    ctx.clearRect(0, 0, wPx, hPx);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
+
+    // Layer any cached coarser zoom tiles underneath first so a partially-loaded or flight frame never drops to z=3
+    const drawLayerAtZoom = (z: number) => {
+      const nZ = Math.pow(2, z);
+      const scaleX = nZ / win.n;
+      const scaleY = nZ / win.n;
+      const xStart = Math.floor(win.wrapTx0 * scaleX);
+      const xEnd = Math.floor((win.wrapTx0 + win.gridX - 1e-6) * scaleX);
+      const yStart = Math.max(0, Math.floor(win.ty0 * scaleY));
+      const yEnd = Math.min(nZ - 1, Math.floor((win.ty0 + win.gridY - 1e-6) * scaleY));
+      let layerDrawn = 0;
+      for (let ty = yStart; ty <= yEnd; ty++) {
+        for (let tx = xStart; tx <= xEnd; tx++) {
+          const wx = ((tx % nZ) + nZ) % nZ;
+          const img = this.cache.get(`${mapStyle}/${z}/${wx}/${ty}`);
+          if (!img) continue;
+          const u0 = (tx / nZ - win.mx0) / win.spanX;
+          const u1 = ((tx + 1) / nZ - win.mx0) / win.spanX;
+          const v0 = (ty / nZ - win.my0) / win.spanY;
+          const v1 = ((ty + 1) / nZ - win.my0) / win.spanY;
+          const dx = u0 * wPx;
+          const dy = v0 * hPx;
+          const dw = (u1 - u0) * wPx + 0.8;
+          const dh = (v1 - v0) * hPx + 0.8;
+          ctx.drawImage(img, dx, dy, dw, dh);
+          layerDrawn++;
+        }
+      }
+      return layerDrawn;
+    };
+
+    for (const parentZ of [4, 5, 6, 7, 8, 9, 10, 11]) {
+      if (parentZ >= win.detailZ) break;
+      drawn += drawLayerAtZoom(parentZ);
+    }
+
+    const tilePxX = wPx / win.gridX;
+    const tilePxY = hPx / win.gridY;
+    let targetDrawn = 0;
+    for (let dy = 0; dy < win.gridY; dy++) {
+      for (let dx = 0; dx < win.gridX; dx++) {
         const tx = (win.wrapTx0 + dx) % win.n;
         const ty = win.ty0 + dy;
         const img = this.cache.get(`${mapStyle}/${win.detailZ}/${tx}/${ty}`);
         if (img) {
-          ctx.drawImage(img, dx * tilePx, dy * tilePx, tilePx + 0.5, tilePx + 0.5);
+          ctx.drawImage(img, dx * tilePxX, dy * tilePxY, tilePxX + 0.8, tilePxY + 0.8);
+          targetDrawn++;
           drawn++;
         }
       }
     }
     if (drawn > 0) {
       this.detailPatch = {
-        key: win.key,
+        key: `${win.key}|t${targetDrawn}|a${drawn}`,
+        winKey: win.key,
+        targetCount: targetDrawn,
         canvas: this.detailCanvas,
         mx0: win.mx0,
         my0: win.my0,
@@ -505,6 +569,21 @@ export class GlobeTileStore {
     return false;
   }
 
+  private countCachedTargetTiles(
+    mapStyle: MapStyleId,
+    win: ReturnType<GlobeTileStore["computeDetailWindow"]>,
+  ): number {
+    let cachedCount = 0;
+    for (let dy = 0; dy < win.gridY; dy++) {
+      for (let dx = 0; dx < win.gridX; dx++) {
+        const tx = (win.wrapTx0 + dx) % win.n;
+        const ty = win.ty0 + dy;
+        if (this.cache.has(`${mapStyle}/${win.detailZ}/${tx}/${ty}`)) cachedCount++;
+      }
+    }
+    return cachedCount;
+  }
+
   ensureDetailTiles(
     mapStyle: MapStyleId,
     camLat: number,
@@ -512,22 +591,21 @@ export class GlobeTileStore {
     zoom: number,
     onUpdate: () => void,
   ): DetailPatch | null {
-    if (zoom < 3.6) return null;
+    if (zoom < 1.9) return null;
     const win = this.computeDetailWindow(mapStyle, camLat, camLon, zoom);
-    if (this.detailPatch?.key === win.key) return this.detailPatch;
+    const fullCount = win.gridX * win.gridY;
+    const cachedCount = this.countCachedTargetTiles(mapStyle, win);
 
-    // Check if all tiles are already cached for immediate synchronous compose
-    let allCached = true;
-    for (let dy = 0; dy < win.grid && allCached; dy++) {
-      for (let dx = 0; dx < win.grid && allCached; dx++) {
-        const tx = (win.wrapTx0 + dx) % win.n;
-        const ty = win.ty0 + dy;
-        if (!this.cache.has(`${mapStyle}/${win.detailZ}/${tx}/${ty}`)) allCached = false;
+    if (cachedCount === fullCount) {
+      if (!this.detailPatch || this.detailPatch.winKey !== win.key || this.detailPatch.targetCount !== cachedCount) {
+        this.composeDetail(mapStyle, win);
       }
-    }
-    if (allCached) {
-      this.composeDetail(mapStyle, win);
       return this.detailPatch;
+    }
+
+    // Immediately composite whatever coarser/partial tiles we already have so the screen never stays on z=3
+    if (!this.detailPatch || this.detailPatch.winKey !== win.key || this.detailPatch.targetCount !== cachedCount) {
+      this.composeDetail(mapStyle, win);
     }
 
     if (this.loadingDetailKey !== win.key) {
@@ -535,18 +613,25 @@ export class GlobeTileStore {
       void (async () => {
         try {
           const tasks: (() => Promise<void>)[] = [];
-          for (let dy = 0; dy < win.grid; dy++) {
-            for (let dx = 0; dx < win.grid; dx++) {
+          let finished = 0;
+          for (let dy = 0; dy < win.gridY; dy++) {
+            for (let dx = 0; dx < win.gridX; dx++) {
               const tx = (win.wrapTx0 + dx) % win.n;
               const ty = win.ty0 + dy;
               tasks.push(async () => {
                 await this.fetchTile(mapStyle, win.detailZ, tx, ty);
+                finished++;
+                if (!this.disposed && this.loadingDetailKey === win.key && finished % 8 === 0) {
+                  if (this.composeDetail(mapStyle, win)) onUpdate();
+                }
               });
             }
           }
-          await runWithConcurrency(tasks, 12);
-          if (this.disposed || this.loadingDetailKey !== win.key) return;
-          if (this.composeDetail(mapStyle, win)) onUpdate();
+          await runWithConcurrency(tasks, 8);
+          if (this.disposed) return;
+          if (this.loadingDetailKey === win.key && this.composeDetail(mapStyle, win)) {
+            onUpdate();
+          }
         } finally {
           if (this.loadingDetailKey === win.key) this.loadingDetailKey = "";
         }
@@ -561,13 +646,17 @@ export class GlobeTileStore {
     camLat: number,
     camLon: number,
     zoom: number,
-    capZ = 10,
+    capZ = 12,
   ): DetailPatch | null {
-    if (zoom < 3.6) return null;
-    const win = this.computeDetailWindow(mapStyle, camLat, camLon, zoom, capZ);
-    if (this.detailPatch?.key === win.key) return this.detailPatch;
-    this.composeDetail(mapStyle, win);
-    return this.detailPatch && this.detailPatch.key.startsWith(`${mapStyle}|`) ? this.detailPatch : null;
+    if (zoom < 1.9) return null;
+    const win = this.computeDetailWindow(mapStyle, camLat, camLon, zoom, capZ, this.preloadedHdOffset);
+    const cachedCount = this.countCachedTargetTiles(mapStyle, win);
+    if (this.detailPatch && this.detailPatch.winKey === win.key && this.detailPatch.targetCount === cachedCount) {
+      return this.detailPatch;
+    }
+    // Only return a patch if it actually covers the requested window (never return stale patch from another region!)
+    const ok = this.composeDetail(mapStyle, win);
+    return ok ? this.detailPatch : null;
   }
 
   async preloadForPlan(
@@ -575,63 +664,159 @@ export class GlobeTileStore {
     plan: PlaybackPlan,
     abort: VideoAbortHandle,
     onProgress: (pct: number) => void,
+    isTouchMobile = false,
+    extraOverviewTiles?: { z: number; x: number; y: number }[],
   ): Promise<number> {
     const maxNative = MAP_STYLES[mapStyle].maxNativeZoom ?? MAP_STYLES[mapStyle].maxZoom;
     const baseZ = Math.max(1, Math.min(3, maxNative));
-    const nBase = Math.pow(2, baseZ);
+    const fallbackBaseZ = baseZ >= 3 ? 2 : 0;
 
-    const collectNeeded = (capZ: number) => {
+    // Identify steady scene cameras (where routes draw locally) vs moving flight frames
+    const steadyCams: { lat: number; lon: number; zoom: number }[] = [];
+    const seenSteady = new Set<string>();
+    const transitCams: { lat: number; lon: number; zoom: number }[] = [];
+    for (let i = 0; i < plan.samples.length; i++) {
+      const baseCam = plan.samples[i];
+      const prev = i > 0 ? plan.samples[i - 1] : baseCam;
+      const next = i < plan.samples.length - 1 ? plan.samples[i + 1] : baseCam;
+      const isSteady =
+        Math.abs(baseCam.zoom - prev.zoom) < 0.02 &&
+        Math.abs(baseCam.zoom - next.zoom) < 0.02 &&
+        Math.abs(baseCam.lat - prev.lat) < 0.02 &&
+        Math.abs(baseCam.pacLon - prev.pacLon) < 0.02;
+      const gCam = sampleGlobeCameraFromPlan(plan, i * plan.sampleStepMs, 720, 1280, baseCam);
+      if (isSteady) {
+        const sk = `${gCam.camLat.toFixed(2)}|${gCam.camLon.toFixed(2)}|${gCam.zoom.toFixed(2)}`;
+        if (!seenSteady.has(sk)) {
+          seenSteady.add(sk);
+          steadyCams.push({ lat: gCam.camLat, lon: gCam.camLon, zoom: gCam.zoom });
+        }
+      } else if (i % 3 === 0) {
+        transitCams.push({ lat: gCam.camLat, lon: gCam.camLon, zoom: gCam.zoom });
+      }
+    }
+
+    const collectNeeded = (capZ: number, hdOffset: number, transitCapZ: number) => {
       const needed = new Map<string, { z: number; x: number; y: number }>();
-      for (let ty = 0; ty < nBase; ty++) {
-        for (let tx = 0; tx < nBase; tx++) {
-          needed.set(`${baseZ}/${tx}/${ty}`, { z: baseZ, x: tx, y: ty });
+      const addFullZoom = (z: number) => {
+        const n = Math.pow(2, z);
+        for (let ty = 0; ty < n; ty++) {
+          for (let tx = 0; tx < n; tx++) {
+            needed.set(`${z}/${tx}/${ty}`, { z, x: tx, y: ty });
+          }
+        }
+      };
+      if (fallbackBaseZ > 0) addFullZoom(fallbackBaseZ);
+      addFullZoom(baseZ);
+
+      if (extraOverviewTiles) {
+        for (const t of extraOverviewTiles) {
+          const n = Math.pow(2, t.z);
+          const wx = ((t.x % n) + n) % n;
+          if (t.y >= 0 && t.y < n) {
+            needed.set(`${t.z}/${wx}/${t.y}`, { z: t.z, x: wx, y: t.y });
+          }
         }
       }
-      for (let i = 0; i < plan.samples.length; i++) {
-        const cam = plan.samples[i];
-        if (cam.zoom < 3.6) continue;
-        const win = this.computeDetailWindow(mapStyle, cam.lat, cam.pacLon, cam.zoom, capZ);
-        for (let dy = 0; dy < win.grid; dy++) {
-          for (let dx = 0; dx < win.grid; dx++) {
+
+      const addDetailCam = (lat: number, lon: number, zoom: number, zoomCap: number, offset: number) => {
+        if (zoom < 1.9) return;
+        const win = this.computeDetailWindow(mapStyle, lat, lon, zoom, zoomCap, offset);
+        for (let dy = 0; dy < win.gridY; dy++) {
+          for (let dx = 0; dx < win.gridX; dx++) {
             const tx = (win.wrapTx0 + dx) % win.n;
             const ty = win.ty0 + dy;
             needed.set(`${win.detailZ}/${tx}/${ty}`, { z: win.detailZ, x: tx, y: ty });
           }
         }
+      };
+
+      // Priority 1: Full-HD tiles for every steady birding scene (up to z=12 even on 25+ scene global trips!)
+      for (const c of steadyCams) {
+        addDetailCam(c.lat, c.lon, c.zoom, capZ, hdOffset);
+      }
+      addDetailCam(plan.overview.lat, plan.overview.pacLon, plan.overview.zoom, capZ, hdOffset);
+
+      // Priority 2: Crisp tiles along departure -> destination flights
+      if (transitCapZ >= 4) {
+        for (const c of transitCams) {
+          addDetailCam(c.lat, c.lon, c.zoom, Math.min(transitCapZ, capZ), 0.5);
+        }
       }
       return needed;
     };
 
-    let detailCapZ = Math.min(10, maxNative);
-    let needed = collectNeeded(detailCapZ);
-    if (needed.size > 420) {
-      detailCapZ = Math.min(8, maxNative);
-      needed = collectNeeded(detailCapZ);
+    const maxTileBudget = isTouchMobile ? 760 : 1200;
+    const cap12 = Math.min(12, maxNative);
+    const ladder: [number, number, number][] = [
+      [1.15, cap12, 6],
+      [1.0, cap12, 5],
+      [0.75, cap12, 4],
+      [0.55, Math.min(11, maxNative), 4],
+      [0.35, Math.min(10, maxNative), 0],
+    ];
+    let detailCapZ = cap12;
+    let usedHdOffset = 1.15;
+    let needed = collectNeeded(cap12, 1.15, 6);
+    for (const [offset, cap, trCap] of ladder) {
+      usedHdOffset = offset;
+      detailCapZ = cap;
+      needed = collectNeeded(cap, offset, trCap);
+      if (needed.size <= maxTileBudget) break;
     }
-    if (needed.size > 420) {
-      detailCapZ = Math.min(6, maxNative);
-      needed = collectNeeded(detailCapZ);
-    }
+    this.preloadedHdOffset = usedHdOffset;
 
     const entries = [...needed.values()];
     const total = Math.max(1, entries.length);
     let loaded = 0;
+    const failed: { z: number; x: number; y: number }[] = [];
+    const concurrency = isTouchMobile ? 8 : 12;
+
     const tasks = entries.map(t => async () => {
       if (abort.cancelled) return;
-      await this.fetchTile(mapStyle, t.z, t.x, t.y);
+      const img = await this.fetchTile(mapStyle, t.z, t.x, t.y, {
+        isCancelled: () => abort.cancelled,
+      });
+      if (!img && !abort.cancelled) failed.push(t);
       loaded++;
-      onProgress(Math.round((loaded / total) * 100));
+      onProgress(Math.min(95, Math.round((loaded / total) * 95)));
     });
-    await runWithConcurrency(tasks, 10);
+    await runWithConcurrency(tasks, concurrency);
+
+    // Second-pass reload retry for any tiles that dropped on mobile networks
+    if (!abort.cancelled && failed.length > 0) {
+      let retried = 0;
+      const retryTasks = failed.map(t => async () => {
+        if (abort.cancelled) return;
+        await this.fetchTile(mapStyle, t.z, t.x, t.y, {
+          forceReload: true,
+          isCancelled: () => abort.cancelled,
+        });
+        retried++;
+        onProgress(95 + Math.round((retried / failed.length) * 5));
+      });
+      await runWithConcurrency(retryTasks, 4);
+    }
+
     if (!abort.cancelled) {
-      this.composeBase(mapStyle, baseZ, baseZ >= 3 ? 2048 : 1024);
+      this.detailPatch = null;
+      onProgress(100);
+      const baseDrawn = this.composeBase(
+        mapStyle,
+        baseZ,
+        baseZ >= 3 ? 2048 : 1024,
+        fallbackBaseZ || undefined,
+      );
+      if (baseDrawn === 0) {
+        throw new Error("Globe map tiles failed to load");
+      }
     }
     return detailCapZ;
   }
 
   dispose() {
     this.disposed = true;
-    for (const img of this.cache.values()) img.src = "";
+    for (const img of this.cache.values()) disposeCorsTile(img);
     this.cache.clear();
     this.inFlight.clear();
     this.baseCanvas.width = 0;
@@ -852,7 +1037,7 @@ export class GlobeRenderer {
       gl.bindTexture(gl.TEXTURE_2D, tex);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, wrapS);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
       gl.texImage2D(
         gl.TEXTURE_2D,
@@ -865,6 +1050,7 @@ export class GlobeRenderer {
         gl.UNSIGNED_BYTE,
         new Uint8Array([10, 22, 40, 255]),
       );
+      gl.generateMipmap(gl.TEXTURE_2D);
       return tex;
     };
     this.baseTex = makeTex(gl.REPEAT);
@@ -930,6 +1116,7 @@ export class GlobeRenderer {
           gl.bindTexture(gl.TEXTURE_2D, this.baseTex);
           gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 0);
           gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, opts.baseCanvas);
+          gl.generateMipmap(gl.TEXTURE_2D);
           this.uploadedBaseVersion = opts.baseVersion;
         } catch {
           // Keep previous texture if upload fails
@@ -944,6 +1131,7 @@ export class GlobeRenderer {
             gl.bindTexture(gl.TEXTURE_2D, this.detailTex);
             gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 0);
             gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, opts.detailPatch.canvas);
+            gl.generateMipmap(gl.TEXTURE_2D);
             this.uploadedDetailKey = opts.detailPatch.key;
           } catch {
             this.uploadedDetailKey = "";
@@ -1171,7 +1359,7 @@ export function buildGlobeFrameDataFromPlan(
 
     const done = elapsedMs >= te.endMs;
     const rawU = done ? 1 : (elapsedMs - te.startMs) / Math.max(1, te.endMs - te.startMs);
-    const eased = easeOutCubic(rawU);
+    const eased = easeEventProgress(te.ev, rawU);
 
     if (te.ev.kind === "arc" && te.ev.coords.length >= 2) {
       liveDistanceKm += done ? te.ev.distKm : te.ev.distKm * eased;

@@ -134,6 +134,56 @@ export function loadInitialNavState(): NavState {
   };
 }
 
+export function parseSelectedYears(yearStr: string): string[] {
+  if (!yearStr) return [];
+  const seen = new Set<string>();
+  for (const part of yearStr.split(",")) {
+    const trimmed = part.trim();
+    if (/^\d{4}$/.test(trimmed)) seen.add(trimmed);
+  }
+  return [...seen].sort((a, b) => a.localeCompare(b));
+}
+
+export function serializeSelectedYears(years: Iterable<string>, allAvailableYears?: string[]): string {
+  const unique = [...new Set([...years].map(y => y.trim()).filter(y => /^\d{4}$/.test(y)))].sort((a, b) =>
+    a.localeCompare(b),
+  );
+  if (!unique.length) return "";
+  if (allAvailableYears && allAvailableYears.length > 0 && unique.length >= allAvailableYears.length) {
+    const set = new Set(unique);
+    if (allAvailableYears.every(y => set.has(y))) return "";
+  }
+  return unique.join(",");
+}
+
+export function matchesSelectedYears(date: string | undefined, yearStr: string): boolean {
+  if (!yearStr) return true;
+  if (!date || date.length < 4) return false;
+  const y = date.slice(0, 4);
+  if (yearStr.length === 4) return y === yearStr;
+  return parseSelectedYears(yearStr).includes(y);
+}
+
+export function formatYearSelection(yearStr: string, isKo: boolean, opts?: { compact?: boolean }): string {
+  const years = parseSelectedYears(yearStr);
+  if (!years.length) return isKo ? "전체 기간" : "All Years";
+  if (years.length === 1) {
+    return opts?.compact ? years[0] : isKo ? `${years[0]}년` : years[0];
+  }
+  if (years.length === 2) {
+    return `${years[0]}·${years[1]}`;
+  }
+  const nums = years.map(Number);
+  const contiguous = nums.every((n, idx) => idx === 0 || n === nums[idx - 1] + 1);
+  if (contiguous) {
+    return `${years[0]}–${years[years.length - 1]}`;
+  }
+  if (opts?.compact) {
+    return isKo ? `${years[years.length - 1]} 외 ${years.length - 1}년` : `${years[years.length - 1]} +${years.length - 1}`;
+  }
+  return years.join(", ");
+}
+
 export function saveNavPrefs(nav: NavState): void {
   savePref("nav.country", nav.country);
   savePref("nav.year", nav.year);

@@ -67,6 +67,17 @@ export function easeOutCubic(t: number): number {
   return 1 - Math.pow(1 - u, 3);
 }
 
+/**
+ * Flight/transit arcs use smooth ease-in-out so takeoff, cruise, and landing glide calmly
+ * (matching the visual pace of local travel); short local hops stay crisp with ease-out.
+ */
+export function easeEventProgress(ev: RouteEvent, rawU: number): number {
+  if (ev.sceneRole === "transit-out" || ev.sceneRole === "transit-back" || ev.isAir || ev.distKm > 400) {
+    return easeInOutCubic(rawU);
+  }
+  return easeOutCubic(rawU);
+}
+
 export function sliceCoordsProgress(
   coords: [number, number][],
   progress: number,
@@ -100,7 +111,7 @@ function fitCameraToPoints(
   points: [number, number][],
   logicalW: number,
   logicalH: number,
-  opts?: { padX?: number; padY?: number; minZoom?: number; maxZoom?: number; fallback?: CameraState },
+  opts?: { padX?: number; padY?: number; minZoom?: number; maxZoom?: number; minSpan?: number; fallback?: CameraState },
 ): CameraState {
   let minMx = Infinity;
   let maxMx = -Infinity;
@@ -120,8 +131,9 @@ function fitCameraToPoints(
   }
   const centerMx = (minMx + maxMx) / 2;
   const centerMy = (minMy + maxMy) / 2;
-  const spanX = Math.max(0.004, maxMx - minMx);
-  const spanY = Math.max(0.004, maxMy - minMy);
+  const minSpan = opts?.minSpan ?? 0.004;
+  const spanX = Math.max(minSpan, maxMx - minMx);
+  const spanY = Math.max(minSpan, maxMy - minMy);
   const availW = logicalW * (opts?.padX ?? 0.78);
   const availH = logicalH * (opts?.padY ?? 0.72);
   const zoomX = Math.log2(availW / (spanX * 256));
@@ -244,9 +256,9 @@ export function buildPlaybackPlan(
     }
   }
 
-  // Split long overseas blocks into regional sub-scenes (e.g. AK mainland vs Unalaska vs St. Paul)
+  // Split long overseas blocks into regional sub-scenes (e.g. Anchorage/Kenai, Denali/Fairbanks, Nome, Unalaska, St. Paul)
   const isDenseLocalCluster = (evs: RouteEvent[]) => {
-    if (evs.length < 4) return false;
+    if (evs.length < 3) return false;
     let minLat = Infinity;
     let maxLat = -Infinity;
     let minLon = Infinity;
@@ -278,19 +290,21 @@ export function buildPlaybackPlan(
       scenes.push(rs);
       continue;
     }
+    const hardSplitKm = detailMode === "detailed" ? 145 : 320;
+    const softSplitKm = detailMode === "detailed" ? 95 : 220;
     const splitAt = new Set<number>();
     for (let i = 1; i < rs.events.length; i++) {
       const ev = rs.events[i];
       if (ev.kind !== "arc") continue;
-      if (ev.distKm > 450) {
+      if (ev.distKm > hardSplitKm) {
         splitAt.add(i);
-      } else if (detailMode === "detailed" && ev.distKm > 250) {
+      } else if (ev.distKm > softSplitKm) {
         let prevStart = i - 1;
-        while (prevStart > 0 && !(rs.events[prevStart].kind === "arc" && rs.events[prevStart].distKm > 250)) {
+        while (prevStart > 0 && !(rs.events[prevStart].kind === "arc" && rs.events[prevStart].distKm > softSplitKm)) {
           prevStart--;
         }
         let nextEnd = i + 1;
-        while (nextEnd < rs.events.length && !(rs.events[nextEnd].kind === "arc" && rs.events[nextEnd].distKm > 250)) {
+        while (nextEnd < rs.events.length && !(rs.events[nextEnd].kind === "arc" && rs.events[nextEnd].distKm > softSplitKm)) {
           nextEnd++;
         }
         const beforeSlice = rs.events.slice(prevStart, i);
@@ -324,10 +338,15 @@ export function buildPlaybackPlan(
     }
   }
 
-  // Absorb isolated single-stop layovers (e.g. Seattle / Salt Lake / JFK) into fast transit so camera doesn't stall
+  // Absorb ONLY genuine brief layovers (e.g. Seattle / Salt Lake / JFK <= 1 day & <= 2 checklists & <= 15 sp.)
+  // so major single-cluster birding islands (e.g. St. Paul Island) keep their own close-up scene!
   for (let i = 0; i < scenes.length; i++) {
     const s = scenes[i];
     if (s.role !== "overseas-local" || s.events.length !== 1) continue;
+    const stop = s.events[0].stop;
+    const isBriefLayover =
+      !stop || ((stop.stayDays ?? 1) <= 1 && (stop.checklistCount ?? 0) <= 2 && (stop.speciesCount ?? 0) <= 15);
+    if (!isBriefLayover) continue;
     const prevRole = i > 0 ? scenes[i - 1].role : null;
     const nextRole = i < scenes.length - 1 ? scenes[i + 1].role : null;
     const isTransit = (r: SceneRole | null) => r === "transit-out" || r === "transit-back";
@@ -340,17 +359,25 @@ export function buildPlaybackPlan(
     if (scene.role === "korea") {
       scene.cam = koreaOverview;
     } else if (scene.role === "overseas-local") {
-      // Zoom strictly into the local overseas region (excludes home in Korea)
+      // Frame strictly around local stops (exclude long incoming transit arcs so islands & sub-regions zoom in cleanly!)
       const pts: [number, number][] = [];
-      for (const ev of scene.events) {
-        if (ev.stop) pts.push([ev.stop.lat, toPacificLon(ev.stop.lon)]);
-        for (const pt of ev.coords) pts.push(pt);
+      for (let ei = 0; ei < scene.events.length; ei++) {
+        const ev = scene.events[ei];
+        if (ev.stop) {
+          pts.push([ev.stop.lat, toPacificLon(ev.stop.lon)]);
+        } else {
+          pts.push([ev.to.lat, toPacificLon(ev.to.lon)]);
+        }
+        if (ei > 0 || ev.distKm <= 80) {
+          for (const pt of ev.coords) pts.push(pt);
+        }
       }
       scene.cam = fitCameraToPoints(pts, logicalW, logicalH, {
-        padX: 0.76,
-        padY: 0.66,
+        padX: 0.72,
+        padY: 0.64,
         minZoom: 2.2,
-        maxZoom: detailMode === "detailed" ? 10.2 : 8.6,
+        maxZoom: detailMode === "detailed" ? 11.8 : 9.6,
+        minSpan: detailMode === "detailed" ? 0.0006 : 0.002,
         fallback: overview,
       });
     } else {
@@ -371,15 +398,35 @@ export function buildPlaybackPlan(
     }
   }
 
-  // Snappy explicit camera transition between consecutive scenes (capped at 28% of revealMs)
-  const transCount = Math.max(0, scenes.length - 1);
+  // Transit scenes (long flights) track smoothly from departure -> destination, so they need
+  // NO separate jump-to-midpoint transition before/after them!
+  const isTransitRole = (role: SceneRole) => role === "transit-out" || role === "transit-back";
+  const needsTransBefore = scenes.map((s, si) => {
+    if (si === 0) return false;
+    const prev = scenes[si - 1];
+    if (isTransitRole(s.role) || isTransitRole(prev.role)) return false;
+    return true;
+  });
+  const transCount = needsTransBefore.filter(Boolean).length;
   const rawPerTrans = transCount > 0 ? Math.min(360, Math.max(160, Math.round((revealMs * 0.22) / transCount))) : 0;
   const totalTransMs = transCount > 0 ? Math.min(revealMs * 0.28, rawPerTrans * transCount) : 0;
   const perTransMs = transCount > 0 ? totalTransMs / transCount : 0;
   const drawTotalMs = Math.max(450, revealMs - totalTransMs);
 
   const weights = scenes.map(s => {
-    if (s.role === "transit-out" || s.role === "transit-back") return 0.42;
+    if (isTransitRole(s.role)) {
+      // Scale flight scene duration gently with distance so long-haul flights glide at a calm pace
+      // comparable to local scenes instead of whipping across the globe.
+      let sum = 0;
+      for (const ev of s.events) {
+        if (ev.kind === "arc") {
+          sum += 1.15 + Math.min(1.45, Math.log10(Math.max(100, ev.distKm) / 80) * 0.65);
+        } else {
+          sum += 0.55;
+        }
+      }
+      return Math.max(1.15, sum);
+    }
     return 0.45 + Math.pow(s.events.length, 0.72) * 0.42;
   });
   const totalWeight = weights.reduce((a, b) => a + b, 0) || 1;
@@ -387,10 +434,16 @@ export function buildPlaybackPlan(
   const timedEvents: TimedEvent[] = [];
   let cursor = introMs;
 
+  type SceneTimingMeta = {
+    scene: Scene;
+    legTimings: { ev: RouteEvent; startMs: number; endMs: number }[];
+  };
+  const sceneMeta: SceneTimingMeta[] = [];
+
   for (let si = 0; si < scenes.length; si++) {
     const scene = scenes[si];
     const transStartMs = cursor;
-    const drawStartMs = si === 0 ? cursor : cursor + perTransMs;
+    const drawStartMs = needsTransBefore[si] ? cursor + perTransMs : cursor;
     const sceneDrawDur = (weights[si] / totalWeight) * drawTotalMs;
     const endMs = drawStartMs + sceneDrawDur;
 
@@ -400,19 +453,38 @@ export function buildPlaybackPlan(
     cursor = endMs;
 
     const n = scene.events.length;
-    const isTransitScene = scene.role === "transit-out" || scene.role === "transit-back";
-    if (n <= 6) {
+    const isTransitScene = isTransitRole(scene.role);
+    const legTimings: { ev: RouteEvent; startMs: number; endMs: number }[] = [];
+
+    if (isTransitScene) {
+      // Flight arcs fill almost the entire transit scene so the camera glides smoothly departure -> destination
       const segDur = sceneDrawDur / Math.max(1, n);
-      const maxArcDur = isTransitScene ? 420 : 340;
-      const drawDur = Math.max(110, Math.min(segDur * 0.90, maxArcDur));
+      const drawDur = Math.max(180, segDur * 0.95);
       for (let ei = 0; ei < n; ei++) {
         const sMs = drawStartMs + ei * segDur;
+        const eMs = Math.min(endMs, sMs + drawDur);
+        const te: TimedEvent = {
+          ev: scene.events[ei],
+          startMs: sMs,
+          endMs: eMs,
+          targetZoom: scene.cam.zoom,
+        };
+        timedEvents.push(te);
+        legTimings.push({ ev: scene.events[ei], startMs: sMs, endMs: eMs });
+      }
+    } else if (n <= 6) {
+      const segDur = sceneDrawDur / Math.max(1, n);
+      const drawDur = Math.max(110, Math.min(segDur * 0.90, 340));
+      for (let ei = 0; ei < n; ei++) {
+        const sMs = drawStartMs + ei * segDur;
+        const eMs = Math.min(endMs, sMs + drawDur);
         timedEvents.push({
           ev: scene.events[ei],
           startMs: sMs,
-          endMs: Math.min(endMs, sMs + drawDur),
+          endMs: eMs,
           targetZoom: scene.cam.zoom,
         });
+        legTimings.push({ ev: scene.events[ei], startMs: sMs, endMs: eMs });
       }
     } else {
       const drawDur = Math.max(160, Math.min(380, sceneDrawDur * 0.22));
@@ -430,16 +502,123 @@ export function buildPlaybackPlan(
           endMs: Math.max(sMs + 90, eMs),
           targetZoom: scene.cam.zoom,
         });
+        legTimings.push({ ev, startMs: sMs, endMs: Math.max(sMs + 90, eMs) });
       }
     }
+    sceneMeta.push({ scene, legTimings });
   }
 
-  // Exact piecewise 30Hz camera samples: move -> hold still while drawing -> move
+  const cruiseZoomForDist = (distKm: number): number => {
+    if (distKm >= 4500) return 2.7;
+    if (distKm >= 2200) return 3.4;
+    if (distKm >= 1000) return 4.4;
+    if (distKm >= 450) return 5.4;
+    return 6.3;
+  };
+
+  const wrapDeltaLon = (fromLon: number, toLon: number): number => {
+    let d = toLon - fromLon;
+    while (d > 180) d -= 360;
+    while (d < -180) d += 360;
+    return d;
+  };
+
+  const sampleTransitCam = (si: number, t: number): CameraState => {
+    const meta = sceneMeta[si];
+    const scene = meta.scene;
+    const legs = meta.legTimings;
+    if (!legs.length) return scene.cam;
+
+    // Only blend from/to neighboring NON-transit local scenes (never into another transit scene's static midpoint cam,
+    // and never into overview before the return flight lands — finaleZoom handles landing -> overview!)
+    const prevScene = si > 0 ? scenes[si - 1] : null;
+    const nextScene = si < scenes.length - 1 ? scenes[si + 1] : null;
+    const prevSceneCam = prevScene && !isTransitRole(prevScene.role) ? prevScene.cam : null;
+    const nextSceneCam = nextScene && !isTransitRole(nextScene.role) ? nextScene.cam : null;
+
+    // Pick active leg (or last completed leg during brief trailing settle)
+    let legIdx = legs.length - 1;
+    for (let li = 0; li < legs.length; li++) {
+      if (t <= legs[li].endMs || li === legs.length - 1) {
+        legIdx = li;
+        break;
+      }
+    }
+    const leg = legs[legIdx];
+    const ev = leg.ev;
+    const rawU = Math.max(0, Math.min(1, (t - leg.startMs) / Math.max(1, leg.endMs - leg.startMs)));
+    // Track smoothly with the drawing arc head from departure -> destination (same easing as arc drawing!)
+    const arcProgress = easeEventProgress(ev, rawU);
+    const { head } = sliceCoordsProgress(ev.coords, arcProgress);
+
+    let lat = head[0];
+    let pacLon = head[1];
+
+    // Smooth takeoff blend from previous local scene center into departure point (first 22% of first leg)
+    if (legIdx === 0 && prevSceneCam && rawU < 0.22) {
+      const b = easeInOutCubic(rawU / 0.22);
+      lat = prevSceneCam.lat + (lat - prevSceneCam.lat) * b;
+      pacLon = prevSceneCam.pacLon + wrapDeltaLon(prevSceneCam.pacLon, pacLon) * b;
+    }
+    // Smooth landing blend from arrival point into next local scene center (last 22% of last leg)
+    if (legIdx === legs.length - 1 && nextSceneCam && rawU > 0.78) {
+      const b = easeInOutCubic((rawU - 0.78) / 0.22);
+      lat = lat + (nextSceneCam.lat - lat) * b;
+      pacLon = pacLon + wrapDeltaLon(pacLon, nextSceneCam.pacLon) * b;
+    }
+
+    const cruiseZForEvent = (event: RouteEvent, fallbackSceneCam: CameraState) =>
+      Math.min(fallbackSceneCam.zoom + 0.6, cruiseZoomForDist(event.distKm));
+    const legCruiseZ = (idx: number) => cruiseZForEvent(legs[idx].ev, scene.cam);
+    const cruiseZ = legCruiseZ(legIdx);
+
+    // Match boundary zoom seamlessly when two transit scenes sit back-to-back
+    const prevTransitBoundaryZ = () => {
+      if (!prevScene || !isTransitRole(prevScene.role)) return Math.min(6.4, cruiseZ + 1.8);
+      const prevLegs = sceneMeta[si - 1].legTimings;
+      const prevLastZ = prevLegs.length ? cruiseZForEvent(prevLegs[prevLegs.length - 1].ev, prevScene.cam) : prevScene.cam.zoom;
+      return Math.min(6.2, Math.max(prevLastZ, cruiseZ) + 1.2);
+    };
+    const nextTransitBoundaryZ = () => {
+      if (!nextScene || !isTransitRole(nextScene.role)) return Math.min(6.4, cruiseZ + 1.8);
+      const nextLegs = sceneMeta[si + 1].legTimings;
+      const nextFirstZ = nextLegs.length ? cruiseZForEvent(nextLegs[0].ev, nextScene.cam) : nextScene.cam.zoom;
+      return Math.min(6.2, Math.max(cruiseZ, nextFirstZ) + 1.2);
+    };
+
+    const startZ =
+      legIdx === 0
+        ? prevSceneCam
+          ? prevSceneCam.zoom
+          : prevTransitBoundaryZ()
+        : Math.min(6.2, Math.max(legCruiseZ(legIdx - 1), cruiseZ) + 1.2);
+    const endZ =
+      legIdx === legs.length - 1
+        ? nextSceneCam
+          ? nextSceneCam.zoom
+          : nextTransitBoundaryZ()
+        : Math.min(6.2, Math.max(cruiseZ, legCruiseZ(legIdx + 1)) + 1.2);
+    const linZ = startZ + (endZ - startZ) * easeInOutCubic(rawU);
+    // Parabolic cruise altitude dip in the middle of the flight so Earth's curvature & path shine
+    const bell = Math.sin(rawU * Math.PI);
+    const zoom = linZ + Math.min(0, cruiseZ - linZ) * bell;
+
+    return { lat, pacLon, zoom };
+  };
+
+  // Exact piecewise 30Hz camera samples:
+  // - local scenes: hold steady while routes draw
+  // - transit scenes: fly smoothly along the globe from departure -> cruising altitude -> destination
   const sampleStepMs = 1000 / 30;
   const sampleCount = Math.max(2, Math.ceil(totalMs / sampleStepMs) + 1);
   const finaleStart = introMs + revealMs;
   const finaleEnd = finaleStart + finaleZoomMs;
-  const lastSceneCam = scenes.length ? scenes[scenes.length - 1].cam : overview;
+  const lastScene = scenes.length ? scenes[scenes.length - 1] : null;
+  const lastSceneCam = lastScene
+    ? isTransitRole(lastScene.role)
+      ? sampleTransitCam(scenes.length - 1, lastScene.endMs)
+      : lastScene.cam
+    : overview;
 
   const samples: CameraState[] = new Array(sampleCount);
   for (let i = 0; i < sampleCount; i++) {
@@ -449,7 +628,7 @@ export function buildPlaybackPlan(
       continue;
     }
     if (t <= introMs) {
-      samples[i] = scenes[0].cam;
+      samples[i] = isTransitRole(scenes[0].role) ? sampleTransitCam(0, scenes[0].drawStartMs) : scenes[0].cam;
       continue;
     }
     if (t >= finaleEnd) {
@@ -464,14 +643,14 @@ export function buildPlaybackPlan(
     let placed = false;
     for (let si = 0; si < scenes.length; si++) {
       const scene = scenes[si];
-      if (t < scene.drawStartMs && si > 0) {
+      if (t < scene.drawStartMs && si > 0 && needsTransBefore[si]) {
         const u = (t - scene.transStartMs) / Math.max(1, scene.drawStartMs - scene.transStartMs);
         samples[i] = interpolateCam(scenes[si - 1].cam, scene.cam, u);
         placed = true;
         break;
       }
       if (t <= scene.endMs) {
-        samples[i] = scene.cam;
+        samples[i] = isTransitRole(scene.role) ? sampleTransitCam(si, t) : scene.cam;
         placed = true;
         break;
       }
