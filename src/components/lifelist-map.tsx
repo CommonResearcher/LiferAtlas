@@ -1412,7 +1412,7 @@ export default function LifeListMap({
         const padX = 12;
         const padY = 12;
         const dateText = formatHudDate(latest?.item.date) || (year ? formatYearSelection(year, isKo) : "LiferAtlas");
-        const countText = isKo ? `${revealedCount}종` : `${revealedCount} sp.`;
+        const countText = isKo ? `${revealedCount}종` : `${revealedCount} species`;
         const subText = latest ? latest.item.displayName : L("관찰 기록 타임랩스", "Life List Time-lapse");
 
         outCtx.save();

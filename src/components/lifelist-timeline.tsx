@@ -352,7 +352,7 @@ export function LifeListTimeline({
                     <article key={ym} className="tl-month" data-empty={monthTotal === 0 || undefined}>
                       <div className="tl-month-head">
                         <strong>{isKo ? `${y.year}년 ${month}월` : `${EN_MONTHS[month - 1]} ${y.year}`}</strong>
-                        {monthTotal > 0 && <span>{isKo ? `${monthTotal}종` : `${monthTotal} sp.`}</span>}
+                        {monthTotal > 0 && <span>{isKo ? `${monthTotal}종` : `${monthTotal} species`}</span>}
                       </div>
                       <div className="tl-weekdays">
                         {weekdays.map((w, idx) => (

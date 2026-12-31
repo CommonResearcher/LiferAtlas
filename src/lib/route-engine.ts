@@ -883,7 +883,7 @@ export function buildRouteStory(
       const subtitle = stop.isOverseas
         ? lang === "ko"
           ? `${stop.stayDays}일 · ${stop.speciesCount}종`
-          : `${stop.stayDays}d · ${stop.speciesCount} sp.`
+          : `${stop.stayDays}d · ${stop.speciesCount} species`
         : undefined;
       pushArc(anchor, { lat: stop.lat, lon: stop.lon, label: stop.label }, {
         id: `ev:to:${stop.id}`,
@@ -919,7 +919,7 @@ export function buildRouteStory(
         subtitle: stop.isOverseas
           ? lang === "ko"
             ? `${stop.stayDays}일 · ${stop.speciesCount}종`
-            : `${stop.stayDays}d · ${stop.speciesCount} sp.`
+            : `${stop.stayDays}d · ${stop.speciesCount} species`
           : undefined,
         from: { lat: stop.lat, lon: stop.lon, label: stop.label },
         to: { lat: stop.lat, lon: stop.lon, label: stop.label },
