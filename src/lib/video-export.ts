@@ -64,8 +64,8 @@ export function popScaleCurve(u: number) {
     : 1.08 - easeOutQuad((u - 0.72) / 0.28) * 0.08;
 }
 
-export function computeVideoTimings(durationSec: number) {
-  const clampedSec = Math.max(3, Math.min(60, Math.round(durationSec)));
+export function computeVideoTimings(durationSec: number, maxSec = 60) {
+  const clampedSec = Math.max(3, Math.min(maxSec, Math.round(durationSec)));
   const totalMs = clampedSec * 1000;
   const introMs = clampedSec <= 5 ? 280 : 380;
   const holdMs = Math.min(1800, Math.max(700, Math.round(totalMs * 0.18)));

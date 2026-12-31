@@ -7,6 +7,7 @@ import {
   Globe,
   List,
   Map as MapIcon,
+  Route,
   Search,
   Settings,
   Trash2,
@@ -60,6 +61,7 @@ import { useLang } from "../lib/i18n";
 
 const LifeListGuide = lazy(() => import("./lifelist-guide"));
 const LifeListMap = lazy(() => import("./lifelist-map"));
+const LifeListRoutes = lazy(() => import("./lifelist-routes"));
 
 export type SummarySpecies = {
   key: string;
@@ -762,13 +764,23 @@ export function LifeListSummary({
     return list.sort((a, b) => a.label.localeCompare(b.label, lang));
   }, [tab, regionQuery, guideRegions, countrySpeciesMap, lang]);
 
+  const filteredRouteChecklistsCount = useMemo(() => {
+    const src = lifeList.checklists ?? [];
+    if (!effectiveCountry && !effectiveYear) return src.length;
+    return src.filter(c => {
+      if (effectiveYear && !c.date.startsWith(`${effectiveYear}-`)) return false;
+      if (effectiveCountry && (c.cc || "").toUpperCase() !== effectiveCountry) return false;
+      return true;
+    }).length;
+  }, [lifeList.checklists, effectiveCountry, effectiveYear]);
+
   const filterLabel = [activeCountryLabel, effectiveYear ? (isKo ? `${effectiveYear}년` : effectiveYear) : ""]
     .filter(Boolean)
     .join(" · ");
 
   const toolbarMarkup = (
     <div className="toolbar">
-      <div className="toolbar-global-filters" role="region" aria-label={L("지역·연도·과 필터", "Region, year and family filters")}>
+      <div className="toolbar-global-filters" role="region" aria-label={tab === "routes" ? L("지역·연도 필터", "Region and year filters") : L("지역·연도·과 필터", "Region, year and family filters")}>
         {countryOptions.length > 0 && (
           <button
             type="button"
@@ -801,20 +813,34 @@ export function LifeListSummary({
             <span className="year-label-short">{effectiveYear || L("전체 기간", "All Years")}</span>
           </button>
         )}
-        <FamilyFilter rows={yearSpecies} selectedFamilies={selectedFamilies}
-          setSelectedFamilies={setSelectedFamilies} count={scopedSpecies.length} />
+        {tab !== "routes" && (
+          <FamilyFilter rows={yearSpecies} selectedFamilies={selectedFamilies}
+            setSelectedFamilies={setSelectedFamilies} count={scopedSpecies.length} />
+        )}
       </div>
 
       <div className="toolbar-right-actions">
-        <span
-          className="toolbar-species-count"
-          aria-live="polite"
-          aria-label={isKo ? `${scopedSpecies.length}종` : `${scopedSpecies.length} species`}
-          title={isKo ? `${scopedSpecies.length}종` : `${scopedSpecies.length} species`}
-        >
-          <SpeciesCountIcon />
-          <strong>{scopedSpecies.length}</strong>
-        </span>
+        {tab === "routes" ? (
+          <span
+            className="toolbar-species-count"
+            aria-live="polite"
+            aria-label={isKo ? `체크리스트 ${filteredRouteChecklistsCount}건` : `${filteredRouteChecklistsCount} checklists`}
+            title={isKo ? `체크리스트 ${filteredRouteChecklistsCount}건` : `${filteredRouteChecklistsCount} checklists`}
+          >
+            <Route size={14} aria-hidden="true" />
+            <strong>{filteredRouteChecklistsCount}</strong>
+          </span>
+        ) : (
+          <span
+            className="toolbar-species-count"
+            aria-live="polite"
+            aria-label={isKo ? `${scopedSpecies.length}종` : `${scopedSpecies.length} species`}
+            title={isKo ? `${scopedSpecies.length}종` : `${scopedSpecies.length} species`}
+          >
+            <SpeciesCountIcon />
+            <strong>{scopedSpecies.length}</strong>
+          </span>
+        )}
       </div>
     </div>
   );
@@ -980,6 +1006,16 @@ export function LifeListSummary({
               country={effectiveCountry}
               year={effectiveYear}
               mobileApp={mobileApp}
+            />
+          </Suspense>
+        ) : tab === "routes" ? (
+          <Suspense fallback={<p className="sticker-loading">{L("경로 준비 중…", "Loading routes…")}</p>}>
+            <LifeListRoutes
+              checklists={lifeList.checklists}
+              isFullExport={lifeList.isFullExport}
+              country={effectiveCountry}
+              year={effectiveYear}
+              onUploadFile={onUploadFile}
             />
           </Suspense>
         ) : tab === "timeline" ? (
@@ -1198,6 +1234,10 @@ export function LifeListSummary({
           <button type="button" role="tab" aria-label={L("지도", "Map")} aria-selected={tab === "map"} aria-pressed={tab === "map"} onClick={() => handleTabChange("map")}>
             <MapIcon size={15} />
             <span>{L("지도", "Map")}</span>
+          </button>
+          <button type="button" role="tab" aria-label={L("경로", "Routes")} aria-selected={tab === "routes"} aria-pressed={tab === "routes"} onClick={() => handleTabChange("routes")}>
+            <Route size={15} />
+            <span>{L("경로", "Routes")}</span>
           </button>
           <button type="button" role="tab" aria-label={L("타임라인", "Timeline")} aria-selected={tab === "timeline"} aria-pressed={tab === "timeline"} onClick={() => handleTabChange("timeline")}>
             <CalendarDays size={15} />

@@ -30,7 +30,7 @@ S13010008,Ryukyu Robin,Larvivora komadori,27912,1,JP-47,Kunigami,L200002,Yanbaru
 S13010009,Long-tailed Tit,Aegithalos caudatus,23210,8,KR-11,Songpa,L100001,올림픽공원 (Olympic Park),37.5209,127.1214,2025-02-09,09:10 AM,Traveling,50,1,1.9,,1,,,,
 S13010010,Rainbow Lorikeet,Trichoglossus moluccanus,11520,16,AU-QLD,Cairns,L300001,Cairns Esplanade,-16.9186,145.7781,2025-07-19,07:10 AM,Traveling,70,1,2.5,,2,,,,
 S13010010,Laughing Kookaburra,Dacelo novaeguineae,9410,2,AU-QLD,Cairns,L300001,Cairns Esplanade,-16.9186,145.7781,2025-07-19,07:10 AM,Traveling,70,1,2.5,,2,,,,
-S13010010,Superb Fairywren,Malurus cyaneus,16120,4,AU-NSW,Sydney,L300002,Royal Botanic Garden Sydney,-33.8642,151.2166,2025-07-23,08:05 AM,Traveling,55,1,1.7,,2,,,,
+S13010013,Superb Fairywren,Malurus cyaneus,16120,4,AU-NSW,Sydney,L300002,Royal Botanic Garden Sydney,-33.8642,151.2166,2025-07-23,08:05 AM,Traveling,55,1,1.7,,2,,,,
 S13010011,Northern Cardinal,Cardinalis cardinalis,34210,3,US-NY,New York,L400001,Central Park--The Ramble,40.7774,-73.9696,2025-10-04,07:45 AM,Traveling,65,1,2.2,,1,,,,
 S13010011,Blue Jay,Cyanocitta cristata,20410,5,US-NY,New York,L400001,Central Park--The Ramble,40.7774,-73.9696,2025-10-04,07:45 AM,Traveling,65,1,2.2,,1,,,,
 S13010011,Cedar Waxwing,Bombycilla cedrorum,28410,9,US-NY,New York,L400001,Central Park--The Ramble,40.7774,-73.9696,2025-10-04,07:45 AM,Traveling,65,1,2.2,,1,,,,
@@ -50,5 +50,6 @@ export function createSampleLifeList(): StoredLifeList {
     names: parsed.names,
     entries: parsed.entries,
     countryEntries: parsed.countryEntries,
+    checklists: parsed.checklists,
   };
 }

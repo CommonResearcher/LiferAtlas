@@ -26,6 +26,23 @@ export type LifeListEntry = {
   countryObservationCount?: number;
 };
 
+export type ChecklistVisit = {
+  subId: string;
+  date: string;         // YYYY-MM-DD
+  time?: string;        // HH:MM (24h)
+  loc: string;
+  locId?: string;
+  sp?: string;          // e.g. "KR-11", "KR-49", "JP-01", "XX"
+  cc?: string;          // 2-letter uppercase country code
+  county?: string;      // e.g. "Paju", "Sokcho", "Songpa"
+  lat?: number;
+  lon?: number;
+  speciesCount: number;
+  speciesKeys?: string[];
+  durationMin?: number;
+  distanceKm?: number;
+};
+
 export type StoredLifeList = {
   sourceName: string;
   isFullExport: boolean;
@@ -36,6 +53,7 @@ export type StoredLifeList = {
   names: string[];
   entries: LifeListEntry[];
   countryEntries: LifeListEntry[];
+  checklists?: ChecklistVisit[];
 };
 
 const MONTHS: Record<string, string> = {
@@ -168,6 +186,7 @@ export function parseEbirdLifeListCsv(text: string): {
   names: string[];
   entries: LifeListEntry[];
   countryEntries: LifeListEntry[];
+  checklists: ChecklistVisit[];
 } {
   const rows = parseCsvRows(text);
   if (rows.length < 2) throw Error("eBird CSV 형식이 아닙니다.");
@@ -180,12 +199,15 @@ export function parseEbirdLifeListCsv(text: string): {
   const obsCountIdx = headers.findIndex(h => h === "count");
   const locIdx = headers.findIndex(h => h === "location");
   const spIdx = headers.findIndex(h => h === "s/p" || h === "state/province" || h === "region");
+  const countyIdx = headers.findIndex(h => h === "county");
   const dateIdx = headers.findIndex(h => h === "date");
   const timeIdx = headers.findIndex(h => h === "time");
   const locIdIdx = headers.findIndex(h => h === "locid" || h === "location id");
   const subIdIdx = headers.findIndex(h => h === "subid" || h === "submission id");
   const latIdx = headers.findIndex(h => h === "latitude" || h === "lat");
   const lonIdx = headers.findIndex(h => h === "longitude" || h === "lon" || h === "lng");
+  const durIdx = headers.findIndex(h => h === "duration (min)" || h === "duration");
+  const distIdx = headers.findIndex(h => h === "distance traveled (km)" || h === "distance");
 
   if (sciIdx < 0 && nameIdx < 0) {
     throw Error("eBird CSV에 Scientific Name 또는 Common Name 열이 필요합니다.");
@@ -227,10 +249,32 @@ export function parseEbirdLifeListCsv(text: string): {
     }
   };
   const locCoords = new Map<string, { lat: number; lon: number }>();
+  type ChecklistBucket = {
+    subId: string;
+    date: string;
+    time?: string;
+    loc: string;
+    locId?: string;
+    sp?: string;
+    cc?: string;
+    county?: string;
+    lat?: number;
+    lon?: number;
+    species: Set<string>;
+    durationMin?: number;
+    distanceKm?: number;
+  };
+  const checklistBuckets = new Map<string, ChecklistBucket>();
 
   const countryOfSp = (sp: string) => {
     const cc = (sp.split("-")[0] ?? "").trim().toUpperCase();
     return /^[A-Z]{2}$/.test(cc) ? cc : "";
+  };
+
+  const parsePositiveNumber = (raw: string | undefined): number | undefined => {
+    if (!raw) return undefined;
+    const n = Number(raw.trim());
+    return Number.isFinite(n) && n > 0 ? n : undefined;
   };
 
   for (let i = 1; i < rows.length; i++) {
@@ -243,13 +287,69 @@ export function parseEbirdLifeListCsv(text: string): {
       const countable = (r[countIdx] ?? "").trim();
       if (countable === "0") continue;
     }
+
+    const rawSci0 = sciIdx >= 0 ? (r[sciIdx] ?? "").trim() : "";
+    const rawName0 = nameIdx >= 0 ? (r[nameIdx] ?? "").trim() : "";
+    const rawDate = dateIdx >= 0 ? parseEbirdDate(r[dateIdx] ?? "") : undefined;
+    const rawTime = timeIdx >= 0 ? parseEbirdTime(r[timeIdx] ?? "") : "99:99";
+    const rowLoc = locIdx >= 0 ? (r[locIdx] ?? "").trim().slice(0, 160) : "";
+    const rowSp = spIdx >= 0 ? (r[spIdx] ?? "").trim().toUpperCase().slice(0, 20) : "";
+    const rowCc = countryOfSp(rowSp);
+    const rowCounty = countyIdx >= 0 ? (r[countyIdx] ?? "").trim().slice(0, 60) : "";
+    const rowLocId = locIdIdx >= 0 ? (r[locIdIdx] ?? "").trim().slice(0, 24) : "";
+    const rowSubId = subIdIdx >= 0 ? (r[subIdIdx] ?? "").trim().slice(0, 24) : "";
+    const rowCoords = latIdx >= 0 && lonIdx >= 0 ? parseCoordPair(r[latIdx], r[lonIdx]) : undefined;
+    if (rowCoords && rowLocId && !locCoords.has(rowLocId)) locCoords.set(rowLocId, rowCoords);
+
+    if (isFullExport && rawDate) {
+      const cKey = rowSubId
+        ? `${rowSubId}|${rawDate}|${rowLocId || rowLoc}`
+        : `row|${rawDate}|${rawTime}|${rowLocId || rowLoc}`;
+      let bucket = checklistBuckets.get(cKey);
+      if (!bucket) {
+        bucket = {
+          subId: rowSubId || `row-${i}`,
+          date: rawDate,
+          ...(rawTime !== "99:99" ? { time: rawTime } : {}),
+          loc: rowLoc || rowSp || rowSubId || rawDate,
+          ...(rowLocId ? { locId: rowLocId } : {}),
+          ...(rowSp ? { sp: rowSp } : {}),
+          ...(rowCc ? { cc: rowCc } : {}),
+          ...(rowCounty ? { county: rowCounty } : {}),
+          ...(rowCoords ? { lat: rowCoords.lat, lon: rowCoords.lon } : {}),
+          species: new Set<string>(),
+          durationMin: durIdx >= 0 ? parsePositiveNumber(r[durIdx]) : undefined,
+          distanceKm: distIdx >= 0 ? parsePositiveNumber(r[distIdx]) : undefined,
+        };
+        checklistBuckets.set(cKey, bucket);
+      } else {
+        if (!bucket.time && rawTime !== "99:99") bucket.time = rawTime;
+        if (bucket.lat == null && rowCoords) {
+          bucket.lat = rowCoords.lat;
+          bucket.lon = rowCoords.lon;
+        }
+        if (!bucket.locId && rowLocId) bucket.locId = rowLocId;
+        if (!bucket.sp && rowSp) bucket.sp = rowSp;
+        if (!bucket.cc && rowCc) bucket.cc = rowCc;
+        if (!bucket.county && rowCounty) bucket.county = rowCounty;
+        if (bucket.durationMin == null && durIdx >= 0) bucket.durationMin = parsePositiveNumber(r[durIdx]);
+        if (bucket.distanceKm == null && distIdx >= 0) bucket.distanceKm = parsePositiveNumber(r[distIdx]);
+      }
+      if (rawSci0 || rawName0) {
+        const obsCountRaw = obsCountIdx >= 0 ? (r[obsCountIdx] ?? "").trim() : "";
+        if (obsCountRaw !== "0" && !isNonSpeciesRow(rawName0, rawSci0)) {
+          const norm = normalizeSpeciesNames(rawName0, rawSci0, true);
+          const spUnit = norm.sci ? speciesKey(norm.sci) : speciesKey(norm.name);
+          if (spUnit) bucket.species.add(spUnit);
+        }
+      }
+    }
+
     if (isFullExport && obsCountIdx >= 0) {
       const obsCount = (r[obsCountIdx] ?? "").trim();
       if (obsCount === "0") continue;
     }
 
-    const rawSci0 = sciIdx >= 0 ? (r[sciIdx] ?? "").trim() : "";
-    const rawName0 = nameIdx >= 0 ? (r[nameIdx] ?? "").trim() : "";
     if (!rawSci0 && !rawName0) continue;
     if (isFullExport && isNonSpeciesRow(rawName0, rawSci0)) continue;
 
@@ -262,14 +362,14 @@ export function parseEbirdLifeListCsv(text: string): {
 
     const unit = sciKey || nameKey;
     const rawRowNum = rowIdx >= 0 ? Number((r[rowIdx] ?? "").trim()) : NaN;
-    const date = dateIdx >= 0 ? parseEbirdDate(r[dateIdx] ?? "") : undefined;
-    const time = timeIdx >= 0 ? parseEbirdTime(r[timeIdx] ?? "") : "99:99";
-    const loc = locIdx >= 0 ? (r[locIdx] ?? "").trim().slice(0, 160) : "";
-    const sp = spIdx >= 0 ? (r[spIdx] ?? "").trim().toUpperCase().slice(0, 20) : "";
-    const cc = countryOfSp(sp);
-    const locId = locIdIdx >= 0 ? (r[locIdIdx] ?? "").trim().slice(0, 24) : "";
-    const subId = subIdIdx >= 0 ? (r[subIdIdx] ?? "").trim().slice(0, 24) : "";
-    const coords = latIdx >= 0 && lonIdx >= 0 ? parseCoordPair(r[latIdx], r[lonIdx]) : undefined;
+    const date = rawDate;
+    const time = rawTime;
+    const loc = rowLoc;
+    const sp = rowSp;
+    const cc = rowCc;
+    const locId = rowLocId;
+    const subId = rowSubId;
+    const coords = rowCoords;
     if (isFullExport) {
       const checklist = subId || `row-${i}`;
       countChecklist(unit, checklist);
@@ -408,6 +508,35 @@ export function parseEbirdLifeListCsv(text: string): {
     });
   }
 
+  const checklists: ChecklistVisit[] = isFullExport
+    ? [...checklistBuckets.values()]
+        .map(b => {
+          const hit = b.lat == null && b.locId ? locCoords.get(b.locId) : undefined;
+          const lat = b.lat ?? hit?.lat;
+          const lon = b.lon ?? hit?.lon;
+          return {
+            subId: b.subId,
+            date: b.date,
+            ...(b.time ? { time: b.time } : {}),
+            loc: b.loc,
+            ...(b.locId ? { locId: b.locId } : {}),
+            ...(b.sp ? { sp: b.sp } : {}),
+            ...(b.cc ? { cc: b.cc } : {}),
+            ...(b.county ? { county: b.county } : {}),
+            ...(lat != null && lon != null ? { lat, lon } : {}),
+            speciesCount: b.species.size,
+            speciesKeys: [...b.species],
+            ...(b.durationMin != null ? { durationMin: b.durationMin } : {}),
+            ...(b.distanceKm != null ? { distanceKm: b.distanceKm } : {}),
+          };
+        })
+        .sort((a, b) =>
+          a.date.localeCompare(b.date) ||
+          (a.time ?? "99:99").localeCompare(b.time ?? "99:99") ||
+          a.subId.localeCompare(b.subId),
+        )
+    : [];
+
   return {
     isFullExport,
     count: collected.length,
@@ -415,5 +544,6 @@ export function parseEbirdLifeListCsv(text: string): {
     names: [...nameSet].sort(),
     entries: collected.map(c => c.entry),
     countryEntries,
+    checklists,
   };
 }
