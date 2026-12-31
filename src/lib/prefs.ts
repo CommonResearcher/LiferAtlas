@@ -1,6 +1,6 @@
 // Resilient localStorage & URL hash navigation preferences helper.
 
-export type NavTab = "list" | "guide" | "stickers" | "map" | "timeline";
+export type NavTab = "list" | "guide" | "stickers" | "map" | "routes" | "timeline";
 
 export type NavState = {
   tab: NavTab;
@@ -71,6 +71,7 @@ const TAB_TO_SLUG: Record<NavTab, string> = {
   guide: "guide",
   stickers: "poster",
   map: "map",
+  routes: "routes",
   timeline: "timeline",
 };
 
@@ -80,11 +81,12 @@ const SLUG_TO_TAB: Record<string, NavTab> = {
   poster: "stickers",
   stickers: "stickers",
   map: "map",
+  routes: "routes",
   timeline: "timeline",
 };
 
 export function isNavTab(v: unknown): v is NavTab {
-  return v === "list" || v === "guide" || v === "stickers" || v === "map" || v === "timeline";
+  return v === "list" || v === "guide" || v === "stickers" || v === "map" || v === "routes" || v === "timeline";
 }
 
 export function parseNavHash(hash: string): Partial<NavState> | null {

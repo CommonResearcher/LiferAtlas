@@ -3,13 +3,17 @@ import { Film, X } from "lucide-react";
 import { computeVideoTimings } from "../lib/video-export";
 import { useLang } from "../lib/i18n";
 
-const DURATION_PRESETS = [5, 10, 15, 20, 30];
+const DEFAULT_DURATION_PRESETS = [5, 10, 15, 20, 30];
 
 export function VideoDurationDialog({
   open,
   title,
   speciesCount,
   durationSec,
+  itemUnitKo = "종",
+  itemUnitEn = "species",
+  maxSec = 60,
+  presets = DEFAULT_DURATION_PRESETS,
   onDurationChange,
   onClose,
   onStart,
@@ -18,6 +22,10 @@ export function VideoDurationDialog({
   title: string;
   speciesCount: number;
   durationSec: number;
+  itemUnitKo?: string;
+  itemUnitEn?: string;
+  maxSec?: number;
+  presets?: number[];
   onDurationChange: (sec: number) => void;
   onClose: () => void;
   onStart: (sec: number) => void;
@@ -32,7 +40,7 @@ export function VideoDurationDialog({
     else if (!open && el.open) el.close();
   }, [open]);
 
-  const { clampedSec, revealMs } = computeVideoTimings(durationSec);
+  const { clampedSec, revealMs } = computeVideoTimings(durationSec, maxSec);
   const perSec = speciesCount > 0 ? speciesCount / (revealMs / 1000) : 0;
   const paceNum = perSec >= 10 ? String(Math.round(perSec)) : perSec.toFixed(1);
 
@@ -53,8 +61,8 @@ export function VideoDurationDialog({
               <h2>{title}</h2>
               <small>
                 {isKo
-                  ? `${speciesCount.toLocaleString()}종 · MP4 (H.264)`
-                  : `${speciesCount.toLocaleString()} species · MP4 (H.264)`}
+                  ? `${speciesCount.toLocaleString()}${itemUnitKo} · MP4 (H.264)`
+                  : `${speciesCount.toLocaleString()} ${itemUnitEn} · MP4 (H.264)`}
               </small>
             </div>
             <button type="button" className="plain" aria-label={L("닫기", "Close")} onClick={onClose}>
@@ -64,7 +72,7 @@ export function VideoDurationDialog({
 
           <div className="video-duration-body">
             <div className="video-duration-presets" role="group" aria-label={L("영상 길이 선택", "Video duration")}>
-              {DURATION_PRESETS.map(sec => (
+              {presets.map(sec => (
                 <button
                   key={sec}
                   type="button"
@@ -85,7 +93,7 @@ export function VideoDurationDialog({
                 type="range"
                 aria-label={L("영상 총 길이(초)", "Total video duration (seconds)")}
                 min={3}
-                max={60}
+                max={maxSec}
                 step={1}
                 value={clampedSec}
                 onChange={e => onDurationChange(Number(e.target.value))}
@@ -94,8 +102,8 @@ export function VideoDurationDialog({
 
             <p className="video-duration-pace">
               {isKo
-                ? `${speciesCount.toLocaleString()}종이 초당 약 ${paceNum}종 속도로 등장합니다.`
-                : `${speciesCount.toLocaleString()} species will appear at ~${paceNum} species/sec.`}
+                ? `${speciesCount.toLocaleString()}${itemUnitKo}이(가) 초당 약 ${paceNum}${itemUnitKo} 속도로 등장합니다.`
+                : `${speciesCount.toLocaleString()} ${itemUnitEn} will appear at ~${paceNum}/sec.`}
             </p>
           </div>
 

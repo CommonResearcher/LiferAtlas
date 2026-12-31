@@ -19,8 +19,15 @@ export default function App() {
 
   useEffect(() => {
     loadStoredLifeList()
-      .then(saved => {
-        if (saved) setLifeList(saved);
+      .then(async saved => {
+        if (!saved) return;
+        if (saved.isSample && (!saved.checklists || !saved.checklists.some(c => Array.isArray(c.speciesKeys)))) {
+          const refreshed = createSampleLifeList();
+          setLifeList(refreshed);
+          await saveStoredLifeList(refreshed);
+          return;
+        }
+        setLifeList(saved);
       })
       .finally(() => setBooting(false));
   }, []);
@@ -41,6 +48,7 @@ export default function App() {
         names: parsed.names,
         entries: parsed.entries,
         countryEntries: parsed.countryEntries,
+        checklists: parsed.checklists,
       };
       setLifeList(next);
       await saveStoredLifeList(next);
