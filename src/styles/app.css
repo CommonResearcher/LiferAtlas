@@ -5672,6 +5672,8 @@ dialog.bird-preview {
   box-shadow: 0 8px 24px rgba(15, 23, 42, 0.16);
 }
 .routes-settings-popover {
+  max-height: 65dvh;
+  overflow-y: auto;
   right: 0;
   width: min(320px, calc(100vw - 24px));
   padding: 10px 12px 12px;
@@ -7202,6 +7204,11 @@ dialog.bird-preview {
   font-size: 0.72rem;
   font-weight: 400;
   color: var(--atlas-muted);
+}
+.routes-photo-durations {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 4px;
 }
 .routes-aspect-pills {
   display: grid;

@@ -13,6 +13,7 @@ import { computeCumulativeHudStats, type RouteDetailMode, type RoutePoint, type 
 import type { StoredRoutePhoto } from "./route-photos";
 import {
   buildPlaybackPlan,
+  photoOpacity,
   easeEventProgress,
   easeInOutCubic,
   latToMercY,
@@ -318,6 +319,7 @@ export async function exportRouteVideo(opts: {
   showStatsHud?: boolean;
   dotScale?: number;
   lineScale?: number;
+  photoDurationSec: number;
   fontScale?: number;
   fontPreset?: RouteFontPresetId;
   hudInset?: number;
@@ -836,9 +838,11 @@ export async function exportRouteVideo(opts: {
       ctx.restore();
     };
 
-    const drawBottomPhoto = (ctx: CanvasRenderingContext2D, eventIdx: number) => {
+    const drawBottomPhoto = (ctx: CanvasRenderingContext2D, eventIdx: number, elapsedMs: number) => {
       if (eventIdx < 0) return;
       const te = plan.timedEvents[eventIdx];
+      const opacity = photoOpacity(te, elapsedMs, opts.photoDurationSec);
+      if (!opacity) return;
       const active = te?.ev.activePhoto;
       if (!active?.photoId) return;
       const img = photoImageMap.get(active.photoId);
@@ -853,7 +857,10 @@ export async function exportRouteVideo(opts: {
       const drawH = Math.max(1, Math.round(natH * ratio));
       const bx = Math.round(aspect.deadSide + hudInset);
       const by = Math.round(logH - aspect.deadBottom - hudInset - drawH);
+      ctx.save();
+      ctx.globalAlpha *= opacity;
       ctx.drawImage(img, bx, by, drawW, drawH);
+      ctx.restore();
     };
 
     const drawPolarFade = (ctx: CanvasRenderingContext2D, mapTopY: number, mapBottomY: number, fadeU: number) => {
@@ -1193,7 +1200,7 @@ export async function exportRouteVideo(opts: {
           outCtx.save();
           outCtx.globalAlpha = 1 - gCam.finaleFadeU;
           drawBottomHud(outCtx, frameData.lastStartedIdx, frameData.liveDistanceKm);
-          drawBottomPhoto(outCtx, frameData.lastStartedIdx);
+          drawBottomPhoto(outCtx, frameData.lastStartedIdx, elapsedMs);
           if (showStatsHud) drawStatsHud(outCtx, frameData.lastStartedIdx);
           outCtx.restore();
         }
@@ -1209,7 +1216,7 @@ export async function exportRouteVideo(opts: {
         outCtx.save();
         outCtx.globalAlpha = 1 - finaleFadeU;
         drawBottomHud(outCtx, lastStartedIdx, liveDistanceKm);
-        drawBottomPhoto(outCtx, lastStartedIdx);
+        drawBottomPhoto(outCtx, lastStartedIdx, elapsedMs);
         if (showStatsHud) drawStatsHud(outCtx, lastStartedIdx);
         outCtx.restore();
       }

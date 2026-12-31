@@ -40,7 +40,6 @@ import {
 } from "../lib/map-styles";
 import { loadNumberPref, loadPref, matchesSelectedYears, savePref } from "../lib/prefs";
 import {
-  PHOTO_STOP_LIMIT,
   buildRouteStory,
   computeCumulativeHudStats,
   loadRouteEdits,
@@ -85,6 +84,7 @@ import {
 } from "../lib/route-globe";
 import {
   buildPlaybackPlan,
+  photoOpacity,
   easeEventProgress,
   easeInOutCubic,
   sampleCamera,
@@ -180,6 +180,9 @@ export default function LifeListRoutes({
   );
   const [dotScale, setDotScale] = useState(() => loadNumberPref("routes.dotScale.v2", 1, 0.4, 2.2));
   const [lineScale, setLineScale] = useState(() => loadNumberPref("routes.lineScale.v2", 1, 0.4, 2.5));
+  const [photoDurationSec, setPhotoDurationSec] = useState(() =>
+    Math.round(loadNumberPref("routes.photoDurationSec", 3, 1, 5)),
+  );
   const [fontScale, setFontScale] = useState(() => loadNumberPref("routes.fontScale.v2", 1, 0.7, 1.8));
   const effectiveDotScale = dotScale * ROUTE_DOT_BASE;
   const effectiveLineScale = lineScale * ROUTE_LINE_BASE;
@@ -458,6 +461,10 @@ export default function LifeListRoutes({
     if (!generated || !generated.events.length || activeUpToIdx < 0) return null;
     return generated.events[activeUpToIdx];
   }, [generated, activeUpToIdx]);
+
+  const photoEvent = playbackPlan?.timedEvents[activeUpToIdx];
+  const photo = photoEvent?.ev.activePhoto;
+  const photoAlpha = playMs === null ? 0 : photoOpacity(photoEvent, playMs, photoDurationSec);
 
   const finaleFadeU = useMemo(() => {
     if (playMs === null || !playbackPlan) return 0;
@@ -1270,6 +1277,7 @@ export default function LifeListRoutes({
         showStatsHud: SHOW_DETAILED_STATS_HUD,
         dotScale,
         lineScale,
+        photoDurationSec,
         fontScale,
         fontPreset,
         hudInset,
@@ -1868,6 +1876,26 @@ export default function LifeListRoutes({
                   </div>
                 </div>
 
+                <div className="routes-font-row" role="group" aria-label={L("사진 표시 시간", "Photo duration")}>
+                  <span className="routes-font-label">{L("사진 표시 시간", "Photo duration")}</span>
+                  <div className="routes-photo-durations">
+                    {[1, 2, 3, 4, 5].map(sec => (
+                      <button
+                        key={sec}
+                        type="button"
+                        className={photoDurationSec === sec ? "routes-font-pill is-active" : "routes-font-pill"}
+                        aria-pressed={photoDurationSec === sec}
+                        onClick={() => {
+                          setPhotoDurationSec(sec);
+                          savePref("routes.photoDurationSec", sec);
+                        }}
+                      >
+                        {sec}{L("초", "s")}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
                 <div className="routes-font-row" role="group" aria-label={L("화면 비율 선택", "Aspect ratio")}>
                   <span className="routes-font-label">{L("화면 비율", "Aspect ratio")}</span>
                   <div className="routes-aspect-pills">
@@ -2273,8 +2301,8 @@ export default function LifeListRoutes({
                                     />
                                     <span>
                                       {L(
-                                        `사진 표시 (이 일정부터 최대 ${PHOTO_STOP_LIMIT}개 일정, 해제 시 즉시 숨김)`,
-                                        `Show for up to ${PHOTO_STOP_LIMIT} stops including this one (uncheck to hide here)`,
+                                        `사진 표시 (이 일정부터 ${photoDurationSec}초, 해제 시 즉시 숨김)`,
+                                        `Show for ${photoDurationSec}s (uncheck to hide here)`,
                                       )}
                                     </span>
                                   </label>
@@ -2548,12 +2576,12 @@ export default function LifeListRoutes({
               </div>
 
               {/* Optional bottom-left photo overlay */}
-              {activeEvent?.activePhoto?.photoId && routePhotos[activeEvent.activePhoto.photoId] && (
+              {photoAlpha > 0 && photo && routePhotos[photo.photoId] && (
                 <img
                   className="routes-hud-photo"
-                  style={finaleFadeU > 0 ? { opacity: Math.max(0, 1 - finaleFadeU) } : undefined}
-                  src={routePhotos[activeEvent.activePhoto.photoId].dataUrl}
-                  alt={activeEvent.activePhoto.caption || L("경로 사진", "Route photo")}
+                  style={{ opacity: photoAlpha * (1 - finaleFadeU) }}
+                  src={routePhotos[photo.photoId].dataUrl}
+                  alt={photo.caption || L("경로 사진", "Route photo")}
                 />
               )}
 

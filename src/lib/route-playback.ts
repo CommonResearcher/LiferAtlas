@@ -9,11 +9,18 @@ export type CameraState = {
 };
 
 export type TimedEvent = {
+  photoStartMs?: number;
   ev: RouteEvent;
   startMs: number;
   endMs: number;
   targetZoom: number;
 };
+
+export function photoOpacity(event: TimedEvent | undefined, elapsedMs: number, durationSec: number): number {
+  if (event?.photoStartMs == null || elapsedMs < event.photoStartMs) return 0;
+  const remainingMs = event.photoStartMs + durationSec * 1000 - elapsedMs;
+  return easeInOutCubic(Math.max(0, Math.min(1, remainingMs / 300)));
+}
 
 export type PlaybackPlan = {
   totalMs: number;
@@ -522,6 +529,17 @@ export function buildPlaybackPlan(
       }
     }
     sceneMeta.push({ scene, legTimings });
+  }
+
+  // One photo can span multiple legs. Only a new cue restarts its timer.
+  let previous: TimedEvent | undefined;
+  for (const event of timedEvents) {
+    const cue = event.ev.activePhoto;
+    if (cue) {
+      event.photoStartMs = previous?.ev.activePhoto?.cueId === cue.cueId
+        ? previous.photoStartMs : event.startMs;
+    }
+    previous = event;
   }
 
   const cruiseZoomForDist = (distKm: number): number => {
