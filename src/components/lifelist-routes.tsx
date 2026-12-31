@@ -166,7 +166,7 @@ export default function LifeListRoutes({
   const [showSettingsMenu, setShowSettingsMenu] = useState(false);
   const homeMenuRef = useRef<HTMLDivElement>(null);
   const settingsMenuRef = useRef<HTMLDivElement>(null);
-  const [mobilePane, setMobilePane] = useState<MobilePane>("list");
+  const [mobilePane, setMobilePane] = useState<MobilePane>(() => window.innerWidth < 1000 ? "map" : "list");
   const [mapStyle, setMapStyle] = useState<MapStyleId>(loadRoutesMapStyle);
   const [styleModalOpen, setStyleModalOpen] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
@@ -1962,13 +1962,13 @@ export default function LifeListRoutes({
       </div>
 
       <div className="routes-mobile-switch" role="tablist" aria-label={L("경로 보기 전환", "Routes view")}>
-        <button type="button" role="tab" aria-selected={mobilePane === "list"} onClick={() => setMobilePane("list")}>
-          <List size={14} />
-          {L("목록 편집", "Edit List")}
-        </button>
         <button type="button" role="tab" aria-selected={mobilePane === "map"} onClick={handleOpenPreview}>
           <MapIcon size={14} />
           {L("미리보기", "Preview")}
+        </button>
+        <button type="button" role="tab" aria-selected={mobilePane === "list"} onClick={() => setMobilePane("list")}>
+          <List size={14} />
+          {L("목록 편집", "Edit List")}
         </button>
         {videoState ? (
           <button
