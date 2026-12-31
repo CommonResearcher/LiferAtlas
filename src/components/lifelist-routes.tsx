@@ -84,12 +84,15 @@ import {
 } from "../lib/route-globe";
 import {
   buildPlaybackPlan,
+  sampleRoutePhoto,
   easeEventProgress,
   easeInOutCubic,
   sampleCamera,
   sliceCoordsProgress,
 } from "../lib/route-playback";
 import type { VideoAbortHandle } from "../lib/video-export";
+import { RouteChecklists } from "./route-checklists";
+import { checklistUrl } from "./species-detail-parts";
 import { VideoDurationDialog } from "./video-duration-dialog";
 
 // Detailed country/region breakdown HUD is kept in code and hidden so the 9:16 map stays clean and wide.
@@ -177,6 +180,9 @@ export default function LifeListRoutes({
   );
   const [dotScale, setDotScale] = useState(() => loadNumberPref("routes.dotScale.v2", 1, 0.4, 2.2));
   const [lineScale, setLineScale] = useState(() => loadNumberPref("routes.lineScale.v2", 1, 0.4, 2.5));
+  const [photoDurationSec, setPhotoDurationSec] = useState(() =>
+    Math.round(loadNumberPref("routes.photoDurationSec", 2, 1, 5)),
+  );
   const [fontScale, setFontScale] = useState(() => loadNumberPref("routes.fontScale.v2", 1, 0.7, 1.8));
   const effectiveDotScale = dotScale * ROUTE_DOT_BASE;
   const effectiveLineScale = lineScale * ROUTE_LINE_BASE;
@@ -455,6 +461,10 @@ export default function LifeListRoutes({
     if (!generated || !generated.events.length || activeUpToIdx < 0) return null;
     return generated.events[activeUpToIdx];
   }, [generated, activeUpToIdx]);
+
+  const photo = playbackPlan && playMs !== null
+    ? sampleRoutePhoto(playbackPlan, playMs, photoDurationSec)
+    : null;
 
   const finaleFadeU = useMemo(() => {
     if (playMs === null || !playbackPlan) return 0;
@@ -1267,6 +1277,7 @@ export default function LifeListRoutes({
         showStatsHud: SHOW_DETAILED_STATS_HUD,
         dotScale,
         lineScale,
+        photoDurationSec,
         fontScale,
         fontPreset,
         hudInset,
@@ -1349,6 +1360,36 @@ export default function LifeListRoutes({
       ready: endIdx > startIdx,
     };
   }, [rangeStopIds, story.stops]);
+
+  const visitsById = useMemo(() => new Map(filteredChecklists.map(c => [c.subId, c])), [filteredChecklists]);
+  const selectedChecklists = useMemo(() => {
+    if (rangeSelection?.count !== 1) return [];
+    const subIds = new Set(story.stops[rangeSelection.startIdx].subIds);
+    return [...subIds].flatMap(id => {
+      const visit = visitsById.get(id);
+      const url = checklistUrl(id);
+      if (!visit || !url) return [];
+      const when = [visit.date, visit.time].filter(Boolean).join(" ");
+      const name = [visit.loc, when, id].filter(Boolean).join(" · ");
+      return [{ url, name, hasMedia: visit.hasMedia }];
+    });
+  }, [rangeSelection, story.stops, visitsById]);
+
+  const photoStopId = rangeSelection?.count === 1 ? story.stops[rangeSelection.startIdx].id : undefined;
+  const selectedCue = edits.photoCues?.find(c => c.afterStopId === photoStopId);
+  const changeChecklistPhoto = useCallback((cue?: RoutePhotoCue, photo?: StoredRoutePhoto, removeId?: string) => {
+    if (!photoStopId) return;
+    setRoutePhotos(prev => {
+      const next = { ...prev };
+      if (photo) next[photo.id] = photo;
+      if (removeId) delete next[removeId];
+      return next;
+    });
+    setEdits(prev => {
+      const others = (prev.photoCues ?? []).filter(c => c.afterStopId !== photoStopId);
+      return { ...prev, photoCues: cue ? [...others, cue] : others };
+    });
+  }, [photoStopId]);
 
   const handleSelectRangeStop = (stopId: string) => {
     setRangeStopIds(prev => {
@@ -1835,6 +1876,26 @@ export default function LifeListRoutes({
                   </div>
                 </div>
 
+                <div className="routes-font-row" role="group" aria-label={L("사진 표시 시간", "Photo duration")}>
+                  <span className="routes-font-label">{L("사진 표시 시간", "Photo duration")}</span>
+                  <div className="routes-photo-durations">
+                    {[1, 2, 3, 4, 5].map(sec => (
+                      <button
+                        key={sec}
+                        type="button"
+                        className={photoDurationSec === sec ? "routes-font-pill is-active" : "routes-font-pill"}
+                        aria-pressed={photoDurationSec === sec}
+                        onClick={() => {
+                          setPhotoDurationSec(sec);
+                          savePref("routes.photoDurationSec", sec);
+                        }}
+                      >
+                        {sec}{L("초", "s")}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
                 <div className="routes-font-row" role="group" aria-label={L("화면 비율 선택", "Aspect ratio")}>
                   <span className="routes-font-label">{L("화면 비율", "Aspect ratio")}</span>
                   <div className="routes-aspect-pills">
@@ -2084,6 +2145,11 @@ export default function LifeListRoutes({
                             <div className="routes-item-body">
                               <div className="routes-item-title">
                                 <strong>{node.label}</strong>
+                                {isVisitNode && stop?.subIds.some(id => visitsById.get(id)?.hasMedia) && (
+                                  <span className="routes-media-badge" data-present="true">
+                                    {L("미디어", "Media")}
+                                  </span>
+                                )}
                                 {isHiddenNode && <span className="routes-kind-pill is-muted">{L("숨김", "Hidden")}</span>}
                                 {!isHiddenNode && stop?.isHomeRegion && <span className="routes-kind-pill is-muted">{L("통계만", "Stats")}</span>}
                                 {!isHiddenNode && stop?.isOverseas && <span className="routes-iata-pill">{stop.cc}</span>}
@@ -2235,8 +2301,8 @@ export default function LifeListRoutes({
                                     />
                                     <span>
                                       {L(
-                                        "사진 표시 (해제하면 이 일정부터 사진 숨김)",
-                                        "Show photo (uncheck to hide from here)",
+                                        `사진 표시 (도착 후 ${photoDurationSec}초, 해제 시 도착부터 숨김)`,
+                                        `Show for ${photoDurationSec}s on arrival (uncheck to hide on arrival)`,
                                       )}
                                     </span>
                                   </label>
@@ -2334,6 +2400,11 @@ export default function LifeListRoutes({
               );
             })}
           </div>
+          {photoStopId && selectedChecklists.length > 0 && (
+            <RouteChecklists key={photoStopId} stopId={photoStopId} links={selectedChecklists}
+              cue={selectedCue} photo={selectedCue?.photoId ? routePhotos[selectedCue.photoId] : undefined}
+              onChange={changeChecklistPhoto} />
+          )}
         </aside>
 
         {/* Right pane: Preview + Map */}
@@ -2504,13 +2575,13 @@ export default function LifeListRoutes({
                 </div>
               </div>
 
-              {/* Optional bottom-left photo overlay (persists until next photo or hide cue; fades out into finale) */}
-              {activeEvent?.activePhoto?.photoId && routePhotos[activeEvent.activePhoto.photoId] && (
+              {/* Optional bottom-left photo overlay */}
+              {photo && routePhotos[photo.photoId] && (
                 <img
                   className="routes-hud-photo"
-                  style={finaleFadeU > 0 ? { opacity: Math.max(0, 1 - finaleFadeU) } : undefined}
-                  src={routePhotos[activeEvent.activePhoto.photoId].dataUrl}
-                  alt={activeEvent.activePhoto.caption || L("경로 사진", "Route photo")}
+                  style={{ opacity: photo.opacity * (1 - finaleFadeU) }}
+                  src={routePhotos[photo.photoId].dataUrl}
+                  alt={photo.caption || L("경로 사진", "Route photo")}
                 />
               )}
 

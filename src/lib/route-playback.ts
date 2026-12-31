@@ -15,6 +15,22 @@ export type TimedEvent = {
   targetZoom: number;
 };
 
+export function sampleRoutePhoto(plan: PlaybackPlan, elapsedMs: number, durationSec: number) {
+  const cues = plan.photoCues;
+  let low = 0;
+  let high = cues.length;
+  while (low < high) {
+    const mid = Math.floor((low + high) / 2);
+    if (cues[mid].atMs <= elapsedMs) low = mid + 1;
+    else high = mid;
+  }
+  const cue = cues[low - 1];
+  if (!cue?.photo) return null;
+  const remainingMs = cue.atMs + durationSec * 1000 - elapsedMs;
+  if (remainingMs <= 0) return null;
+  return { ...cue.photo, opacity: easeInOutCubic(Math.min(1, remainingMs / 300)) };
+}
+
 export type PlaybackPlan = {
   totalMs: number;
   introMs: number;
@@ -22,6 +38,7 @@ export type PlaybackPlan = {
   finaleZoomMs: number;
   holdMs: number;
   timedEvents: TimedEvent[];
+  photoCues: { atMs: number; photo: RouteEvent["activePhoto"] }[];
   overview: CameraState;
   samples: CameraState[];
   sampleStepMs: number;
@@ -524,6 +541,15 @@ export function buildPlaybackPlan(
     sceneMeta.push({ scene, legTimings });
   }
 
+  // Legs can overlap. Switch photos on arrival, independently of which leg started last.
+  const photoCues: PlaybackPlan["photoCues"] = [];
+  for (const { ev, startMs, endMs } of timedEvents) {
+    const previous = photoCues.at(-1);
+    if (ev.activePhoto?.cueId === previous?.photo?.cueId) continue;
+    const arrival = ev.kind === "arc" && ev.distKm > 0 ? endMs : startMs;
+    photoCues.push({ atMs: Math.max(arrival, previous?.atMs ?? 0), photo: ev.activePhoto });
+  }
+
   const cruiseZoomForDist = (distKm: number): number => {
     if (distKm >= 4500) return 2.7;
     if (distKm >= 2200) return 3.4;
@@ -691,6 +717,7 @@ export function buildPlaybackPlan(
     finaleZoomMs,
     holdMs,
     timedEvents,
+    photoCues,
     overview,
     samples,
     sampleStepMs,

@@ -28,7 +28,7 @@ function openPhotoDb(): Promise<IDBDatabase | null> {
 }
 
 /** Downscales & compresses a user-selected photo cleanly (max 720px longest side) for fast preview & video export. */
-export async function prepareRoutePhoto(file: File, maxDim = 720): Promise<StoredRoutePhoto> {
+export async function prepareRoutePhoto(file: Blob, maxDim = 720): Promise<StoredRoutePhoto> {
   const objectUrl = URL.createObjectURL(file);
   try {
     const img = await new Promise<HTMLImageElement>((resolve, reject) => {

@@ -13,6 +13,7 @@ import { computeCumulativeHudStats, type RouteDetailMode, type RoutePoint, type 
 import type { StoredRoutePhoto } from "./route-photos";
 import {
   buildPlaybackPlan,
+  sampleRoutePhoto,
   easeEventProgress,
   easeInOutCubic,
   latToMercY,
@@ -318,6 +319,7 @@ export async function exportRouteVideo(opts: {
   showStatsHud?: boolean;
   dotScale?: number;
   lineScale?: number;
+  photoDurationSec: number;
   fontScale?: number;
   fontPreset?: RouteFontPresetId;
   hudInset?: number;
@@ -690,6 +692,13 @@ export async function exportRouteVideo(opts: {
       ctx.restore();
     };
 
+    const hudRadius = 2;
+    const strokeHudBorder = (ctx: CanvasRenderingContext2D) => {
+      ctx.strokeStyle = isDark ? "rgba(255, 255, 255, 0.28)" : "rgba(15, 23, 42, 0.2)";
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    };
+
     const drawBottomHud = (ctx: CanvasRenderingContext2D, activeIdx: number, liveDistanceKm: number) => {
       const te = activeIdx >= 0 ? plan.timedEvents[activeIdx] : null;
       const stats = activeIdx >= 0 ? hudSnapshots[activeIdx] : null;
@@ -777,15 +786,13 @@ export async function exportRouteVideo(opts: {
       ctx.shadowColor = isDark ? "rgba(0, 0, 0, 0.42)" : "rgba(15, 23, 42, 0.16)";
       ctx.shadowBlur = 12;
       ctx.shadowOffsetY = 3;
-      drawRoundedRect(ctx, bx, by, boxW, boxH, 2);
+      drawRoundedRect(ctx, bx, by, boxW, boxH, hudRadius);
       ctx.fillStyle = isDark ? "rgba(7, 15, 28, 0.86)" : "rgba(255, 255, 255, 0.93)";
       ctx.fill();
       ctx.shadowColor = "transparent";
       ctx.shadowBlur = 0;
       ctx.shadowOffsetY = 0;
-      ctx.strokeStyle = isDark ? "rgba(255, 255, 255, 0.28)" : "rgba(15, 23, 42, 0.2)";
-      ctx.lineWidth = 1;
-      ctx.stroke();
+      strokeHudBorder(ctx);
 
       // Subtle vertical hairline divider between left & right columns
       ctx.strokeStyle = dividerColor;
@@ -836,11 +843,9 @@ export async function exportRouteVideo(opts: {
       ctx.restore();
     };
 
-    const drawBottomPhoto = (ctx: CanvasRenderingContext2D, eventIdx: number) => {
-      if (eventIdx < 0) return;
-      const te = plan.timedEvents[eventIdx];
-      const active = te?.ev.activePhoto;
-      if (!active?.photoId) return;
+    const drawBottomPhoto = (ctx: CanvasRenderingContext2D, elapsedMs: number) => {
+      const active = sampleRoutePhoto(plan, elapsedMs, opts.photoDurationSec);
+      if (!active) return;
       const img = photoImageMap.get(active.photoId);
       if (!img) return;
       const natW = Math.max(1, img.naturalWidth || img.width);
@@ -853,7 +858,15 @@ export async function exportRouteVideo(opts: {
       const drawH = Math.max(1, Math.round(natH * ratio));
       const bx = Math.round(aspect.deadSide + hudInset);
       const by = Math.round(logH - aspect.deadBottom - hudInset - drawH);
+      ctx.save();
+      ctx.globalAlpha *= active.opacity;
+      drawRoundedRect(ctx, bx, by, drawW, drawH, hudRadius);
+      ctx.save();
+      ctx.clip();
       ctx.drawImage(img, bx, by, drawW, drawH);
+      ctx.restore();
+      strokeHudBorder(ctx);
+      ctx.restore();
     };
 
     const drawPolarFade = (ctx: CanvasRenderingContext2D, mapTopY: number, mapBottomY: number, fadeU: number) => {
@@ -1193,7 +1206,7 @@ export async function exportRouteVideo(opts: {
           outCtx.save();
           outCtx.globalAlpha = 1 - gCam.finaleFadeU;
           drawBottomHud(outCtx, frameData.lastStartedIdx, frameData.liveDistanceKm);
-          drawBottomPhoto(outCtx, frameData.lastStartedIdx);
+          drawBottomPhoto(outCtx, elapsedMs);
           if (showStatsHud) drawStatsHud(outCtx, frameData.lastStartedIdx);
           outCtx.restore();
         }
@@ -1209,7 +1222,7 @@ export async function exportRouteVideo(opts: {
         outCtx.save();
         outCtx.globalAlpha = 1 - finaleFadeU;
         drawBottomHud(outCtx, lastStartedIdx, liveDistanceKm);
-        drawBottomPhoto(outCtx, lastStartedIdx);
+        drawBottomPhoto(outCtx, elapsedMs);
         if (showStatsHud) drawStatsHud(outCtx, lastStartedIdx);
         outCtx.restore();
       }
