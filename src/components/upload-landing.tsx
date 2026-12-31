@@ -122,7 +122,7 @@ export function UploadLanding({
                 >
                   eBird 데이터 다운로드 페이지 <ExternalLink size={13} />
                 </a>
-                에서 로그인 후 <b>Submit</b> 클릭
+                에서 로그인 후 <b>Request My Observations</b> 클릭
               </li>
               <li>
                 이메일로 받은 <code>.zip</code> 파일(또는 압축 해제한 <code>MyEBirdData.csv</code>)을 위 영역에 드래그&amp;드롭
@@ -140,7 +140,7 @@ export function UploadLanding({
                 >
                   eBird Download My Data page <ExternalLink size={13} />
                 </a>{" "}
-                and click <b>Submit</b>
+                and click <b>Request My Observations</b>
               </li>
               <li>
                 Drag &amp; drop the emailed <code>.zip</code> file (or unzipped <code>MyEBirdData.csv</code>) above
