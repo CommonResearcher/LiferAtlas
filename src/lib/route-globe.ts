@@ -277,14 +277,33 @@ export function slicePoints3D(pts: Vec3[], progress: number): { pts: Vec3[]; hea
   return { pts: sub, head };
 }
 
-function loadCorsTile(url: string): Promise<HTMLImageElement | null> {
-  return new Promise(resolve => {
-    const img = new Image();
-    img.crossOrigin = "anonymous";
-    img.onload = () => resolve(img);
-    img.onerror = () => resolve(null);
-    img.src = url;
-  });
+async function loadCorsTile(url: string, retries = 2): Promise<HTMLImageElement | null> {
+  const attemptLoad = () =>
+    new Promise<HTMLImageElement | null>(resolve => {
+      const img = new Image();
+      img.crossOrigin = "anonymous";
+      img.onload = () => {
+        if (typeof img.decode === "function") {
+          img
+            .decode()
+            .then(() => resolve(img))
+            .catch(() => resolve(img));
+        } else {
+          resolve(img);
+        }
+      };
+      img.onerror = () => resolve(null);
+      img.src = url;
+    });
+
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    const img = await attemptLoad();
+    if (img) return img;
+    if (attempt < retries) {
+      await new Promise(r => setTimeout(r, 250 * (attempt + 1)));
+    }
+  }
+  return null;
 }
 
 function buildTileUrl(cfg: { url: string; subdomains?: string }, z: number, x: number, y: number): string {
@@ -568,7 +587,7 @@ export class GlobeTileStore {
           needed.set(`${baseZ}/${tx}/${ty}`, { z: baseZ, x: tx, y: ty });
         }
       }
-      for (let i = 0; i < plan.samples.length; i += 8) {
+      for (let i = 0; i < plan.samples.length; i++) {
         const cam = plan.samples[i];
         if (cam.zoom < 3.6) continue;
         const win = this.computeDetailWindow(mapStyle, cam.lat, cam.pacLon, cam.zoom, capZ);
@@ -585,11 +604,11 @@ export class GlobeTileStore {
 
     let detailCapZ = Math.min(10, maxNative);
     let needed = collectNeeded(detailCapZ);
-    if (needed.size > 320) {
+    if (needed.size > 420) {
       detailCapZ = Math.min(8, maxNative);
       needed = collectNeeded(detailCapZ);
     }
-    if (needed.size > 320) {
+    if (needed.size > 420) {
       detailCapZ = Math.min(6, maxNative);
       needed = collectNeeded(detailCapZ);
     }
@@ -603,7 +622,7 @@ export class GlobeTileStore {
       loaded++;
       onProgress(Math.round((loaded / total) * 100));
     });
-    await runWithConcurrency(tasks, 16);
+    await runWithConcurrency(tasks, 10);
     if (!abort.cancelled) {
       this.composeBase(mapStyle, baseZ, baseZ >= 3 ? 2048 : 1024);
     }
@@ -709,10 +728,10 @@ void main() {
     float du = dx / uDetailBounds.z;
     float dv = (my - uDetailBounds.y) / uDetailBounds.w;
     if (du >= 0.0 && du <= 1.0 && dv >= 0.0 && dv <= 1.0) {
-      vec3 dCol = texture2D(uDetailTex, vec2(du, dv)).rgb;
+      vec4 dSample = texture2D(uDetailTex, vec2(du, dv));
       float edge = min(min(du, 1.0 - du), min(dv, 1.0 - dv));
-      float feather = smoothstep(0.0, 0.08, edge);
-      col = mix(col, dCol, feather);
+      float feather = smoothstep(0.0, 0.08, edge) * dSample.a;
+      col = mix(col, dSample.rgb, feather);
     }
   }
 

@@ -31,14 +31,33 @@ const CANVAS_FONT =
 const LOG_W = 360;
 const LOG_H = 640;
 
-function loadCorsTile(url: string): Promise<HTMLImageElement | null> {
-  return new Promise(resolve => {
-    const img = new Image();
-    img.crossOrigin = "anonymous";
-    img.onload = () => resolve(img);
-    img.onerror = () => resolve(null);
-    img.src = url;
-  });
+async function loadCorsTile(url: string, retries = 2): Promise<HTMLImageElement | null> {
+  const attemptLoad = () =>
+    new Promise<HTMLImageElement | null>(resolve => {
+      const img = new Image();
+      img.crossOrigin = "anonymous";
+      img.onload = () => {
+        if (typeof img.decode === "function") {
+          img
+            .decode()
+            .then(() => resolve(img))
+            .catch(() => resolve(img));
+        } else {
+          resolve(img);
+        }
+      };
+      img.onerror = () => resolve(null);
+      img.src = url;
+    });
+
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    const img = await attemptLoad();
+    if (img) return img;
+    if (attempt < retries) {
+      await new Promise(r => setTimeout(r, 250 * (attempt + 1)));
+    }
+  }
+  return null;
 }
 
 function buildTileUrl(cfg: { url: string; subdomains?: string }, z: number, x: number, y: number): string {
@@ -172,7 +191,7 @@ export async function exportRouteVideo(opts: {
   const maxNative = cfg.maxNativeZoom ?? cfg.maxZoom;
   const rawTiers = [2, 4, 6, 8, 10];
   const tiers = [...new Set(rawTiers.map(z => Math.max(1, Math.min(maxNative, z))))].sort((a, b) => a - b);
-  const minTierZ = tiers[0];
+  let activeTiers = tiers;
 
   try {
     onPhase({ phase: "prep", progress: 0 });
@@ -182,48 +201,47 @@ export async function exportRouteVideo(opts: {
       });
       if (abort.cancelled) return null;
     } else {
-      // Collect deduplicated tiles needed across camera path (stride 10 samples + start/end/overview)
-      const needed = new Map<string, { z: number; x: number; y: number }>();
-      const addTilesFor = (cam: CameraState) => {
-        const tZ = pickTierZoom(cam.zoom, tiers);
-        for (const tile of visibleTilesForCamera(cam, tZ)) {
-          const n = Math.pow(2, tile.z);
-          const wx = ((tile.x % n) + n) % n;
-          const key = `${tile.z}/${wx}/${tile.y}`;
-          if (!needed.has(key)) needed.set(key, { z: tile.z, x: wx, y: tile.y });
-        }
-        if (minTierZ !== tZ) {
-          for (const tile of visibleTilesForCamera(cam, minTierZ)) {
-            const n = Math.pow(2, tile.z);
-            const wx = ((tile.x % n) + n) % n;
-            const key = `${tile.z}/${wx}/${tile.y}`;
-            if (!needed.has(key)) needed.set(key, { z: tile.z, x: wx, y: tile.y });
+      const collectTilesForTiers = (candidateTiers: number[]) => {
+        const needed = new Map<string, { z: number; x: number; y: number }>();
+        const baseZ = candidateTiers[0];
+        const nBase = Math.pow(2, baseZ);
+        for (let ty = 0; ty < nBase; ty++) {
+          for (let tx = 0; tx < nBase; tx++) {
+            needed.set(`${baseZ}/${tx}/${ty}`, { z: baseZ, x: tx, y: ty });
           }
         }
-      };
-
-      for (let i = 0; i < plan.samples.length; i += 10) addTilesFor(plan.samples[i]);
-      addTilesFor(plan.samples[0]);
-      addTilesFor(plan.samples[plan.samples.length - 1]);
-      addTilesFor(plan.overview);
-
-      // If tile count grows large on very long routes, fall back to coarser tiers for safety
-      const finalTiles = new Map<string, { z: number; x: number; y: number }>();
-      if (needed.size > 320) {
-        const coarseTiers = [...new Set([2, 4, 6].map(z => Math.max(1, Math.min(maxNative, z))))].sort((a, b) => a - b);
-        for (let i = 0; i < plan.samples.length; i += 12) {
-          const cam = plan.samples[i];
-          const tZ = pickTierZoom(cam.zoom, coarseTiers);
-          for (const z of [coarseTiers[0], tZ]) {
+        const addCamTiles = (cam: CameraState) => {
+          const tZ = pickTierZoom(cam.zoom, candidateTiers);
+          for (const z of candidateTiers) {
+            if (z <= baseZ || z > tZ) continue;
+            const n = Math.pow(2, z);
             for (const tile of visibleTilesForCamera(cam, z)) {
-              const n = Math.pow(2, z);
               const wx = ((tile.x % n) + n) % n;
-              finalTiles.set(`${z}/${wx}/${tile.y}`, { z, x: wx, y: tile.y });
+              const key = `${z}/${wx}/${tile.y}`;
+              if (!needed.has(key)) needed.set(key, { z, x: wx, y: tile.y });
             }
           }
+        };
+        // Scan every frame sample so fast scene transitions never miss tiles
+        for (let i = 0; i < plan.samples.length; i++) addCamTiles(plan.samples[i]);
+        addCamTiles(plan.overview);
+        return needed;
+      };
+
+      let finalTiles = collectTilesForTiers(activeTiers);
+      if (finalTiles.size > 420) {
+        const cap8 = tiers.filter(z => z <= 8);
+        if (cap8.length) {
+          activeTiers = cap8;
+          finalTiles = collectTilesForTiers(activeTiers);
         }
-      } else {
-        for (const [k, v] of needed) finalTiles.set(k, v);
+      }
+      if (finalTiles.size > 420) {
+        const cap6 = tiers.filter(z => z <= 6);
+        if (cap6.length) {
+          activeTiers = cap6;
+          finalTiles = collectTilesForTiers(activeTiers);
+        }
       }
 
       const tileEntries = [...finalTiles.entries()];
@@ -239,7 +257,7 @@ export async function exportRouteVideo(opts: {
         loaded++;
         onPhase({ phase: "prep", progress: Math.round((loaded / totalTiles) * 100) });
       });
-      await runWithConcurrency(tasks, 16);
+      await runWithConcurrency(tasks, 10);
       if (abort.cancelled) return null;
     }
 
@@ -603,21 +621,20 @@ export async function exportRouteVideo(opts: {
 
       outCtx.imageSmoothingEnabled = true;
       outCtx.imageSmoothingQuality = "high";
+      const targetTier = pickTierZoom(cam.zoom, activeTiers);
+      const drawTierStack = () => {
+        for (const z of activeTiers) {
+          if (z > targetTier) break;
+          drawTileLayer(outCtx, cam, z);
+        }
+      };
       if (isDark && "filter" in outCtx) {
         outCtx.save();
         outCtx.filter = "brightness(0.50) contrast(1.12) saturate(0.72)";
-        drawTileLayer(outCtx, cam, minTierZ);
-        const targetTier = pickTierZoom(cam.zoom, tiers);
-        if (targetTier !== minTierZ) {
-          drawTileLayer(outCtx, cam, targetTier);
-        }
+        drawTierStack();
         outCtx.restore();
       } else {
-        drawTileLayer(outCtx, cam, minTierZ);
-        const targetTier = pickTierZoom(cam.zoom, tiers);
-        if (targetTier !== minTierZ) {
-          drawTileLayer(outCtx, cam, targetTier);
-        }
+        drawTierStack();
       }
 
       outCtx.fillStyle = isDark
