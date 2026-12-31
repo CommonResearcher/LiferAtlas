@@ -33,8 +33,52 @@ import {
   type VideoAbortHandle,
 } from "./video-export";
 
-const CANVAS_FONT =
+const DEFAULT_CANVAS_FONT =
   "'Source Sans 3', 'Apple SD Gothic Neo', 'Noto Sans KR', 'Noto Sans CJK KR', 'Malgun Gothic', sans-serif";
+
+export type RouteFontPresetId = "source" | "pretendard" | "jakarta" | "space" | "editorial" | "dm";
+
+export const ROUTE_FONT_PRESETS: Record<
+  RouteFontPresetId,
+  { labelKo: string; labelEn: string; bodyFont: string; displayFont: string }
+> = {
+  source: {
+    labelKo: "기본",
+    labelEn: "Classic",
+    bodyFont: DEFAULT_CANVAS_FONT,
+    displayFont: DEFAULT_CANVAS_FONT,
+  },
+  pretendard: {
+    labelKo: "Pretendard",
+    labelEn: "Pretendard",
+    bodyFont: "'Pretendard Variable', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', sans-serif",
+    displayFont: "'Pretendard Variable', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', sans-serif",
+  },
+  jakarta: {
+    labelKo: "Jakarta",
+    labelEn: "Jakarta",
+    bodyFont: "'Plus Jakarta Sans', 'Pretendard Variable', 'Pretendard', 'Noto Sans KR', sans-serif",
+    displayFont: "'Plus Jakarta Sans', 'Pretendard Variable', 'Pretendard', 'Noto Sans KR', sans-serif",
+  },
+  space: {
+    labelKo: "Space",
+    labelEn: "Space",
+    bodyFont: "'Space Grotesk', 'Pretendard Variable', 'Pretendard', 'Noto Sans KR', sans-serif",
+    displayFont: "'Space Grotesk', 'Pretendard Variable', 'Pretendard', 'Noto Sans KR', sans-serif",
+  },
+  editorial: {
+    labelKo: "Serif",
+    labelEn: "Editorial",
+    bodyFont: "'Pretendard Variable', 'Pretendard', 'Apple SD Gothic Neo', 'Noto Sans KR', sans-serif",
+    displayFont: "'Newsreader', 'Noto Serif KR', 'Pretendard Variable', Georgia, serif",
+  },
+  dm: {
+    labelKo: "DM Sans",
+    labelEn: "DM Sans",
+    bodyFont: "'DM Sans', 'Pretendard Variable', 'Pretendard', 'Noto Sans KR', sans-serif",
+    displayFont: "'DM Sans', 'Pretendard Variable', 'Pretendard', 'Noto Sans KR', sans-serif",
+  },
+};
 
 const LOG_W = 360;
 const LOG_H = 640;
@@ -187,6 +231,7 @@ export async function exportRouteVideo(opts: {
   dotScale?: number;
   lineScale?: number;
   fontScale?: number;
+  fontPreset?: RouteFontPresetId;
   viewMode?: "2d" | "globe";
   detailMode?: RouteDetailMode;
   abort: VideoAbortHandle;
@@ -209,9 +254,17 @@ export async function exportRouteVideo(opts: {
   const dotScale = Math.max(0.4, Math.min(2.2, opts.dotScale ?? 1));
   const lineScale = Math.max(0.4, Math.min(2.5, opts.lineScale ?? 1));
   const fontScale = Math.max(1, Math.min(2, opts.fontScale ?? 1));
+  const fontSpec = ROUTE_FONT_PRESETS[opts.fontPreset ?? "source"] ?? ROUTE_FONT_PRESETS.source;
+  const CANVAS_FONT = fontSpec.bodyFont;
+  const DISPLAY_FONT = fontSpec.displayFont;
   const isKo = lang === "ko";
   const events = story.events;
   if (!events.length) return null;
+
+  // Ensure selected web fonts are ready before rendering frames into the MP4 canvas
+  if (typeof document !== "undefined" && document.fonts?.ready) {
+    await Promise.race([document.fonts.ready, new Promise(resolve => window.setTimeout(resolve, 1500))]);
+  }
 
   // Exact 9:16 smartphone dimensions (multiples of 16)
   const outW = isTouchMobile ? 720 : 1008;
@@ -461,7 +514,7 @@ export async function exportRouteVideo(opts: {
       lines.push({ text: isKo ? `총 ${total.toLocaleString()}종` : `Total ${total.toLocaleString()}`, bold: true, accent: "#163042" });
 
       if (krTotal > 0 || krRegs.length > 0) {
-        lines.push({ text: isKo ? `한국 ${krTotal.toLocaleString()}종` : `Korea ${krTotal.toLocaleString()}`, bold: true, accent: "#0f766e" });
+        lines.push({ text: isKo ? `한국 ${krTotal.toLocaleString()}종` : `South Korea ${krTotal.toLocaleString()}`, bold: true, accent: "#0f766e" });
         for (const r of krRegs) {
           lines.push({ text: isKo ? `${r.label} ${r.visits}회` : `${r.label} ${r.visits}×`, indent: true });
         }
@@ -541,24 +594,22 @@ export async function exportRouteVideo(opts: {
         : "";
       const countryCc = displayStop ? (displayStop.cc || (displayStop.isKorea ? "KR" : "")) : "";
       const countryInfo = countryCc ? stats?.countryStats?.[countryCc] : undefined;
-      const countryPrefix = displayStop
-        ? displayStop.isKorea
-          ? isKo ? "한국" : "Korea"
-          : displayStop.countryLabel
-        : "";
+      const countryPrefix = displayStop ? displayStop.countryLabel || (isKo ? "한국" : "South Korea") : "";
       const cSp = countryInfo?.species ?? (displayStop?.isOverseas ? (te?.ev.overseasTripSpecies ?? displayStop.speciesCount) : 0);
       const cChk = countryInfo?.checklists ?? (displayStop?.isOverseas ? (te?.ev.overseasTripChecklists ?? displayStop.checklistCount) : 0);
       const subText =
         displayStop && (cSp > 0 || cChk > 0)
           ? isKo
             ? `${countryPrefix} ${cSp.toLocaleString()}종 · 체크리스트 ${cChk.toLocaleString()}개`
-            : `${countryPrefix} ${cSp.toLocaleString()} sp. · ${cChk.toLocaleString()} lists`
+            : `${countryPrefix} ${cSp.toLocaleString()} species · ${cChk.toLocaleString()} ${cChk === 1 ? "checklist" : "checklists"}`
           : "";
 
       const spCount = stats?.totalSpecies ?? 0;
       const chkCount = stats?.totalChecklists ?? 0;
-      const rLine1 = isKo ? `${spCount.toLocaleString()}종` : `${spCount.toLocaleString()} sp.`;
-      const rLine2 = isKo ? `체크리스트 ${chkCount.toLocaleString()}개` : `${chkCount.toLocaleString()} lists`;
+      const rLine1 = isKo ? `${spCount.toLocaleString()}종` : `${spCount.toLocaleString()} species`;
+      const rLine2 = isKo
+        ? `체크리스트 ${chkCount.toLocaleString()}개`
+        : `${chkCount.toLocaleString()} ${chkCount === 1 ? "checklist" : "checklists"}`;
       const rLine3 = `${Math.round(liveDistanceKm).toLocaleString("en-US")} km`;
 
       const mainColor = isDark ? "#f8fafc" : "#1e293b";
@@ -594,7 +645,7 @@ export async function exportRouteVideo(opts: {
       // Sleek LiferAtlas label sits neatly inside the top dead zone just above the safe-zone line
       ctx.textAlign = "left";
       ctx.textBaseline = "bottom";
-      ctx.font = `600 ${brandFont}px ${CANVAS_FONT}`;
+      ctx.font = `600 ${brandFont}px ${DISPLAY_FONT}`;
       ctx.shadowColor = "rgba(0, 0, 0, 0.55)";
       ctx.shadowBlur = 4;
       ctx.fillStyle = isDark || mapStyle === "satellite" ? "rgba(248, 250, 252, 0.86)" : "rgba(15, 23, 42, 0.78)";
@@ -636,7 +687,7 @@ export async function exportRouteVideo(opts: {
         ctx.font = `600 ${lFont1}px ${CANVAS_FONT}`;
         ctx.fillStyle = mainColor;
         ctx.fillText(dateText, bx + 11, rowY1, leftMaxW);
-        ctx.font = `500 ${lFont2}px ${CANVAS_FONT}`;
+        ctx.font = `500 ${lFont2}px ${DISPLAY_FONT}`;
         ctx.fillText(titleText, bx + 11, rowY2, leftMaxW);
         ctx.font = `400 ${lFont3}px ${CANVAS_FONT}`;
         ctx.fillStyle = subColor;
@@ -645,7 +696,7 @@ export async function exportRouteVideo(opts: {
         ctx.font = `600 ${lFont1}px ${CANVAS_FONT}`;
         ctx.fillStyle = mainColor;
         ctx.fillText(dateText, bx + 11, by + padY + innerH * 0.3, leftMaxW);
-        ctx.font = `500 ${lFont2}px ${CANVAS_FONT}`;
+        ctx.font = `500 ${lFont2}px ${DISPLAY_FONT}`;
         ctx.fillText(titleText, bx + 11, by + padY + innerH * 0.72, leftMaxW);
       } else {
         ctx.font = `600 ${lFont1}px ${CANVAS_FONT}`;
@@ -712,7 +763,7 @@ export async function exportRouteVideo(opts: {
       const summaryLine = finalStats
         ? isKo
           ? `${finalStats.totalSpecies.toLocaleString()}종  ·  체크리스트 ${finalStats.totalChecklists.toLocaleString()}개  ·  ${Math.round(totalDistanceKm).toLocaleString("en-US")} km`
-          : `${finalStats.totalSpecies.toLocaleString()} sp.  ·  ${finalStats.totalChecklists.toLocaleString()} lists  ·  ${Math.round(totalDistanceKm).toLocaleString("en-US")} km`
+          : `${finalStats.totalSpecies.toLocaleString()} species  ·  ${finalStats.totalChecklists.toLocaleString()} ${finalStats.totalChecklists === 1 ? "checklist" : "checklists"}  ·  ${Math.round(totalDistanceKm).toLocaleString("en-US")} km`
         : "";
 
       const mainColor = isDark ? "#f8fafc" : "#1e293b";
@@ -724,7 +775,7 @@ export async function exportRouteVideo(opts: {
       ctx.textBaseline = "middle";
 
       // Top letterbox title (cleanly inside Reels 220px top dead zone & 4:5 Feed crop)
-      ctx.font = `600 ${20 * fontScale}px ${CANVAS_FONT}`;
+      ctx.font = `600 ${20 * fontScale}px ${DISPLAY_FONT}`;
       ctx.fillStyle = mainColor;
       ctx.fillText(yearTitle, LOG_W / 2, Math.round(108 + 8 * fontScale));
 
@@ -735,7 +786,7 @@ export async function exportRouteVideo(opts: {
         ctx.fillStyle = mainColor;
         ctx.fillText(summaryLine, LOG_W / 2, summaryY, LOG_W - 36);
       }
-      ctx.font = `500 ${7 * Math.min(1.3, fontScale)}px ${CANVAS_FONT}`;
+      ctx.font = `500 ${7 * Math.min(1.3, fontScale)}px ${DISPLAY_FONT}`;
       ctx.fillStyle = subColor;
       ctx.fillText("LiferAtlas", LOG_W / 2, Math.min(478, summaryY + Math.round(12 * fontScale + 4)));
       ctx.restore();

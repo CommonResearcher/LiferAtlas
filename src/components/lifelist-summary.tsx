@@ -1366,7 +1366,7 @@ export function LifeListSummary({
                     <small className="filter-picker-count">
                       {isKo
                         ? `${worldSpecies.length}종 · ${countryOptions.length}개국`
-                        : `${worldSpecies.length} sp. · ${countryOptions.length} countries`}
+                        : `${worldSpecies.length} species · ${countryOptions.length} countries`}
                     </small>
                   </button>
                 )}
@@ -1391,7 +1391,7 @@ export function LifeListSummary({
                       </span>
                       <strong className="filter-picker-label">{opt.label}</strong>
                       <small className="filter-picker-count">
-                        {isKo ? `${opt.count}종` : `${opt.count} sp.`}
+                        {isKo ? `${opt.count}종` : `${opt.count} species`}
                       </small>
                     </button>
                   );
@@ -1482,7 +1482,7 @@ export function LifeListSummary({
                   </span>
                   <strong className="filter-picker-label">{L("전체 기간", "All Years")}</strong>
                   <small className="filter-picker-count">
-                    {isKo ? `${activeSpecies.length}종` : `${activeSpecies.length} sp.`}
+                    {isKo ? `${activeSpecies.length}종` : `${activeSpecies.length} species`}
                   </small>
                 </button>
 
@@ -1501,7 +1501,7 @@ export function LifeListSummary({
                         {selected && <Check size={11} strokeWidth={3} />}
                       </span>
                       <strong className="filter-picker-label">{isKo ? `${y}년` : y}</strong>
-                      <small className="filter-picker-count">{isKo ? `${cnt}종` : `${cnt} sp.`}</small>
+                      <small className="filter-picker-count">{isKo ? `${cnt}종` : `${cnt} species`}</small>
                     </button>
                   );
                 })}

@@ -54,7 +54,12 @@ import {
   type StoryNode,
 } from "../lib/route-engine";
 import { resolveRegionForChecklist } from "../lib/regions-kr";
-import { exportRouteVideo, prewarmLeafletTilesForPlan } from "../lib/route-video";
+import {
+  exportRouteVideo,
+  prewarmLeafletTilesForPlan,
+  ROUTE_FONT_PRESETS,
+  type RouteFontPresetId,
+} from "../lib/route-video";
 import {
   buildGlobeFrameDataFromPlan,
   buildStaticGlobeFrameData,
@@ -157,6 +162,13 @@ export default function LifeListRoutes({
   const [dotScale, setDotScale] = useState(() => loadNumberPref("routes.dotScale", 1, 0.4, 2.2));
   const [lineScale, setLineScale] = useState(() => loadNumberPref("routes.lineScale", 1, 0.4, 2.5));
   const [fontScale, setFontScale] = useState(() => loadNumberPref("routes.fontScale", 1, 1, 2));
+  const [fontPreset, setFontPreset] = useState<RouteFontPresetId>(() =>
+    loadPref(
+      "routes.fontPreset",
+      "source",
+      (v): v is RouteFontPresetId => typeof v === "string" && v in ROUTE_FONT_PRESETS,
+    ),
+  );
   const [viewMode, setViewMode] = useState<"2d" | "globe">(() =>
     loadPref("routes.viewMode", "2d", (v): v is "2d" | "globe" => v === "2d" || v === "globe"),
   );
@@ -219,6 +231,10 @@ export default function LifeListRoutes({
   useEffect(() => {
     savePref("routes.fontScale", fontScale);
   }, [fontScale]);
+
+  useEffect(() => {
+    savePref("routes.fontPreset", fontPreset);
+  }, [fontPreset]);
 
   useEffect(() => {
     savePref("routes.viewMode", viewMode);
@@ -884,7 +900,7 @@ export default function LifeListRoutes({
       const detail = g.isOverseas
         ? isKo
           ? `${g.visits}회 · ${g.days}일 · 최대 ${g.species}종`
-          : `${g.visits}× · ${g.days}d · up to ${g.species} sp.`
+          : `${g.visits}× · ${g.days}d · up to ${g.species} species`
         : isKo
           ? `${g.visits}회 방문`
           : `${g.visits} visits`;
@@ -1181,6 +1197,7 @@ export default function LifeListRoutes({
         dotScale,
         lineScale,
         fontScale,
+        fontPreset,
         viewMode,
         detailMode,
         abort,
@@ -1576,6 +1593,25 @@ export default function LifeListRoutes({
                 />
               </div>
             </div>
+            <div className="routes-font-row" role="group" aria-label={L("영상 글꼴 선택", "Video font preset")}>
+              <span className="routes-font-label">{L("글꼴", "Font")}</span>
+              <div className="routes-font-pills">
+                {(Object.entries(ROUTE_FONT_PRESETS) as [RouteFontPresetId, (typeof ROUTE_FONT_PRESETS)[RouteFontPresetId]][]).map(
+                  ([id, spec]) => (
+                    <button
+                      key={id}
+                      type="button"
+                      className={fontPreset === id ? "routes-font-pill is-active" : "routes-font-pill"}
+                      style={{ fontFamily: spec.displayFont }}
+                      aria-pressed={fontPreset === id}
+                      onClick={() => setFontPreset(id)}
+                    >
+                      {isKo ? spec.labelKo : spec.labelEn}
+                    </button>
+                  ),
+                )}
+              </div>
+            </div>
             {missingSpeciesKeys && (
               <div className="routes-reupload-note" role="note">
                 <span>
@@ -1752,11 +1788,13 @@ export default function LifeListRoutes({
                           <span>{formatDateRange(stop.startDate, stop.endDate)}</span>
                           {stop.isOverseas ? (
                             <strong>
-                              {isKo ? `${stop.stayDays}일 · ${stop.speciesCount}종` : `${stop.stayDays}d · ${stop.speciesCount} sp.`}
+                              {isKo ? `${stop.stayDays}일 · ${stop.speciesCount}종` : `${stop.stayDays}d · ${stop.speciesCount} species`}
                             </strong>
                           ) : (
                             <span>
-                              {isKo ? `체크리스트 ${stop.checklistCount}건` : `${stop.checklistCount} lists`}
+                              {isKo
+                                ? `체크리스트 ${stop.checklistCount}건`
+                                : `${stop.checklistCount} ${stop.checklistCount === 1 ? "checklist" : "checklists"}`}
                             </span>
                           )}
                         </div>
@@ -1900,7 +1938,13 @@ export default function LifeListRoutes({
           <div className="routes-stage-wrap">
             <div
               className={phoneFrame ? "routes-phone-frame" : "routes-phone-frame is-full"}
-              style={{ "--routes-font-scale": String(fontScale) } as CSSProperties}
+              style={
+                {
+                  "--routes-font-scale": String(fontScale),
+                  "--routes-hud-font": ROUTE_FONT_PRESETS[fontPreset].bodyFont,
+                  "--routes-hud-display-font": ROUTE_FONT_PRESETS[fontPreset].displayFont,
+                } as CSSProperties
+              }
             >
               <div
                 ref={mapHostRef}
@@ -2025,7 +2069,7 @@ export default function LifeListRoutes({
                     {activeDisplayStop && (() => {
                       const cc = activeDisplayStop.cc || (activeDisplayStop.isKorea ? "KR" : "");
                       const cInfo = cc ? hudStats.countryStats?.[cc] : undefined;
-                      const cPrefix = activeDisplayStop.isKorea ? (isKo ? "한국" : "Korea") : activeDisplayStop.countryLabel;
+                      const cPrefix = activeDisplayStop.countryLabel || (isKo ? "한국" : "South Korea");
                       const cSp = cInfo?.species ?? (activeDisplayStop.isOverseas ? (activeEvent?.overseasTripSpecies ?? activeDisplayStop.speciesCount) : 0);
                       const cChk = cInfo?.checklists ?? (activeDisplayStop.isOverseas ? (activeEvent?.overseasTripChecklists ?? activeDisplayStop.checklistCount) : 0);
                       if (cSp <= 0 && cChk <= 0) return null;
@@ -2033,7 +2077,7 @@ export default function LifeListRoutes({
                         <small>
                           {isKo
                             ? `${cPrefix} ${cSp.toLocaleString()}종 · 체크리스트 ${cChk.toLocaleString()}개`
-                            : `${cPrefix} ${cSp.toLocaleString()} sp. · ${cChk.toLocaleString()} lists`}
+                            : `${cPrefix} ${cSp.toLocaleString()} species · ${cChk.toLocaleString()} ${cChk === 1 ? "checklist" : "checklists"}`}
                         </small>
                       );
                     })()}
@@ -2041,12 +2085,12 @@ export default function LifeListRoutes({
 
                   <div className="routes-hud-bottom-right">
                     <strong>
-                      {isKo ? `${hudStats.totalSpecies.toLocaleString()}종` : `${hudStats.totalSpecies.toLocaleString()} sp.`}
+                      {isKo ? `${hudStats.totalSpecies.toLocaleString()}종` : `${hudStats.totalSpecies.toLocaleString()} species`}
                     </strong>
                     <span>
                       {isKo
                         ? `체크리스트 ${hudStats.totalChecklists.toLocaleString()}개`
-                        : `${hudStats.totalChecklists.toLocaleString()} lists`}
+                        : `${hudStats.totalChecklists.toLocaleString()} ${hudStats.totalChecklists === 1 ? "checklist" : "checklists"}`}
                     </span>
                     <em>{Math.round(liveDistanceKm).toLocaleString("en-US")} km</em>
                   </div>
@@ -2080,7 +2124,7 @@ export default function LifeListRoutes({
                     <span>
                       {isKo
                         ? `${hudStats.totalSpecies.toLocaleString()}종 · 체크리스트 ${hudStats.totalChecklists.toLocaleString()}개 · ${Math.round(liveDistanceKm).toLocaleString("en-US")} km`
-                        : `${hudStats.totalSpecies.toLocaleString()} sp. · ${hudStats.totalChecklists.toLocaleString()} lists · ${Math.round(liveDistanceKm).toLocaleString("en-US")} km`}
+                        : `${hudStats.totalSpecies.toLocaleString()} species · ${hudStats.totalChecklists.toLocaleString()} ${hudStats.totalChecklists === 1 ? "checklist" : "checklists"} · ${Math.round(liveDistanceKm).toLocaleString("en-US")} km`}
                     </span>
                     <small>LiferAtlas</small>
                   </div>
@@ -2097,7 +2141,7 @@ export default function LifeListRoutes({
                   {(hudStats.koreaSpecies > 0 || hudStats.koreaRegions.length > 0) && (
                     <div className="routes-hud-group">
                       <div className="routes-hud-country is-kr">
-                        {isKo ? `한국 ${hudStats.koreaSpecies.toLocaleString()}종` : `Korea ${hudStats.koreaSpecies.toLocaleString()}`}
+                        {isKo ? `한국 ${hudStats.koreaSpecies.toLocaleString()}종` : `South Korea ${hudStats.koreaSpecies.toLocaleString()}`}
                       </div>
                       <ul>
                         {krHudRegions.map(r => (
