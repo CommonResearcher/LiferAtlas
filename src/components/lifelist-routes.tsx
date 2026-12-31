@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import Leaflet from "leaflet";
 import "leaflet/dist/leaflet.css";
 import {
@@ -154,6 +154,7 @@ export default function LifeListRoutes({
   );
   const [dotScale, setDotScale] = useState(() => loadNumberPref("routes.dotScale", 1, 0.4, 2.2));
   const [lineScale, setLineScale] = useState(() => loadNumberPref("routes.lineScale", 1, 0.4, 2.5));
+  const [fontScale, setFontScale] = useState(() => loadNumberPref("routes.fontScale", 1, 1, 2));
   const [viewMode, setViewMode] = useState<"2d" | "globe">(() =>
     loadPref("routes.viewMode", "2d", (v): v is "2d" | "globe" => v === "2d" || v === "globe"),
   );
@@ -207,6 +208,10 @@ export default function LifeListRoutes({
   useEffect(() => {
     savePref("routes.lineScale", lineScale);
   }, [lineScale]);
+
+  useEffect(() => {
+    savePref("routes.fontScale", fontScale);
+  }, [fontScale]);
 
   useEffect(() => {
     savePref("routes.viewMode", viewMode);
@@ -1074,6 +1079,7 @@ export default function LifeListRoutes({
         showStatsHud: SHOW_DETAILED_STATS_HUD,
         dotScale,
         lineScale,
+        fontScale,
         viewMode,
         detailMode,
         abort,
@@ -1393,7 +1399,7 @@ export default function LifeListRoutes({
                 </div>
               </div>
             </div>
-            <div className="routes-style-sliders" role="group" aria-label={L("점 크기 및 선 두께", "Dot size and line width")}>
+            <div className="routes-style-sliders" role="group" aria-label={L("점 크기, 선 두께 및 글자 크기", "Dot size, line width and font size")}>
               <div className="routes-slider-field">
                 <div className="routes-slider-head">
                   <label htmlFor="routes-dot-scale">{L("점 크기", "Dot size")}</label>
@@ -1438,6 +1444,29 @@ export default function LifeListRoutes({
                   step={0.1}
                   value={lineScale}
                   onChange={e => setLineScale(Number(e.target.value))}
+                />
+              </div>
+              <div className="routes-slider-field">
+                <div className="routes-slider-head">
+                  <label htmlFor="routes-font-scale">{L("글자 크기", "Font size")}</label>
+                  <button
+                    type="button"
+                    className={Math.abs(fontScale - 1) > 0.001 ? "routes-slider-val is-modified" : "routes-slider-val"}
+                    title={L("100%로 초기화", "Reset to 100%")}
+                    onClick={() => setFontScale(1)}
+                  >
+                    {Math.round(fontScale * 100)}%
+                    {Math.abs(fontScale - 1) > 0.001 && <RotateCcw size={10} aria-hidden="true" />}
+                  </button>
+                </div>
+                <input
+                  id="routes-font-scale"
+                  type="range"
+                  min={1}
+                  max={2}
+                  step={0.1}
+                  value={fontScale}
+                  onChange={e => setFontScale(Number(e.target.value))}
                 />
               </div>
             </div>
@@ -1763,7 +1792,10 @@ export default function LifeListRoutes({
         {/* Right pane: 9:16 Smartphone Preview + Map */}
         <div className="routes-map-pane">
           <div className="routes-stage-wrap">
-            <div className={phoneFrame ? "routes-phone-frame" : "routes-phone-frame is-full"}>
+            <div
+              className={phoneFrame ? "routes-phone-frame" : "routes-phone-frame is-full"}
+              style={{ "--routes-font-scale": String(fontScale) } as CSSProperties}
+            >
               <div
                 ref={mapHostRef}
                 className="routes-map-canvas"

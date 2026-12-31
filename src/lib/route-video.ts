@@ -121,6 +121,7 @@ export async function exportRouteVideo(opts: {
   showStatsHud?: boolean;
   dotScale?: number;
   lineScale?: number;
+  fontScale?: number;
   viewMode?: "2d" | "globe";
   detailMode?: RouteDetailMode;
   abort: VideoAbortHandle;
@@ -142,6 +143,7 @@ export async function exportRouteVideo(opts: {
   } = opts;
   const dotScale = Math.max(0.4, Math.min(2.2, opts.dotScale ?? 1));
   const lineScale = Math.max(0.4, Math.min(2.5, opts.lineScale ?? 1));
+  const fontScale = Math.max(1, Math.min(2, opts.fontScale ?? 1));
   const isKo = lang === "ko";
   const events = story.events;
   if (!events.length) return null;
@@ -375,18 +377,28 @@ export async function exportRouteVideo(opts: {
       const subColor = isDark ? "rgba(248, 250, 252, 0.78)" : "rgba(30, 41, 59, 0.76)";
       const dividerColor = isDark ? "rgba(255, 255, 255, 0.14)" : "rgba(15, 23, 42, 0.12)";
 
-      ctx.save();
-      ctx.font = `500 11.5px ${CANVAS_FONT}`;
-      const rw1 = ctx.measureText(rLine1).width;
-      ctx.font = `400 9.5px ${CANVAS_FONT}`;
-      const rw2 = ctx.measureText(rLine2).width;
-      const rw3 = ctx.measureText(rLine3).width;
-      const rightColW = Math.max(rw1, rw2, rw3, 76);
+      const lFont1 = 11 * fontScale;
+      const lFont2 = 10 * fontScale;
+      const lFont3 = 8.5 * fontScale;
+      const rFont1 = 11.5 * fontScale;
+      const rFont2 = 9.5 * fontScale;
+      const wmFont = 9 * Math.min(1.4, fontScale);
 
+      ctx.save();
       const bx = 10;
       const boxW = LOG_W - 20;
-      const boxH = 52;
-      const by = LOG_H - boxH - 24;
+      const maxRightW = Math.round(boxW * 0.56);
+
+      ctx.font = `500 ${rFont1}px ${CANVAS_FONT}`;
+      const rw1 = ctx.measureText(rLine1).width;
+      ctx.font = `400 ${rFont2}px ${CANVAS_FONT}`;
+      const rw2 = ctx.measureText(rLine2).width;
+      const rw3 = ctx.measureText(rLine3).width;
+      const rightColW = Math.min(maxRightW, Math.max(rw1, rw2, rw3, 76 * Math.min(1.3, fontScale)));
+
+      const padY = Math.round(7 * fontScale);
+      const boxH = Math.round(14 + 38 * fontScale);
+      const by = LOG_H - boxH - (18 + Math.round(6 * fontScale));
       const dividerX = bx + boxW - rightColW - 14;
       const leftMaxW = Math.max(60, dividerX - (bx + 10) - 10);
 
@@ -401,50 +413,55 @@ export async function exportRouteVideo(opts: {
       ctx.strokeStyle = dividerColor;
       ctx.lineWidth = 1;
       ctx.beginPath();
-      ctx.moveTo(dividerX, by + 9);
-      ctx.lineTo(dividerX, by + boxH - 9);
+      ctx.moveTo(dividerX, by + padY);
+      ctx.lineTo(dividerX, by + boxH - padY);
       ctx.stroke();
+
+      const innerH = boxH - padY * 2;
+      const rowY1 = by + padY + innerH * (1 / 6);
+      const rowY2 = by + padY + innerH * (3 / 6);
+      const rowY3 = by + padY + innerH * (5 / 6);
 
       // Left column: date + location + optional overseas trip species/checklists
       ctx.textAlign = "left";
       ctx.textBaseline = "middle";
       if (subText) {
-        ctx.font = `500 11px ${CANVAS_FONT}`;
+        ctx.font = `500 ${lFont1}px ${CANVAS_FONT}`;
         ctx.fillStyle = mainColor;
-        ctx.fillText(dateText, bx + 10, by + 13.5, leftMaxW);
-        ctx.font = `400 10px ${CANVAS_FONT}`;
-        ctx.fillText(titleText, bx + 10, by + 27, leftMaxW);
-        ctx.font = `400 8.5px ${CANVAS_FONT}`;
+        ctx.fillText(dateText, bx + 10, rowY1, leftMaxW);
+        ctx.font = `400 ${lFont2}px ${CANVAS_FONT}`;
+        ctx.fillText(titleText, bx + 10, rowY2, leftMaxW);
+        ctx.font = `400 ${lFont3}px ${CANVAS_FONT}`;
         ctx.fillStyle = subColor;
-        ctx.fillText(subText, bx + 10, by + 39.5, leftMaxW);
+        ctx.fillText(subText, bx + 10, rowY3, leftMaxW);
       } else if (titleText) {
-        ctx.font = `500 11px ${CANVAS_FONT}`;
+        ctx.font = `500 ${lFont1}px ${CANVAS_FONT}`;
         ctx.fillStyle = mainColor;
-        ctx.fillText(dateText, bx + 10, by + 19, leftMaxW);
-        ctx.font = `400 10px ${CANVAS_FONT}`;
-        ctx.fillText(titleText, bx + 10, by + 33.5, leftMaxW);
+        ctx.fillText(dateText, bx + 10, by + padY + innerH * 0.3, leftMaxW);
+        ctx.font = `400 ${lFont2}px ${CANVAS_FONT}`;
+        ctx.fillText(titleText, bx + 10, by + padY + innerH * 0.72, leftMaxW);
       } else {
-        ctx.font = `500 11px ${CANVAS_FONT}`;
+        ctx.font = `500 ${lFont1}px ${CANVAS_FONT}`;
         ctx.fillStyle = mainColor;
         ctx.fillText(dateText, bx + 10, by + boxH / 2, leftMaxW);
       }
 
       // Right column: cumulative species / checklists / distance
       ctx.textAlign = "right";
-      ctx.font = `500 11.5px ${CANVAS_FONT}`;
+      ctx.font = `500 ${rFont1}px ${CANVAS_FONT}`;
       ctx.fillStyle = mainColor;
-      ctx.fillText(rLine1, bx + boxW - 10, by + 13.5);
-      ctx.font = `400 9.5px ${CANVAS_FONT}`;
+      ctx.fillText(rLine1, bx + boxW - 10, rowY1, maxRightW);
+      ctx.font = `400 ${rFont2}px ${CANVAS_FONT}`;
       ctx.fillStyle = subColor;
-      ctx.fillText(rLine2, bx + boxW - 10, by + 27);
-      ctx.fillText(rLine3, bx + boxW - 10, by + 39.5);
+      ctx.fillText(rLine2, bx + boxW - 10, rowY2, maxRightW);
+      ctx.fillText(rLine3, bx + boxW - 10, rowY3, maxRightW);
 
       // Watermark right below bottom HUD
       ctx.textAlign = "right";
       ctx.textBaseline = "bottom";
-      ctx.font = `400 9px ${CANVAS_FONT}`;
+      ctx.font = `400 ${wmFont}px ${CANVAS_FONT}`;
       ctx.fillStyle = isDark || mapStyle === "satellite" ? "rgba(248,250,252,0.68)" : "rgba(30,41,59,0.56)";
-      ctx.fillText("LiferAtlas", LOG_W - 10, LOG_H - 9);
+      ctx.fillText("LiferAtlas", LOG_W - 10, LOG_H - 7);
       ctx.restore();
     };
 
@@ -507,19 +524,20 @@ export async function exportRouteVideo(opts: {
       ctx.textBaseline = "middle";
 
       // Top letterbox title (year only)
-      ctx.font = `500 20px ${CANVAS_FONT}`;
+      ctx.font = `500 ${20 * fontScale}px ${CANVAS_FONT}`;
       ctx.fillStyle = mainColor;
-      ctx.fillText(yearTitle, LOG_W / 2, 60);
+      ctx.fillText(yearTitle, LOG_W / 2, Math.round(44 + 16 * fontScale));
 
       // Bottom letterbox summary
+      const summaryY = LOG_H - Math.round(46 + 18 * fontScale);
       if (summaryLine) {
-        ctx.font = `400 11px ${CANVAS_FONT}`;
+        ctx.font = `400 ${11 * fontScale}px ${CANVAS_FONT}`;
         ctx.fillStyle = mainColor;
-        ctx.fillText(summaryLine, LOG_W / 2, LOG_H - 64);
+        ctx.fillText(summaryLine, LOG_W / 2, summaryY, LOG_W - 24);
       }
-      ctx.font = `400 9.5px ${CANVAS_FONT}`;
+      ctx.font = `400 ${9.5 * Math.min(1.6, fontScale)}px ${CANVAS_FONT}`;
       ctx.fillStyle = subColor;
-      ctx.fillText("LiferAtlas", LOG_W / 2, LOG_H - 42);
+      ctx.fillText("LiferAtlas", LOG_W / 2, Math.min(LOG_H - 18, summaryY + Math.round(14 * fontScale + 8)));
       ctx.restore();
     };
 
