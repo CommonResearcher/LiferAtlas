@@ -1352,20 +1352,19 @@ export default function LifeListRoutes({
     };
   }, [rangeStopIds, story.stops]);
 
+  const visitsById = useMemo(() => new Map(filteredChecklists.map(c => [c.subId, c])), [filteredChecklists]);
   const selectedChecklists = useMemo(() => {
     if (rangeSelection?.count !== 1) return [];
     const subIds = new Set(story.stops[rangeSelection.startIdx].subIds);
-    const links = new Map<string, string>();
-    for (const visit of filteredChecklists) {
-      if (!subIds.has(visit.subId)) continue;
-      const url = checklistUrl(visit.subId);
-      if (url) {
-        const when = [visit.date, visit.time].filter(Boolean).join(" ");
-        links.set(url, [visit.loc, when, visit.subId].filter(Boolean).join(" · "));
-      }
-    }
-    return [...links];
-  }, [rangeSelection, story.stops, filteredChecklists]);
+    return [...subIds].flatMap(id => {
+      const visit = visitsById.get(id);
+      const url = checklistUrl(id);
+      if (!visit || !url) return [];
+      const when = [visit.date, visit.time].filter(Boolean).join(" ");
+      const name = [visit.loc, when, id].filter(Boolean).join(" · ");
+      return [{ url, name, hasMedia: visit.hasMedia }];
+    });
+  }, [rangeSelection, story.stops, visitsById]);
 
   const photoStopId = rangeSelection?.count === 1 ? story.stops[rangeSelection.startIdx].id : undefined;
   const selectedCue = edits.photoCues?.find(c => c.afterStopId === photoStopId);
@@ -2117,6 +2116,11 @@ export default function LifeListRoutes({
                             <div className="routes-item-body">
                               <div className="routes-item-title">
                                 <strong>{node.label}</strong>
+                                {isVisitNode && stop?.subIds.some(id => visitsById.get(id)?.hasMedia) && (
+                                  <span className="routes-media-badge" data-present="true">
+                                    {L("미디어", "Media")}
+                                  </span>
+                                )}
                                 {isHiddenNode && <span className="routes-kind-pill is-muted">{L("숨김", "Hidden")}</span>}
                                 {!isHiddenNode && stop?.isHomeRegion && <span className="routes-kind-pill is-muted">{L("통계만", "Stats")}</span>}
                                 {!isHiddenNode && stop?.isOverseas && <span className="routes-iata-pill">{stop.cc}</span>}

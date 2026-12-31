@@ -27,6 +27,7 @@ export type LifeListEntry = {
 };
 
 export type ChecklistVisit = {
+  hasMedia?: boolean; // Undefined for older imports and exports without ML catalog numbers.
   subId: string;
   date: string;         // YYYY-MM-DD
   time?: string;        // HH:MM (24h)
@@ -214,6 +215,7 @@ export function parseEbirdLifeListCsv(text: string): {
   const dateIdx = headers.findIndex(h => h === "date");
   const timeIdx = headers.findIndex(h => h === "time");
   const locIdIdx = headers.findIndex(h => h === "locid" || h === "location id");
+  const mediaIdx = headers.indexOf("ml catalog numbers");
   const subIdIdx = headers.findIndex(h => h === "subid" || h === "submission id");
   const latIdx = headers.findIndex(h => h === "latitude" || h === "lat");
   const lonIdx = headers.findIndex(h => h === "longitude" || h === "lon" || h === "lng");
@@ -261,6 +263,7 @@ export function parseEbirdLifeListCsv(text: string): {
   };
   const locCoords = new Map<string, { lat: number; lon: number }>();
   type ChecklistBucket = {
+    hasMedia?: boolean;
     subId: string;
     date: string;
     time?: string;
@@ -345,6 +348,9 @@ export function parseEbirdLifeListCsv(text: string): {
         if (!bucket.county && rowCounty) bucket.county = rowCounty;
         if (bucket.durationMin == null && durIdx >= 0) bucket.durationMin = parsePositiveNumber(r[durIdx]);
         if (bucket.distanceKm == null && distIdx >= 0) bucket.distanceKm = parsePositiveNumber(r[distIdx]);
+      }
+      if (mediaIdx >= 0 && !bucket.hasMedia) {
+        bucket.hasMedia = /(?:^|[\s,;])(?:ML)?[1-9]\d*(?=$|[\s,;])/i.test(r[mediaIdx] ?? "");
       }
       if (rawSci0 || rawName0) {
         const obsCountRaw = obsCountIdx >= 0 ? (r[obsCountIdx] ?? "").trim() : "";
@@ -527,6 +533,7 @@ export function parseEbirdLifeListCsv(text: string): {
           const lon = b.lon ?? hit?.lon;
           return {
             subId: b.subId,
+            hasMedia: b.hasMedia,
             date: b.date,
             ...(b.time ? { time: b.time } : {}),
             loc: b.loc,

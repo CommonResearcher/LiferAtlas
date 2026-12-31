@@ -6722,8 +6722,23 @@ dialog.bird-preview {
   gap: 6px;
   padding: 6px 0;
   color: var(--atlas-accent-ink);
-  text-decoration: underline;
+  text-decoration: none;
   overflow-wrap: anywhere;
+}
+.routes-checklist-name { text-decoration: underline; }
+.routes-media-badge {
+  flex: none;
+  padding: 2px 5px;
+  border-radius: 4px;
+  background: #edf0f3;
+  color: #51616e;
+  font-size: 0.72rem;
+  white-space: nowrap;
+}
+.routes-media-badge[data-present="true"] {
+  background: #d4f3e4;
+  color: #105937;
+  font-weight: 600;
 }
 .routes-checklists svg { flex: none; }
 .routes-range-bar {

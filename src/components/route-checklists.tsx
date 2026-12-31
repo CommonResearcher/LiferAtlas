@@ -10,7 +10,7 @@ const isImage = (type: string) => type.startsWith("image/");
 
 type Props = {
   stopId: string;
-  links: [string, string][];
+  links: { url: string; name: string; hasMedia?: boolean }[];
   cue?: RoutePhotoCue;
   photo?: StoredRoutePhoto;
   onChange: (cue?: RoutePhotoCue, photo?: StoredRoutePhoto, removeId?: string) => void;
@@ -136,12 +136,20 @@ export function RouteChecklists({ stopId, links, cue, photo, onChange }: Props) 
           }}>{L("실행 취소", "Undo")}</button>
         )}
       </div>
-      {links.map(([url, name]) => (
+      {links.some(link => link.hasMedia === undefined) && (
+        <p>{L("미디어 확인에는 ML Catalog Numbers 열이 있는 CSV 또는 ZIP을 다시 올려 주세요.",
+          "To check media, re-upload a CSV or ZIP with the ML Catalog Numbers column.")}</p>
+      )}
+      {links.map(({ url, name, hasMedia }) => (
         <a key={url} href={url} target="_blank" rel="noopener noreferrer" onClick={() => {
           if (supported && auto) pending.current = { left: false, expires: Date.now() + 2000 };
           setMessage("");
         }}>
-          {name}
+          <span className="routes-media-badge" data-present={hasMedia}>
+            {hasMedia === undefined ? L("미확인", "Unknown")
+              : hasMedia ? L("미디어 있음", "Has media") : L("미디어 없음", "No media")}
+          </span>
+          <span className="routes-checklist-name">{name}</span>
           <ExternalLink size={14} aria-hidden="true" />
         </a>
       ))}
