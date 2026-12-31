@@ -40,6 +40,7 @@ import {
 } from "../lib/map-styles";
 import { loadNumberPref, loadPref, matchesSelectedYears, savePref } from "../lib/prefs";
 import {
+  PHOTO_STOP_LIMIT,
   buildRouteStory,
   computeCumulativeHudStats,
   loadRouteEdits,
@@ -2272,8 +2273,8 @@ export default function LifeListRoutes({
                                     />
                                     <span>
                                       {L(
-                                        "사진 표시 (해제하면 이 일정부터 사진 숨김)",
-                                        "Show photo (uncheck to hide from here)",
+                                        `사진 표시 (이 일정부터 최대 ${PHOTO_STOP_LIMIT}개 일정, 해제 시 즉시 숨김)`,
+                                        `Show for up to ${PHOTO_STOP_LIMIT} stops including this one (uncheck to hide here)`,
                                       )}
                                     </span>
                                   </label>
@@ -2546,7 +2547,7 @@ export default function LifeListRoutes({
                 </div>
               </div>
 
-              {/* Optional bottom-left photo overlay (persists until next photo or hide cue; fades out into finale) */}
+              {/* Optional bottom-left photo overlay */}
               {activeEvent?.activePhoto?.photoId && routePhotos[activeEvent.activePhoto.photoId] && (
                 <img
                   className="routes-hud-photo"

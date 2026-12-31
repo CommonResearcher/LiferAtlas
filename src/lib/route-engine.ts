@@ -23,6 +23,8 @@ export type CustomStop = {
   lon: number;
 };
 
+export const PHOTO_STOP_LIMIT = 4;
+
 export type RoutePhotoCue = {
   id: string;
   afterStopId: string;
@@ -810,6 +812,7 @@ export function buildRouteStory(
   };
 
   let activePhoto: ActiveRoutePhoto | null = null;
+  let photoEndExclusive = 0;
   let anchor: { lat: number; lon: number; label: string } | null = null;
   let anchorIsOverseas = false;
   let osTripSpecies = new Set<string>();
@@ -845,8 +848,11 @@ export function buildRouteStory(
     const nextStop = stops[i + 1];
     const eventsStartIdx = events.length;
 
+    // Count visible visit stops, not the extra travel, home or waypoint events.
+    if (i >= photoEndExclusive) activePhoto = null;
     if (photoCue) {
       if (photoCue.mode === "show" && photoCue.photoId) {
+        photoEndExclusive = i + PHOTO_STOP_LIMIT;
         activePhoto = {
           cueId: photoCue.id,
           photoId: photoCue.photoId,
