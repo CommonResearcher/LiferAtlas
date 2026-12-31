@@ -173,7 +173,7 @@ export default function LifeListRoutes({
   const [playing, setPlaying] = useState(false);
   const [videoModalOpen, setVideoModalOpen] = useState(false);
   const [videoDurationSec, setVideoDurationSec] = useState(() =>
-    Math.round(loadNumberPref("routes.videoDurationSec", 20, 3, 120)),
+    Math.round(loadNumberPref("routes.videoDurationSec.v2", 60, 3, 120)),
   );
   const [dotScale, setDotScale] = useState(() => loadNumberPref("routes.dotScale.v2", 1, 0.4, 2.2));
   const [lineScale, setLineScale] = useState(() => loadNumberPref("routes.lineScale.v2", 1, 0.4, 2.5));
@@ -255,7 +255,7 @@ export default function LifeListRoutes({
   }, []);
 
   useEffect(() => {
-    savePref("routes.videoDurationSec", videoDurationSec);
+    savePref("routes.videoDurationSec.v2", videoDurationSec);
   }, [videoDurationSec]);
 
   useEffect(() => {
@@ -1170,11 +1170,6 @@ export default function LifeListRoutes({
     setMobilePane("map");
   };
 
-  const handleOpenVideoModal = () => {
-    if (isDirty) setAppliedEdits(edits);
-    setVideoModalOpen(true);
-  };
-
   const handleTogglePlay = async () => {
     if (!playbackPlan) return;
     if (playPrepAbortRef.current) {
@@ -1571,7 +1566,7 @@ export default function LifeListRoutes({
 
   const missingSpeciesKeys =
     checklists.length > 0 && !checklists.some(c => Array.isArray(c.speciesKeys) && c.speciesKeys.length > 0);
-  const eventCountForVideo = (generated ?? story).events.length;
+  const eventCountForVideo = (isDirty ? story : generated).events.length;
   const krHudRegions = hudStats.koreaRegions.slice(0, 10);
   const extraKrRegions = Math.max(0, hudStats.koreaRegions.length - krHudRegions.length);
 
@@ -1641,16 +1636,16 @@ export default function LifeListRoutes({
             >
               {L("기록 선택", "From list")}
             </button>
-            {edits.home && (
-              <button
-                type="button"
-                className="routes-mini-btn plain"
-                aria-label={L("시작점 초기화", "Clear start point")}
-                onClick={() => setEdits(prev => ({ ...prev, home: null }))}
-              >
-                <X size={13} />
-              </button>
-            )}
+            <button
+              type="button"
+              className="routes-mini-btn plain"
+              disabled={!edits.home}
+              style={{ visibility: edits.home ? "visible" : "hidden" }}
+              aria-label={L("시작점 초기화", "Clear start point")}
+              onClick={() => setEdits(prev => ({ ...prev, home: null }))}
+            >
+              <X size={13} />
+            </button>
           </div>
           {showHomeMenu && (
             <div className="routes-home-menu routes-popover">
@@ -1685,6 +1680,17 @@ export default function LifeListRoutes({
 
         {/* Right cluster: Detail | Settings popover | Desktop Save */}
         <div className="routes-tb-group routes-tb-right">
+          <button
+            type="button"
+            className="routes-mini-btn"
+            aria-haspopup="dialog"
+            title={L("영상 길이 설정", "Video duration")}
+            disabled={!!videoState}
+            onClick={() => setVideoModalOpen(true)}
+          >
+            <Film size={13} />
+            {videoDurationSec}{L("초", "s")}
+          </button>
           <div className="routes-view-toggle" role="group" aria-label={L("경로 상세도", "Route detail mode")}>
             <button
               type="button"
@@ -1885,7 +1891,7 @@ export default function LifeListRoutes({
               type="button"
               className="routes-mini-btn routes-video-btn routes-desktop-save-btn"
               disabled={eventCountForVideo === 0}
-              onClick={handleOpenVideoModal}
+              onClick={() => void handleStartVideo(videoDurationSec)}
             >
               <Film size={13} />
               {L("저장", "Save")}
@@ -1919,7 +1925,7 @@ export default function LifeListRoutes({
             type="button"
             className="routes-mobile-save-btn routes-video-btn"
             disabled={eventCountForVideo === 0}
-            onClick={handleOpenVideoModal}
+            onClick={() => void handleStartVideo(videoDurationSec)}
           >
             <Film size={14} />
             {L("저장", "Save")}
@@ -2757,7 +2763,7 @@ export default function LifeListRoutes({
 
       <VideoDurationDialog
         open={videoModalOpen}
-        title={L(`경로 영상 저장 (${aspectRatio})`, `Save Route Video (${aspectRatio})`)}
+        title={L("영상 길이 설정", "Video duration")}
         speciesCount={eventCountForVideo}
         durationSec={videoDurationSec}
         itemUnitKo="구간"
@@ -2766,7 +2772,6 @@ export default function LifeListRoutes({
         presets={ROUTE_DURATION_PRESETS}
         onDurationChange={setVideoDurationSec}
         onClose={() => setVideoModalOpen(false)}
-        onStart={sec => void handleStartVideo(sec)}
       />
     </div>
   );

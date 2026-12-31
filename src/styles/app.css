@@ -1156,6 +1156,12 @@ select::picker-icon {
   flex: 6 1 0;
   min-width: 0;
 }
+@media (max-width: 999px) {
+  .summary-tabs[data-routes-only] {
+    grid-template-columns: 1fr;
+    flex: 1 1 0;
+  }
+}
 .summary-app-settings { flex: 1 1 0; }
 .summary-tabs button,
 .summary-app-settings {
@@ -5633,7 +5639,7 @@ dialog.bird-preview {
 }
 .routes-tb-home {
   position: relative;
-  flex-wrap: wrap;
+  flex: 1 1 270px;
 }
 .routes-tb-month {
   gap: 4px;
@@ -5693,6 +5699,7 @@ dialog.bird-preview {
 
 .routes-home-info {
   display: flex;
+  flex: 0 1 205px;
   align-items: center;
   gap: 5px;
   min-width: 0;
@@ -5712,7 +5719,7 @@ dialog.bird-preview {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  max-width: 150px;
+  min-width: 0;
 }
 .routes-home-actions {
   display: flex;

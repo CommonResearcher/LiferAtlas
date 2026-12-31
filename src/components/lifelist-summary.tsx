@@ -126,6 +126,7 @@ function subscribeToSplitWidth(update: () => void) {
 
 export function LifeListSummary({
   lifeList,
+  routesOnly = false,
   fromPlanner,
   uploading,
   uploadError,
@@ -133,6 +134,7 @@ export function LifeListSummary({
   onClear,
 }: {
   lifeList: StoredLifeList;
+  routesOnly?: boolean;
   fromPlanner?: boolean;
   uploading?: boolean;
   uploadError?: string;
@@ -141,7 +143,11 @@ export function LifeListSummary({
 }) {
   const { lang, isKo, setLang, L } = useLang();
   const { fontScale, setFontScale } = useFontScale();
-  const [initialNav] = useState<NavState>(() => loadInitialNavState());
+  const [initialNav] = useState<NavState>(() => {
+    if (!routesOnly) return loadInitialNavState();
+    const hash = parseNavHash(window.location.hash);
+    return { tab: "routes", country: hash?.country ?? "", year: hash?.year ?? "" };
+  });
   const [tab, setTab] = useState<NavTab>(initialNav.tab);
   const [appSettingsOpen, setAppSettingsOpen] = useState(false);
   const [regionModalOpen, setRegionModalOpen] = useState(false);
@@ -173,8 +179,8 @@ export function LifeListSummary({
       /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) ||
         (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1),
     );
-    import("bird-taxonomy/lookup").then(setDictionary).catch(() => {});
-  }, []);
+    if (!routesOnly) import("bird-taxonomy/lookup").then(setDictionary).catch(() => {});
+  }, [routesOnly]);
 
   const selectListSpecies = useCallback((nextKey: string | null) => {
     if (nextKey !== null) {
@@ -432,14 +438,20 @@ export function LifeListSummary({
     [effectiveCountry, countrySpeciesMap, worldSpecies],
   );
 
+  const yearItems = useCallback((target: NavTab, code: string) => {
+    if (target === "routes" && lifeList.checklists?.length) {
+      return code ? lifeList.checklists.filter(c => c.cc?.toUpperCase() === code) : lifeList.checklists;
+    }
+    return code ? countrySpeciesMap.get(code) ?? [] : worldSpecies;
+  }, [countrySpeciesMap, worldSpecies, lifeList.checklists]);
   const yearOptions = useMemo(() => {
     const counts = new Map<string, number>();
-    for (const s of activeSpecies) {
+    for (const s of yearItems(tab, effectiveCountry)) {
       const y = s.date?.slice(0, 4);
       if (y) counts.set(y, (counts.get(y) ?? 0) + 1);
     }
     return [...counts.entries()].sort((a, b) => b[0].localeCompare(a[0]));
-  }, [activeSpecies]);
+  }, [yearItems, tab, effectiveCountry]);
 
   const availableYears = useMemo(() => yearOptions.map(([y]) => y), [yearOptions]);
 
@@ -456,12 +468,12 @@ export function LifeListSummary({
   const navigate = useCallback(
     (patch: Partial<NavState>, mode: "push" | "replace" = "push") => {
       const prev = navRef.current;
-      const nextTab = patch.tab ?? prev.tab;
+      const nextTab = routesOnly ? "routes" : patch.tab ?? prev.tab;
       const rawCountry = patch.country !== undefined ? patch.country : prev.country;
       const nextCountry = isAllowedCountry(rawCountry, nextTab) ? rawCountry : "";
       let nextYear = patch.year !== undefined ? patch.year : prev.year;
       if (nextYear) {
-        const pool = nextCountry ? (countrySpeciesMap.get(nextCountry) ?? []) : worldSpecies;
+        const pool = yearItems(nextTab, nextCountry);
         const poolYears = new Set<string>();
         for (const s of pool) {
           const y = s.date?.slice(0, 4);
@@ -478,14 +490,14 @@ export function LifeListSummary({
       setTab(next.tab);
       setCountry(next.country);
       setYear(next.year);
-      if (!fromPlanner) saveNavPrefs(next);
+      if (!fromPlanner && !routesOnly) saveNavPrefs(next);
       try {
         const hash = buildNavHash(next);
         if (mode === "push") window.history.pushState(next, "", hash);
         else window.history.replaceState(next, "", hash);
       } catch {}
     },
-    [countrySpeciesMap, isAllowedCountry, worldSpecies],
+    [yearItems, isAllowedCountry, routesOnly, fromPlanner],
   );
 
   const handleTabChange = useCallback((nextTab: NavTab) => navigate({ tab: nextTab }), [navigate]);
@@ -510,7 +522,7 @@ export function LifeListSummary({
     navRef.current = initial;
     if (country !== initial.country) setCountry(initial.country);
     if (year !== initial.year) setYear(initial.year);
-    if (!fromPlanner) saveNavPrefs(initial);
+    if (!fromPlanner && !routesOnly) saveNavPrefs(initial);
     try {
       window.history.replaceState(initial, "", buildNavHash(initial));
     } catch {}
@@ -535,6 +547,7 @@ export function LifeListSummary({
                 year: fromHash.year ?? "",
               }
             : { tab: "guide", country: "", year: "" };
+      if (routesOnly) next.tab = "routes";
       navRef.current = next;
       setTab(next.tab);
       setCountry(next.country);
@@ -547,7 +560,7 @@ export function LifeListSummary({
       setAppSettingsOpen(false);
       if (preview.current?.open) preview.current.close();
       expand(undefined);
-      if (!fromPlanner) saveNavPrefs(next);
+      if (!fromPlanner && !routesOnly) saveNavPrefs(next);
     };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
@@ -1251,31 +1264,35 @@ export function LifeListSummary({
       </div>
 
       <nav className="summary-bottom-nav" aria-label={L("메뉴", "Navigation")}>
-        <div className="summary-tabs" role="tablist" aria-label={L("보기 방식", "View mode")}>
-          <button type="button" role="tab" aria-label={L("도감", "Field guide")} aria-selected={tab === "guide"} aria-pressed={tab === "guide"} onClick={() => handleTabChange("guide")}>
-            <BookOpen size={15} />
-            <span>{L("도감", "Guide")}</span>
-          </button>
-          <button type="button" role="tab" aria-label={L("목록", "List")} aria-selected={tab === "list"} aria-pressed={tab === "list"} onClick={() => handleTabChange("list")}>
-            <List size={15} />
-            <span>{L("목록", "List")}</span>
-          </button>
-          <button type="button" role="tab" aria-label={L("포스터", "Poster")} aria-selected={tab === "stickers"} aria-pressed={tab === "stickers"} onClick={() => handleTabChange("stickers")}>
-            <FileImage size={15} />
-            <span>{L("포스터", "Poster")}</span>
-          </button>
-          <button type="button" role="tab" aria-label={L("지도", "Map")} aria-selected={tab === "map"} aria-pressed={tab === "map"} onClick={() => handleTabChange("map")}>
-            <MapIcon size={15} />
-            <span>{L("지도", "Map")}</span>
-          </button>
+        <div className="summary-tabs" data-routes-only={routesOnly || undefined} role="tablist" aria-label={L("보기 방식", "View mode")}>
+          {!routesOnly && <>
+            <button type="button" role="tab" aria-label={L("도감", "Field guide")} aria-selected={tab === "guide"} aria-pressed={tab === "guide"} onClick={() => handleTabChange("guide")}>
+              <BookOpen size={15} />
+              <span>{L("도감", "Guide")}</span>
+            </button>
+            <button type="button" role="tab" aria-label={L("목록", "List")} aria-selected={tab === "list"} aria-pressed={tab === "list"} onClick={() => handleTabChange("list")}>
+              <List size={15} />
+              <span>{L("목록", "List")}</span>
+            </button>
+            <button type="button" role="tab" aria-label={L("포스터", "Poster")} aria-selected={tab === "stickers"} aria-pressed={tab === "stickers"} onClick={() => handleTabChange("stickers")}>
+              <FileImage size={15} />
+              <span>{L("포스터", "Poster")}</span>
+            </button>
+            <button type="button" role="tab" aria-label={L("지도", "Map")} aria-selected={tab === "map"} aria-pressed={tab === "map"} onClick={() => handleTabChange("map")}>
+              <MapIcon size={15} />
+              <span>{L("지도", "Map")}</span>
+            </button>
+          </>}
           <button type="button" role="tab" aria-label={L("경로", "Routes")} aria-selected={tab === "routes"} aria-pressed={tab === "routes"} onClick={() => handleTabChange("routes")}>
             <Route size={15} />
             <span>{L("경로", "Routes")}</span>
           </button>
-          <button type="button" role="tab" aria-label={L("타임라인", "Timeline")} aria-selected={tab === "timeline"} aria-pressed={tab === "timeline"} onClick={() => handleTabChange("timeline")}>
-            <CalendarDays size={15} />
-            <span>{L("타임라인", "Timeline")}</span>
-          </button>
+          {!routesOnly && <>
+            <button type="button" role="tab" aria-label={L("타임라인", "Timeline")} aria-selected={tab === "timeline"} aria-pressed={tab === "timeline"} onClick={() => handleTabChange("timeline")}>
+              <CalendarDays size={15} />
+              <span>{L("타임라인", "Timeline")}</span>
+            </button>
+          </>}
         </div>
         <button
           type="button"
@@ -1482,7 +1499,7 @@ export function LifeListSummary({
                   </span>
                   <strong className="filter-picker-label">{L("전체 기간", "All Years")}</strong>
                   <small className="filter-picker-count">
-                    {isKo ? `${activeSpecies.length}종` : `${activeSpecies.length} species`}
+                    {tab === "routes" ? yearOptions.reduce((total, [, n]) => total + n, 0) : isKo ? `${activeSpecies.length}종` : `${activeSpecies.length} species`}
                   </small>
                 </button>
 
@@ -1501,7 +1518,7 @@ export function LifeListSummary({
                         {selected && <Check size={11} strokeWidth={3} />}
                       </span>
                       <strong className="filter-picker-label">{isKo ? `${y}년` : y}</strong>
-                      <small className="filter-picker-count">{isKo ? `${cnt}종` : `${cnt} species`}</small>
+                      <small className="filter-picker-count">{tab === "routes" ? cnt : isKo ? `${cnt}종` : `${cnt} species`}</small>
                     </button>
                   );
                 })}

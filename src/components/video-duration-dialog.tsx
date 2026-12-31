@@ -28,7 +28,7 @@ export function VideoDurationDialog({
   presets?: number[];
   onDurationChange: (sec: number) => void;
   onClose: () => void;
-  onStart: (sec: number) => void;
+  onStart?: (sec: number) => void;
 }) {
   const { isKo, L } = useLang();
   const dialogRef = useRef<HTMLDialogElement>(null);
@@ -111,14 +111,14 @@ export function VideoDurationDialog({
             <button
               type="button"
               className="primary"
-              disabled={speciesCount <= 0}
+              disabled={!!onStart && speciesCount <= 0}
               onClick={() => {
                 onClose();
-                onStart(clampedSec);
+                onStart?.(clampedSec);
               }}
             >
-              <Film size={15} />
-              {isKo ? `영상 만들기 (${clampedSec}초)` : `Create Video (${clampedSec}s)`}
+              {onStart && <Film size={15} />}
+              {!onStart ? L("확인", "Done") : isKo ? `영상 만들기 (${clampedSec}초)` : `Create Video (${clampedSec}s)`}
             </button>
           </footer>
         </>
