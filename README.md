@@ -37,7 +37,7 @@ npm run build
 - 지도 타일: Esri, [OpenStreetMap contributors](https://www.openstreetmap.org/copyright)
 - 조류 사진: Wikipedia / Wikimedia Commons (각 문서의 CC 라이선스를 따름)
 - 관찰 분포 지도: [GBIF](https://www.gbif.org/) (Maps API / Species API)
-- 공용 조류 분류·보전·생태·지역 체크리스트 데이터: [CommonResearcher/bird-taxonomy](https://github.com/CommonResearcher/bird-taxonomy) (Git 패키지로 참조, 한국어 과명은 (사)한국조류학회 《한국조류목록 (개정판; 2025)》 v2.1 공식 등재 85과만 수록)
+- 공용 조류 분류·보전·생태·지역 체크리스트 데이터: [CommonResearcher/bird-taxonomy](https://github.com/CommonResearcher/bird-taxonomy) (Git 패키지로 참조, 한국어 목·과명은 (사)한국조류학회 《한국조류목록 (개정판; 2025)》 v2.1 공식 등재 24목·85과만 수록)
 - 국제 보전 등급(IUCN): [The IUCN Red List of Threatened Species](https://www.iucnredlist.org/) (Version 2026-1, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/))
 - 본 프로젝트는 eBird / Cornell Lab of Ornithology와 무관한 비영리·비공식 도구입니다.
 

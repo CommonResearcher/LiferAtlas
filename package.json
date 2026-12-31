@@ -1,6 +1,6 @@
 {
   "name": "lifer-atlas",
-  "version": "0.1.20",
+  "version": "0.1.21",
   "private": true,
   "type": "module",
   "scripts": {
@@ -9,7 +9,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
-    "bird-taxonomy": "github:CommonResearcher/bird-taxonomy#v0.2.1",
+    "bird-taxonomy": "github:CommonResearcher/bird-taxonomy#v0.2.2",
     "leaflet": "^1.9.4",
     "lucide-react": "^1.9.4",
     "mp4-muxer": "^5.2.2",

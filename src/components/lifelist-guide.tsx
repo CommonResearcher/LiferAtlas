@@ -1,7 +1,6 @@
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { ChevronDown, Search, X } from "lucide-react";
 import extinctSpeciesCodes from "bird-taxonomy/data/guide-extinct-species.json";
-import { orderForFamily, type BirdOrder } from "../data/bird-orders";
 import genusNamesKo from "../data/genus-names-ko.json";
 import {
   loadGbifCountryFrequencies,
@@ -9,7 +8,7 @@ import {
   type CountryFrequencyData,
   type GbifMonthRange,
 } from "../lib/gbif-range";
-import { buildFamilyCatalog } from "bird-taxonomy/lookup";
+import { buildFamilyCatalog, type OrderInfo } from "bird-taxonomy/lookup";
 import { useFontScale } from "../lib/font-scale";
 import { useLang } from "../lib/i18n";
 import { loadBoolPref, savePref } from "../lib/prefs";
@@ -189,13 +188,14 @@ export default function LifeListGuide({ items, worldwideItems, country, mobileAp
   const visibleFamilies = useMemo(() => regionFamilies.flatMap(family => {
     if (completeOnly && !family.complete) return [];
     if (!filtering) return [{ ...family, matches: family.species }];
-    const order = orderForFamily(family.scientific);
+    const order = family.order;
     const familyMatched = [family.korean, family.english, family.scientific]
       .some(name => name && normalizeSearch(name).includes(searchTerm));
-    const orderMatched =
-      (searchTerm.endsWith("목") && normalizeSearch(order.korean).includes(searchTerm))
-      || (searchTerm.includes("formes") && normalizeSearch(order.scientific).includes(searchTerm))
-      || [order.korean, order.english, order.scientific].some(name => normalizeSearch(name) === searchTerm);
+    const orderMatched = Boolean(order) && (
+      (Boolean(order!.korean) && searchTerm.endsWith("목") && normalizeSearch(order!.korean).includes(searchTerm))
+      || (searchTerm.includes("formes") && normalizeSearch(order!.scientific).includes(searchTerm))
+      || [order!.korean, order!.scientific].some(name => name && normalizeSearch(name) === searchTerm)
+    );
     if (familyMatched || orderMatched) {
       return [{ ...family, matches: family.species }];
     }
@@ -928,10 +928,10 @@ export default function LifeListGuide({ items, worldwideItems, country, mobileAp
       );
     }
 
-    type OrderGroup = { order: BirdOrder; families: typeof families };
+    type OrderGroup = { order: OrderInfo; families: typeof families };
     const orderGroups: OrderGroup[] = [];
     for (const family of families) {
-      const order = orderForFamily(family.scientific);
+      const order: OrderInfo = family.order ?? { index: -1, korean: "", scientific: "Other" };
       const last = orderGroups[orderGroups.length - 1];
       if (last && last.order.scientific === order.scientific) {
         last.families.push(family);
@@ -940,17 +940,18 @@ export default function LifeListGuide({ items, worldwideItems, country, mobileAp
       }
     }
 
-    const renderOrderHeader = (order: BirdOrder, headerKey: string, firstRow: boolean) => {
-      const orderLabel = isKo ? order.korean : order.english;
+    const renderOrderHeader = (order: OrderInfo, headerKey: string, firstRow: boolean) => {
+      const hasKo = isKo && Boolean(order.korean);
+      const orderLabel = hasKo ? order.korean : order.scientific;
       return (
         <div
           key={headerKey}
           className="guide-order-divider"
           data-first-row={firstRow || undefined}
-          title={`${orderLabel} (${order.scientific})`}
+          title={hasKo ? `${order.korean} (${order.scientific})` : order.scientific}
         >
-          <span className="guide-order-name">{orderLabel}</span>
-          <i lang="la">{order.scientific}</i>
+          <span className="guide-order-name" lang={hasKo ? undefined : "la"}>{orderLabel}</span>
+          {hasKo && <i lang="la">{order.scientific}</i>}
         </div>
       );
     };
@@ -1001,9 +1002,9 @@ export default function LifeListGuide({ items, worldwideItems, country, mobileAp
     ? (() => {
       const fam = selectedSpeciesInfo.family;
       const famTitle = (isKo && fam.korean) || fam.english;
-      const order = orderForFamily(fam.scientific);
-      const orderTitle = isKo ? order.korean : order.english;
-      return `${orderTitle} · ${famTitle}`;
+      const order = fam.order;
+      const orderTitle = order ? ((isKo && order.korean) || order.scientific) : "";
+      return orderTitle ? `${orderTitle} · ${famTitle}` : famTitle;
     })()
     : "";
   const selectedSpeciesName = selectedSpeciesInfo
