@@ -49,7 +49,6 @@ import {
 } from "../lib/prefs";
 import { countryCodeOfSp, countryName } from "bird-taxonomy/regions";
 import type { FamilyInfo } from "bird-taxonomy/lookup";
-import { orderForFamily } from "../data/bird-orders";
 import {
   FONT_SCALE_MAX,
   FONT_SCALE_MIN,
@@ -827,9 +826,9 @@ export function LifeListSummary({
     const familyContext = isSplitPane && row.family
       ? (() => {
         const famTitle = (isKo && row.family.korean) || row.family.english || row.family.scientific;
-        const order = orderForFamily(row.family.scientific);
-        const orderTitle = isKo ? order.korean : order.english;
-        return famTitle ? `${orderTitle} · ${famTitle}` : orderTitle;
+        const order = row.family.order;
+        const orderTitle = order ? ((isKo && order.korean) || order.scientific) : "";
+        return [orderTitle, famTitle].filter(Boolean).join(" · ") || undefined;
       })()
       : undefined;
     const names = (
