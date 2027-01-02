@@ -29,6 +29,7 @@ export type LifeListEntry = {
 };
 
 export type ChecklistVisit = {
+  mediaIds?: string[];
   hasMedia?: boolean; // Undefined for older imports and exports without ML catalog numbers.
   subId: string;
   date: string;         // YYYY-MM-DD
@@ -305,6 +306,7 @@ export function parseEbirdLifeListCsv(text: string): {
   };
   const locCoords = new Map<string, { lat: number; lon: number }>();
   type ChecklistBucket = {
+    mediaIds?: Set<string>;
     hasMedia?: boolean;
     subId: string;
     date: string;
@@ -392,8 +394,9 @@ export function parseEbirdLifeListCsv(text: string): {
         if (bucket.durationMin == null && durIdx >= 0) bucket.durationMin = parsePositiveNumber(r[durIdx]);
         if (bucket.distanceKm == null && distIdx >= 0) bucket.distanceKm = parsePositiveNumber(r[distIdx]);
       }
-      if (mediaIdx >= 0 && !bucket.hasMedia) {
-        bucket.hasMedia = rowMediaIds.length > 0;
+      if (mediaIdx >= 0) {
+        bucket.hasMedia ||= rowMediaIds.length > 0;
+        for (const id of rowMediaIds) (bucket.mediaIds ??= new Set()).add(id);
       }
       if (rawSci0 || rawName0) {
         const obsCountRaw = obsCountIdx >= 0 ? (r[obsCountIdx] ?? "").trim() : "";
@@ -589,6 +592,7 @@ export function parseEbirdLifeListCsv(text: string): {
           return {
             subId: b.subId,
             hasMedia: b.hasMedia,
+            ...(b.mediaIds ? { mediaIds: [...b.mediaIds] } : {}),
             date: b.date,
             ...(b.time ? { time: b.time } : {}),
             loc: b.loc,

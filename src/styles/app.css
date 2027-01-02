@@ -7188,3 +7188,35 @@ dialog.bird-preview {
 }
 .route-share-tags span { user-select: text; }
 .route-share-tags button { font-size: inherit; gap: 5px; }
+
+.route-photo-checklists {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 5px;
+  font-size: .8125rem;
+}
+.route-photo-checklists p { margin: 0; color: var(--atlas-muted); font-size: .75rem; }
+.route-photo-source { display: flex; align-items: center; }
+.route-photo-source button {
+  flex: 1;
+  min-width: 0;
+  justify-content: flex-start;
+  font-size: inherit;
+  padding: 7px;
+  gap: 6px;
+}
+.route-photo-source button span { flex: 1; min-width: 0; text-align: left; white-space: normal; }
+.route-photo-source button small { white-space: nowrap; }
+.route-photo-source button[aria-expanded="true"] svg { transform: rotate(180deg); }
+.route-photo-source a { padding: 9px; color: var(--atlas-accent); }
+.route-photo-thumbs {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(64px, 1fr));
+  gap: 5px;
+  max-height: 230px;
+  overflow-y: auto;
+  padding: 6px 2px;
+}
+.route-photo-thumbs button { padding: 0; min-width: 0; aspect-ratio: 1; overflow: hidden; border-radius: 3px; }
+.route-photo-thumbs button[aria-pressed="true"] { outline: 2px solid var(--atlas-accent); }
+.route-photo-thumbs img { width: 100%; height: 100%; object-fit: cover; }

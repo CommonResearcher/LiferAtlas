@@ -98,6 +98,7 @@ import {
   sliceCoordsProgress,
 } from "../lib/route-playback";
 import type { VideoAbortHandle } from "../lib/video-export";
+import { RoutePhotoPicker } from "./route-photo-picker";
 import { RouteChecklists } from "./route-checklists";
 import { checklistUrl } from "./species-detail-parts";
 import { RouteShareDialog } from "./route-share-dialog";
@@ -119,6 +120,9 @@ type InsertDraft = {
   photoShow?: boolean;
   pendingPhoto?: StoredRoutePhoto | null;
   photoBusy?: boolean;
+  photoRequest?: symbol;
+  selectedMediaId?: string;
+  photoError?: string;
 };
 
 type MobilePane = "list" | "map";
@@ -1616,14 +1620,27 @@ export default function LifeListRoutes({
     if (window.innerWidth < 1000) setMobilePane("map");
   };
 
-  const handlePickPhotoFile = async (file: File) => {
-    setInsertDraft(d => (d ? { ...d, photoBusy: true } : d));
+  const handlePickPhotoFile = async (source: File | string) => {
+    const request = Symbol();
+    setInsertDraft(d => d && { ...d, photoBusy: true, photoRequest: request, photoError: undefined });
     try {
-      const prepared = await prepareRoutePhoto(file);
-      setInsertDraft(d => (d ? { ...d, pendingPhoto: prepared, photoBusy: false } : d));
+      let blob: Blob;
+      if (typeof source === "string") {
+        const response = await fetch(`/api/route-photo?id=${encodeURIComponent(source)}`, {
+          credentials: "omit", referrerPolicy: "no-referrer",
+        });
+        if (!response.ok) throw new Error("Photo unavailable");
+        blob = await response.blob();
+      } else {
+        blob = source;
+      }
+      const prepared = await prepareRoutePhoto(blob);
+      setInsertDraft(d => d?.photoRequest === request ? { ...d, pendingPhoto: prepared,
+        selectedMediaId: typeof source === "string" ? source : undefined, photoBusy: false } : d);
     } catch {
-      setInsertDraft(d => (d ? { ...d, photoBusy: false } : d));
-      alert(L("사진을 불러오는 중 오류가 발생했습니다.", "Failed to load image."));
+      const photoError = L("사진을 불러오지 못했습니다. 다시 시도하거나 기기에서 선택해 주세요.",
+        "Could not load the photo. Try again or choose a file from your device.");
+      setInsertDraft(d => d?.photoRequest === request ? { ...d, photoBusy: false, photoError } : d);
     }
   };
 
@@ -2452,6 +2469,13 @@ export default function LifeListRoutes({
 
                                   {insertDraft.photoShow !== false && (
                                     <>
+                                      {stop && <RoutePhotoPicker
+                                        visits={[...new Set(stop.subIds)].flatMap(id => visitsById.get(id) ?? [])}
+                                        busy={insertDraft.photoBusy}
+                                        selected={insertDraft.selectedMediaId}
+                                        onPick={id => void handlePickPhotoFile(id)}
+                                      />}
+                                      {insertDraft.photoError && <small role="alert">{insertDraft.photoError}</small>}
                                       <div className="routes-photo-picker-row">
                                         {insertDraft.pendingPhoto && (
                                           <img
@@ -2471,7 +2495,7 @@ export default function LifeListRoutes({
                                             ? L("불러오는 중...", "Loading...")
                                             : insertDraft.pendingPhoto
                                               ? L("다른 사진 선택", "Change photo")
-                                              : L("사진 선택", "Choose photo")}
+                                              : L("기기에서 선택", "Choose from device")}
                                         </button>
                                       </div>
                                       <input

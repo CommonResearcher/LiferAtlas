@@ -1737,13 +1737,15 @@ export function LifeListSummary({
             <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">
               OpenStreetMap contributors
             </a>
-            {isKo ? " · 사진: Wikipedia / Wikimedia Commons" : " · Photos: Wikipedia / Wikimedia Commons"}
+            {isKo ? " · 사진: Macaulay Library / Wikipedia / Wikimedia Commons" : " · Photos: Macaulay Library / Wikipedia / Wikimedia Commons"}
           </p>
           <p>
             {isKo
               ? "eBird / Cornell Lab과 무관한 비공식 도구이며, 업로드한 CSV는 브라우저에서만 처리되고 서버로 전송되지 않습니다."
               : "Unofficial tool not affiliated with eBird or the Cornell Lab. Uploaded CSV files are processed locally in your browser and never sent to a server."}
           </p>
+          <p>{L("경로에서 체크리스트를 펼치면 Macaulay Library에서 썸네일을 불러옵니다. 사진을 선택하면 해당 미디어 번호로 LiferAtlas 서버를 통해 사진을 가져옵니다.",
+            "Expanding a route checklist loads thumbnails from the Macaulay Library. LiferAtlas fetches the selected photo through its server using the media ID.")}</p>
         </div>
       </dialog>
 
