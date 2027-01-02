@@ -6740,21 +6740,21 @@ dialog.bird-preview {
   color: #105937;
   font-weight: 600;
 }
-.routes-item-action-stack .routes-group-bracket {
-  min-width: 32px;
-  min-height: 28px;
-  padding: 2px 6px;
-  font: 600 17px/1 monospace;
+.routes-group-actions { display: flex; align-items: center; gap: 3px; }
+.routes-group-actions .routes-mini-btn {
+  width: 28px;
+  min-height: 30px;
+  padding: 2px;
+  justify-content: center;
 }
-.routes-item-action-stack .routes-group-end {
+.routes-group-actions .routes-group-bracket { font: 600 17px/1 monospace; }
+.routes-group-actions .routes-group-cancel,
+.routes-group-actions .routes-group-end:enabled {
   background: var(--atlas-accent);
   border-color: var(--atlas-accent);
   color: #fff;
 }
-.routes-item-action-stack .routes-split-after-btn {
-  font-size: .6875rem;
-  padding: 2px 4px;
-}
+.routes-group-actions .routes-split-after-btn svg { width: 15px; height: 15px; }
 .routes-restore-btn {
   color: var(--atlas-accent-ink);
   border-color: var(--atlas-accent-border);

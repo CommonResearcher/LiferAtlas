@@ -10,6 +10,7 @@ import {
   EyeOff,
   Film,
   Share2,
+  Scissors,
   Focus,
   Frame,
   Move,
@@ -2299,32 +2300,27 @@ export default function LifeListRoutes({
                                 </button>
                               )}
                               {stop && stopIdx !== undefined && (
-                                <div className="routes-item-action-stack">
-                                  {startIdx === undefined && stopIdx < story.stops.length - 1 && (
-                                    <button type="button" className="routes-mini-btn routes-group-start routes-group-bracket"
-                                      title={L("그룹 시작", "Start group")} aria-label={L("그룹 시작", "Start group")}
-                                      onClick={() => setGroupStartId(stop.id)}>
-                                      [
-                                    </button>
-                                  )}
-                                  {isGroupStart && (
-                                    <button type="button" className="routes-mini-btn routes-group-cancel"
-                                      onClick={() => setGroupStartId(null)}>
-                                      {L("시작 취소", "Cancel")}
-                                    </button>
-                                  )}
-                                  {canEndGroup && (
-                                    <button type="button" className="primary routes-mini-btn routes-group-end routes-group-bracket"
-                                      title={L("그룹 닫기", "End group")} aria-label={L("그룹 닫기", "End group")}
-                                      onClick={() => handleGroupSelectedRange(stopIdx)}>
-                                      ]
-                                    </button>
-                                  )}
+                                <div className="routes-group-actions">
+                                  <button type="button" className={`routes-mini-btn routes-group-bracket ${isGroupStart ? "routes-group-cancel" : "routes-group-start"}`}
+                                    title={isGroupStart ? L("시작 취소", "Cancel group start") : L("그룹 시작", "Start group")}
+                                    aria-label={isGroupStart ? L("시작 취소", "Cancel group start") : L("그룹 시작", "Start group")}
+                                    aria-pressed={isGroupStart}
+                                    disabled={stopIdx === story.stops.length - 1}
+                                    onClick={() => setGroupStartId(isGroupStart ? null : stop.id)}>
+                                    [
+                                  </button>
+                                  <button type="button" className="routes-mini-btn routes-group-end routes-group-bracket"
+                                    title={L("그룹 닫기", "End group")} aria-label={L("그룹 닫기", "End group")}
+                                    disabled={!canEndGroup}
+                                    onClick={() => handleGroupSelectedRange(stopIdx)}>
+                                    ]
+                                  </button>
                                   {startIdx === undefined && node.transitionKey && (
                                     <button type="button" className="routes-mini-btn routes-split-after-btn"
-                                      title={L("이 일정 뒤에서 나누기", "Split after this stop")}
+                                      title={L("이 일정과 다음 일정 사이에서 그룹 나누기", "Cut the group between this stop and the next")}
+                                      aria-label={L("이 일정과 다음 일정 사이에서 그룹 나누기", "Cut the group between this stop and the next")}
                                       onClick={() => handleUnlinkTransitions([node])}>
-                                      {L("뒤에서 나누기", "Split after")}
+                                      <Scissors size={15} aria-hidden="true" />
                                     </button>
                                   )}
                                 </div>
