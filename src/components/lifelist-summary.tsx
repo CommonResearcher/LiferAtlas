@@ -4,6 +4,7 @@ import {
   BookOpen,
   CalendarDays,
   Check,
+  ChevronDown,
   ExternalLink,
   FileImage,
   Globe,
@@ -848,6 +849,7 @@ export function LifeListSummary({
           >
             <RegionGlobeIcon />
             <span>{activeCountryLabel}</span>
+            {tab === "routes" && <ChevronDown size={13} style={{ flexShrink: 0 }} aria-hidden="true" />}
           </button>
         )}
         {yearOptions.length > 0 && (
@@ -865,6 +867,7 @@ export function LifeListSummary({
               {activeYearCompactLabel}
             </span>
             <span className="year-label-short">{activeYearCompactLabel}</span>
+            {tab === "routes" && <ChevronDown size={13} style={{ flexShrink: 0 }} aria-hidden="true" />}
           </button>
         )}
         {tab !== "routes" && (
