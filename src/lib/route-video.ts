@@ -307,6 +307,23 @@ async function runWithConcurrency<T>(tasks: (() => Promise<T>)[], limit: number)
   await Promise.all(workers);
 }
 
+export type HudPosition = { x: number; y: number };
+
+// Dragging uses the same logical pixels as the exported frame, regardless of CSS size.
+export function routeHudBounds(aspect: RouteAspectSpec, inset: number, scale: number, position?: HudPosition) {
+  const fontScale = Math.max(0.6, Math.min(2.5, scale * ROUTE_FONT_BASE));
+  const left = Math.round(aspect.deadSide + inset);
+  const top = Math.round(aspect.deadTop + inset);
+  const width = Math.max(180, aspect.logW - left * 2);
+  const height = Math.round(16 + 39 * fontScale);
+  const custom = aspect.id === "9:16" ? position : undefined;
+  return {
+    x: custom ? Math.round(Math.max(1, Math.min(aspect.logW - width - 1, custom.x))) : left,
+    y: custom ? Math.round(Math.max(16, Math.min(aspect.logH - height - 1, custom.y))) : top,
+    width, height, fontScale,
+  };
+}
+
 // Both preview and export draw in the aspect preset's logical coordinate space.
 export function drawRouteOverlay(ctx: CanvasRenderingContext2D, options: {
   plan: ReturnType<typeof buildPlaybackPlan>;
@@ -319,6 +336,7 @@ export function drawRouteOverlay(ctx: CanvasRenderingContext2D, options: {
   fontPreset: RouteFontPresetId;
   fontScale: number;
   hudInset: number;
+  hudPosition?: HudPosition;
   mapStyle: MapStyleId;
   isKo: boolean;
   photo: ReturnType<typeof sampleRoutePhoto>;
@@ -329,8 +347,9 @@ export function drawRouteOverlay(ctx: CanvasRenderingContext2D, options: {
   const { bodyFont: CANVAS_FONT, displayFont: DISPLAY_FONT } = ROUTE_FONT_PRESETS[options.fontPreset];
   const isDark = Boolean(MAP_STYLES[mapStyle].isDark);
   const events = story.events;
-  const fontScale = Math.max(0.6, Math.min(2.5, options.fontScale * ROUTE_FONT_BASE));
   const hudInset = Math.max(0, Math.min(30, options.hudInset));
+  const bounds = routeHudBounds(aspect, hudInset, options.fontScale, options.hudPosition);
+  const { fontScale } = bounds;
   const hudRadius = 2;
   const strokeHudBorder = (ctx: CanvasRenderingContext2D) => {
     ctx.strokeStyle = isDark ? "rgba(255, 255, 255, 0.28)" : "rgba(15, 23, 42, 0.2)";
@@ -392,9 +411,7 @@ export function drawRouteOverlay(ctx: CanvasRenderingContext2D, options: {
     const brandFont = 6.8 * Math.min(1.3, fontScale);
 
     ctx.save();
-    // Symmetric inner margin inside safe zone (Reels safe zone for 9:16; clean edge padding for other aspect ratios)
-    const bx = Math.round(aspect.deadSide + hudInset);
-    const boxW = Math.max(180, logW - bx * 2);
+    const { x: bx, y: by, width: boxW, height: boxH } = bounds;
     const maxRightW = Math.round(boxW * 0.56);
 
     ctx.font = `400 ${rFont1}px ${CANVAS_FONT}`;
@@ -405,8 +422,6 @@ export function drawRouteOverlay(ctx: CanvasRenderingContext2D, options: {
     const rightColW = Math.min(maxRightW, Math.max(rw1, rw2, rw3, 76 * Math.min(1.3, fontScale)));
 
     const padY = Math.round(8 * fontScale);
-    const boxH = Math.round(16 + 39 * fontScale);
-    const by = Math.round(aspect.deadTop + hudInset);
     const dividerX = bx + boxW - rightColW - 14;
     const leftMaxW = Math.max(60, dividerX - (bx + 11) - 10);
 
@@ -582,6 +597,7 @@ export async function exportRouteVideo(opts: {
   fontScale?: number;
   fontPreset?: RouteFontPresetId;
   hudInset?: number;
+  hudPosition?: HudPosition;
   aspectRatio?: RouteAspectId;
   routePhotos?: Record<string, StoredRoutePhoto>;
   viewMode?: "2d" | "globe";
@@ -953,7 +969,7 @@ export async function exportRouteVideo(opts: {
       drawRouteOverlay(outCtx, {
         plan, story, stats: hudSnapshots[activeIdx] ?? null, activeIdx, liveDistanceKm, fade,
         aspect, fontPreset: opts.fontPreset ?? "source", fontScale: opts.fontScale ?? 1,
-        hudInset: opts.hudInset ?? 16, mapStyle, isKo, photo,
+        hudInset: opts.hudInset ?? 16, hudPosition: opts.hudPosition, mapStyle, isKo, photo,
         photoImage: photo ? photoImageMap.get(photo.photoId) : undefined,
       });
       if (showStatsHud && fade < 0.99) {

@@ -10,6 +10,7 @@ import {
   Film,
   Focus,
   Frame,
+  Move,
   Globe,
   Image as ImageIcon,
   ImageOff,
@@ -66,6 +67,8 @@ import {
   ROUTE_ASPECT_PRESETS,
   ROUTE_DOT_BASE,
   drawRouteOverlay,
+  routeHudBounds,
+  type HudPosition,
   ROUTE_FONT_PRESETS,
   ROUTE_LINE_BASE,
   type RouteAspectId,
@@ -189,6 +192,12 @@ export default function LifeListRoutes({
   const baseLineScale = Math.max(0.3, Math.min(2.5, lineScale * ROUTE_LINE_BASE));
 
   const [hudInset, setHudInset] = useState(() => Math.round(loadNumberPref("routes.hudInset", 16, 0, 30)));
+  const [hudPosition, setHudPosition] = useState<HudPosition | undefined>(() =>
+    loadPref<HudPosition | undefined>("routes.reelsHud", undefined,
+      (v): v is HudPosition => !!v && typeof v === "object" && "x" in v && "y" in v &&
+        Number.isFinite(v.x) && Number.isFinite(v.y)),
+  );
+  useEffect(() => { savePref("routes.reelsHud", hudPosition ?? null); }, [hudPosition]);
   const [fontPreset, setFontPreset] = useState<RouteFontPresetId>(() =>
     loadPref(
       "routes.fontPreset",
@@ -358,6 +367,12 @@ export default function LifeListRoutes({
   );
 
   const aspectSpec = ROUTE_ASPECT_PRESETS[aspectRatio];
+  const hudBox = routeHudBounds(aspectSpec, hudInset, fontScale, hudPosition);
+  const moveHud = (x: number, y: number) => {
+    const next = routeHudBounds(aspectSpec, hudInset, fontScale, { x, y });
+    setHudPosition({ x: next.x, y: next.y });
+  };
+  const hudDrag = useRef<{ pointer: number; dx: number; dy: number } | null>(null);
   const previewScale = (frameWidth || aspectSpec.logW) / aspectSpec.logW;
   const effectiveDotScale = baseDotScale * previewScale;
   const effectiveLineScale = baseLineScale * previewScale;
@@ -519,11 +534,11 @@ export default function LifeListRoutes({
     drawRouteOverlay(ctx, {
       plan: playbackPlan, story: generated, stats: activeUpToIdx < 0 ? null : hudStats,
       activeIdx: activeUpToIdx, liveDistanceKm, fade: finaleFadeU, aspect: aspectSpec,
-      fontPreset, fontScale, hudInset, mapStyle, isKo, photo,
+      fontPreset, fontScale, hudInset, hudPosition, mapStyle, isKo, photo,
       photoImage: loadedPhoto?.src === photoUrl ? loadedPhoto : undefined,
     });
   }, [playbackPlan, generated, activeUpToIdx, hudStats, liveDistanceKm, finaleFadeU, aspectSpec,
-      fontPreset, fontScale, hudInset, mapStyle, isKo, photo, loadedPhoto, photoUrl, fontRevision]);
+      fontPreset, fontScale, hudInset, hudPosition, mapStyle, isKo, photo, loadedPhoto, photoUrl, fontRevision]);
 
   const krHomeCandidates = useMemo(() => {
     const seen = new Map<string, ChecklistVisit>();
@@ -1353,6 +1368,7 @@ export default function LifeListRoutes({
         fontScale,
         fontPreset,
         hudInset,
+        hudPosition,
         aspectRatio,
         routePhotos,
         viewMode,
@@ -1832,6 +1848,23 @@ export default function LifeListRoutes({
                   >
                     <X size={13} />
                   </button>
+                </div>
+
+                <div className="routes-map-settings">
+                  <button type="button" className="routes-mini-btn" aria-haspopup="dialog"
+                    aria-label={L("지도 스타일", "Map style")}
+                    onClick={() => { setShowSettingsMenu(false); setStyleModalOpen(true); }}>
+                    <MapIcon size={14} />
+                    {L("지도", "Map")} · {isKo ? MAP_STYLES[mapStyle].labelKo : MAP_STYLES[mapStyle].labelEn}
+                  </button>
+                  <div className="routes-view-toggle" role="group" aria-label={L("지도 보기", "Map view")}>
+                    <button type="button" aria-pressed={viewMode === "2d"} onClick={() => setViewMode("2d")}>
+                      <MapIcon size={13} />2D
+                    </button>
+                    <button type="button" aria-pressed={viewMode === "globe"} onClick={() => setViewMode("globe")}>
+                      <Globe size={13} />3D
+                    </button>
+                  </div>
                 </div>
 
                 <div className="routes-style-sliders" role="group" aria-label={L("점 크기, 선 두께, 글자 크기 및 박스 여백", "Dot size, line width, font size and HUD margin")}>
@@ -2598,6 +2631,51 @@ export default function LifeListRoutes({
                 </div>
               )}
 
+              {!fullscreen && reelsGuide && aspectRatio === "9:16" && playbackPlan && finaleFadeU < 0.99 && (
+                <button
+                  type="button"
+                  className="routes-hud-drag"
+                  aria-label={L("정보 박스 이동 · 드래그 또는 방향키", "Move info box by dragging or using arrow keys")}
+                  title={L("드래그로 이동 · 두 번 클릭해 원위치", "Drag to move · Double-click to reset")}
+                  style={{
+                    left: (100 * hudBox.x / aspectSpec.logW) + "%",
+                    top: (100 * hudBox.y / aspectSpec.logH) + "%",
+                    width: (100 * hudBox.width / aspectSpec.logW) + "%",
+                    height: (100 * hudBox.height / aspectSpec.logH) + "%",
+                  }}
+                  onPointerDown={e => {
+                    if (!e.isPrimary || e.button !== 0) return;
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    hudDrag.current = { pointer: e.pointerId, dx: e.clientX - rect.left, dy: e.clientY - rect.top };
+                    e.currentTarget.setPointerCapture(e.pointerId);
+                    setPlaying(false);
+                  }}
+                  onPointerMove={e => {
+                    const drag = hudDrag.current;
+                    const stage = stageRef.current;
+                    if (!drag || drag.pointer !== e.pointerId || !stage || !overlayRef.current) return;
+                    const viewport = stage.getBoundingClientRect();
+                    if (e.clientY < viewport.top + 30) stage.scrollTop -= 10;
+                    if (e.clientY > viewport.bottom - 30) stage.scrollTop += 10;
+                    const rect = overlayRef.current.getBoundingClientRect();
+                    moveHud((e.clientX - rect.left - drag.dx) * aspectSpec.logW / rect.width,
+                      (e.clientY - rect.top - drag.dy) * aspectSpec.logH / rect.height);
+                  }}
+                  onLostPointerCapture={() => { hudDrag.current = null; }}
+                  onDoubleClick={() => setHudPosition(undefined)}
+                  onKeyDown={e => {
+                    const step = e.shiftKey ? 10 : 1;
+                    const dx = e.key === "ArrowLeft" ? -step : e.key === "ArrowRight" ? step : 0;
+                    const dy = e.key === "ArrowUp" ? -step : e.key === "ArrowDown" ? step : 0;
+                    if (!dx && !dy) return;
+                    e.preventDefault();
+                    moveHud(hudBox.x + dx, hudBox.y + dy);
+                  }}
+                >
+                  <Move size={16} aria-hidden="true" />
+                </button>
+              )}
+
               {pickTarget && (
                 <div className="routes-pick-banner" role="status">
                   <Crosshair size={14} />
@@ -2667,25 +2745,6 @@ export default function LifeListRoutes({
               </div>
             )}
             <div className="routes-map-controls">
-              <button
-                type="button"
-                className="tab-icon-btn"
-                title={L("지도 스타일", "Map style")}
-                aria-label={L("지도 스타일", "Map style")}
-                onClick={() => setStyleModalOpen(true)}
-              >
-                <MapIcon size={16} />
-              </button>
-              <button
-                type="button"
-                className="tab-icon-btn"
-                title={viewMode === "globe" ? L("2D 지도로 보기", "Switch to 2D map") : L("3D 지구본 보기", "Switch to 3D globe")}
-                aria-label={viewMode === "globe" ? L("2D 지도로 보기", "Switch to 2D map") : L("3D 지구본 보기", "Switch to 3D globe")}
-                aria-pressed={viewMode === "globe"}
-                onClick={() => setViewMode(v => (v === "globe" ? "2d" : "globe"))}
-              >
-                <Globe size={16} />
-              </button>
               {aspectRatio === "9:16" && (
                 <button
                   type="button"
@@ -2693,9 +2752,23 @@ export default function LifeListRoutes({
                   title={reelsGuide ? L("릴스 가이드 숨기기", "Hide Reels guide") : L("인스타 릴스 안전 영역 가이드", "Instagram Reels safe-zone guide")}
                   aria-label={reelsGuide ? L("릴스 가이드 숨기기", "Hide Reels guide") : L("인스타 릴스 안전 영역 가이드", "Instagram Reels safe-zone guide")}
                   aria-pressed={reelsGuide}
-                  onClick={() => setReelsGuide(v => !v)}
+                  onClick={() => {
+                    if (!reelsGuide) {
+                      setPlaying(false);
+                      if (finaleFadeU > 0) setPlayMs(null);
+                    }
+                    setReelsGuide(v => !v);
+                  }}
                 >
                   <Frame size={16} />
+                </button>
+              )}
+              {reelsGuide && aspectRatio === "9:16" && hudPosition && (
+                <button type="button" className="tab-icon-btn"
+                  title={L("정보 박스 위치 초기화", "Reset info box position")}
+                  aria-label={L("정보 박스 위치 초기화", "Reset info box position")}
+                  onClick={() => setHudPosition(undefined)}>
+                  <RotateCcw size={16} />
                 </button>
               )}
               <button

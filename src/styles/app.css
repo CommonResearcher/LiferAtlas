@@ -7060,3 +7060,45 @@ dialog.bird-preview {
   color: #64748b;
   font-size: 0.6875rem;
 }
+
+.routes-map-settings {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.routes-map-settings .routes-mini-btn {
+  min-width: 0;
+  white-space: normal;
+}
+.routes-phone-frame .routes-hud-drag {
+  position: absolute;
+  z-index: 850;
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 2px;
+  outline: 1.5px dashed #ffb455;
+  outline-offset: 2px;
+  background: transparent;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+.routes-hud-drag:active { cursor: grabbing; }
+.routes-hud-drag:focus-visible { outline-style: solid; }
+.routes-hud-drag svg {
+  position: absolute;
+  top: -14px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 24px;
+  height: 24px;
+  padding: 4px;
+  border-radius: 50%;
+  background: #ffb455;
+  color: #1e293b;
+  pointer-events: auto;
+  touch-action: none;
+}
