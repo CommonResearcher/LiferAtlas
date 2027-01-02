@@ -5,6 +5,7 @@ import "leaflet/dist/leaflet.css";
 import {
   BedDouble,
   Crosshair,
+  ChevronDown,
   Eye,
   EyeOff,
   Film,
@@ -166,7 +167,7 @@ export default function LifeListRoutes({
   const [pickTarget, setPickTarget] = useState<PickTarget | null>(null);
   const [insertDraft, setInsertDraft] = useState<InsertDraft | null>(null);
   const [routePhotos, setRoutePhotos] = useState<Record<string, StoredRoutePhoto>>({});
-  const [showHomeMenu, setShowHomeMenu] = useState(false);
+  const [homeMenu, setHomeMenu] = useState<"actions" | "records" | null>(null);
   const [showSettingsMenu, setShowSettingsMenu] = useState(false);
   const homeMenuRef = useRef<HTMLDivElement>(null);
   const settingsMenuRef = useRef<HTMLDivElement>(null);
@@ -441,14 +442,19 @@ export default function LifeListRoutes({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [playing, playbackPlan]);
 
-  // Follow dynamic camera while playing or scrubbing (in globe mode, pre-position Leaflet at finale overview so 2D tiles load before the dissolve!)
+  // The globe only reveals Leaflet during the final dissolve. Prepare that
+  // single end frame once instead of animating two independent maps.
+  const inPlayback = playMs !== null;
+  const leafletMs = viewMode === "globe" && inPlayback ? playbackPlan?.totalMs ?? null : playMs;
   useEffect(() => {
-    if (playMs === null || !playbackPlan) return;
+    if (leafletMs === null || !playbackPlan) return;
     const m = mapRef.current;
     if (!m) return;
-    const cam = viewMode === "globe" ? playbackPlan.overview : sampleCamera(playbackPlan, playMs);
-    m.setView([cam.lat, cam.pacLon], cam.zoom + Math.log2(previewScale), { animate: false });
-  }, [playMs, playbackPlan, viewMode, previewScale]);
+    const cam = viewMode === "globe" ? playbackPlan.overview : sampleCamera(playbackPlan, leafletMs);
+    const zoom = cam.zoom + Math.log2(previewScale);
+    if (m.getZoom() === zoom && m.getCenter().equals([cam.lat, cam.pacLon])) return;
+    m.setView([cam.lat, cam.pacLon], zoom, { animate: false });
+  }, [leafletMs, playbackPlan, viewMode, previewScale]);
 
   const activeUpToIdx = useMemo(() => {
     if (!generated || !generated.events.length) return -1;
@@ -484,6 +490,7 @@ export default function LifeListRoutes({
     return total;
   }, [generated, playMs, playbackPlan, hudStats.totalDistanceKm, story.stats.totalDistanceKm]);
 
+  const displayedKm = Math.round(liveDistanceKm);
   const photo = playbackPlan && playMs !== null
     ? sampleRoutePhoto(playbackPlan, playMs, photoDurationSec)
     : null;
@@ -533,11 +540,11 @@ export default function LifeListRoutes({
     ctx.setTransform(canvas.width / aspectSpec.logW, 0, 0, canvas.height / aspectSpec.logH, 0, 0);
     drawRouteOverlay(ctx, {
       plan: playbackPlan, story: generated, stats: activeUpToIdx < 0 ? null : hudStats,
-      activeIdx: activeUpToIdx, liveDistanceKm, fade: finaleFadeU, aspect: aspectSpec,
+      activeIdx: activeUpToIdx, liveDistanceKm: displayedKm, fade: finaleFadeU, aspect: aspectSpec,
       fontPreset, fontScale, hudInset, hudPosition, mapStyle, isKo, photo,
       photoImage: loadedPhoto?.src === photoUrl ? loadedPhoto : undefined,
     });
-  }, [playbackPlan, generated, activeUpToIdx, hudStats, liveDistanceKm, finaleFadeU, aspectSpec,
+  }, [playbackPlan, generated, activeUpToIdx, hudStats, displayedKm, finaleFadeU, aspectSpec,
       fontPreset, fontScale, hudInset, hudPosition, mapStyle, isKo, photo, loadedPhoto, photoUrl, fontRevision]);
 
   const krHomeCandidates = useMemo(() => {
@@ -586,8 +593,8 @@ export default function LifeListRoutes({
           setShowSettingsMenu(false);
           return;
         }
-        if (showHomeMenu) {
-          setShowHomeMenu(false);
+        if (homeMenu) {
+          setHomeMenu(homeMenu === "records" ? "actions" : null);
           return;
         }
         if (pickTarget) {
@@ -603,8 +610,8 @@ export default function LifeListRoutes({
     const onPointerDown = (e: MouseEvent) => {
       const target = e.target as Node | null;
       if (!target) return;
-      if (showHomeMenu && homeMenuRef.current && !homeMenuRef.current.contains(target)) {
-        setShowHomeMenu(false);
+      if (homeMenu && homeMenuRef.current && !homeMenuRef.current.contains(target)) {
+        setHomeMenu(null);
       }
       if (showSettingsMenu && settingsMenuRef.current && !settingsMenuRef.current.contains(target)) {
         setShowSettingsMenu(false);
@@ -624,7 +631,7 @@ export default function LifeListRoutes({
       document.removeEventListener("mousedown", onPointerDown);
       document.removeEventListener("fullscreenchange", syncNative);
     };
-  }, [fullscreen, pickTarget, rangeStopIds.length, showHomeMenu, showSettingsMenu, styleModalOpen, videoModalOpen]);
+  }, [fullscreen, pickTarget, rangeStopIds.length, homeMenu, showSettingsMenu, styleModalOpen, videoModalOpen]);
 
   useEffect(() => {
     const el = previewRef.current;
@@ -850,7 +857,7 @@ export default function LifeListRoutes({
     const ro = new ResizeObserver(() => setGlobeTick(t => t + 1));
     ro.observe(canvas);
     const onWheel = (e: WheelEvent) => {
-      if (playMs !== null) return;
+      if (inPlayback) return;
       const stage = stageRef.current;
       if (stage && stage.scrollHeight > stage.clientHeight && !e.ctrlKey) return;
       e.preventDefault();
@@ -867,7 +874,7 @@ export default function LifeListRoutes({
       ro.disconnect();
       canvas.removeEventListener("wheel", onWheel);
     };
-  }, [viewMode, playMs]);
+  }, [viewMode, inPlayback]);
 
   // A tall frame must scroll even when the pointer starts on the map.
   useLayoutEffect(() => {
@@ -934,8 +941,14 @@ export default function LifeListRoutes({
     let dots;
     let pulses;
 
+    let movingPreview = false;
     if (playMs !== null && playbackPlan) {
       const baseCam = sampleCamera(playbackPlan, playMs);
+      if (playing) {
+        const next = sampleCamera(playbackPlan, playMs + playbackPlan.sampleStepMs);
+        movingPreview = Math.abs(next.zoom - baseCam.zoom) > 0.001 ||
+          Math.abs(next.lat - baseCam.lat) + Math.abs(next.pacLon - baseCam.pacLon) > 0.001;
+      }
       const gCam = sampleGlobeCameraFromPlan(playbackPlan, playMs, cw, ch, baseCam);
       camLat = gCam.camLat;
       camLon = gCam.camLon;
@@ -962,7 +975,7 @@ export default function LifeListRoutes({
     store.ensureBaseTiles(mapStyle, bump);
     const detailPatch =
       playMs !== null
-        ? store.prepareSyncDetailForCamera(mapStyle, camLat, camLon, approxZoom, globePreloadedCapZRef.current) ??
+        ? store.prepareSyncDetailForCamera(mapStyle, camLat, camLon, approxZoom, globePreloadedCapZRef.current, movingPreview) ??
           store.ensureDetailTiles(mapStyle, camLat, camLon, approxZoom, bump)
         : store.ensureDetailTiles(mapStyle, camLat, camLon, approxZoom, bump);
 
@@ -985,6 +998,7 @@ export default function LifeListRoutes({
   }, [
     viewMode,
     globeTick,
+    playing,
     mapStyle,
     generated,
     story,
@@ -998,6 +1012,8 @@ export default function LifeListRoutes({
     aspectSpec.logW,
   ]);
 
+  const leafletUpTo = viewMode === "globe" ? generated.events.length - 1 : activeUpToIdx;
+
   // Draw dots for non-Seoul region centers + home + custom markers
   useEffect(() => {
     const layer = dotLayerRef.current;
@@ -1008,7 +1024,7 @@ export default function LifeListRoutes({
     const grouped = new Map<string, { lat: number; lon: number; label: string; isOverseas: boolean; visits: number; species: number; days: number; lastNodeId: string; color?: string }>();
     const visibleStops = generated
       ? generated.events
-          .slice(0, activeUpToIdx + 1)
+          .slice(0, leafletUpTo + 1)
           .map(e => e.stop)
           .filter((s): s is NonNullable<typeof s> => Boolean(s && !s.isHomeRegion))
       : story.stops.filter(s => !s.isHomeRegion);
@@ -1112,16 +1128,28 @@ export default function LifeListRoutes({
       hm.bindTooltip(escapeHtml(edits.home.label), { direction: "top", offset: [0, -6] });
       hm.addTo(layer);
     }
-  }, [story.stops, generated, activeUpToIdx, edits.home, selectedNodeId, effectiveDotScale, isKo, handleMapClickForPick]);
+  }, [story.stops, generated, leafletUpTo, edits.home, selectedNodeId, effectiveDotScale, isKo, handleMapClickForPick]);
 
-  // Draw directional colored curved arcs (progressive draw during playback/scrubbing)
+  // Keep finished polylines on the map. Only the moving heads need new
+  // geometry each frame. Seeking backwards or entering the finale resets them.
+  const leafletFinale = !!playbackPlan && leafletMs !== null &&
+    leafletMs >= playbackPlan.introMs + playbackPlan.revealMs;
+  const completedArcs = useMemo(() => ({
+    layer: Leaflet.layerGroup(), ids: new Set<number>(), lastMs: -1,
+  }), [playbackPlan, leafletFinale, effectiveLineScale, viewMode, inPlayback]);
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    completedArcs.layer.addTo(map);
+    return () => { completedArcs.layer.remove(); };
+  }, [completedArcs]);
   useEffect(() => {
     const layer = arcLayerRef.current;
     if (!layer) return;
     layer.clearLayers();
     if (!generated || !generated.events.length) return;
 
-    const isAnimating = playMs !== null && playbackPlan !== null;
+    const isAnimating = leafletMs !== null && playbackPlan !== null;
     if (!isAnimating) {
       for (let i = 0; i < generated.events.length; i++) {
         const ev = generated.events[i];
@@ -1166,12 +1194,17 @@ export default function LifeListRoutes({
       return;
     }
 
-    const isFinale = playMs >= playbackPlan.introMs + playbackPlan.revealMs;
+    const isFinale = leafletFinale;
+    if (leafletMs < completedArcs.lastMs) {
+      completedArcs.layer.clearLayers();
+      completedArcs.ids.clear();
+    }
+    completedArcs.lastMs = leafletMs;
     for (let i = 0; i < playbackPlan.timedEvents.length; i++) {
       const te = playbackPlan.timedEvents[i];
-      if (playMs < te.startMs) continue;
-      const done = playMs >= te.endMs;
-      const rawU = done ? 1 : (playMs - te.startMs) / Math.max(1, te.endMs - te.startMs);
+      if (leafletMs < te.startMs || completedArcs.ids.has(i)) continue;
+      const done = leafletMs >= te.endMs;
+      const rawU = done ? 1 : (leafletMs - te.startMs) / Math.max(1, te.endMs - te.startMs);
       const eased = easeEventProgress(te.ev, rawU);
 
       if (te.ev.kind === "arc" && te.ev.coords.length >= 2) {
@@ -1180,6 +1213,8 @@ export default function LifeListRoutes({
           : sliceCoordsProgress(te.ev.coords, eased);
 
         if (pts.length >= 2) {
+          const target = done ? completedArcs.layer : layer;
+          if (done) completedArcs.ids.add(i);
           // Outer glow (thin halo)
           Leaflet.polyline(pts, {
             color: te.ev.color,
@@ -1188,7 +1223,7 @@ export default function LifeListRoutes({
             lineCap: "round",
             lineJoin: "round",
             interactive: false,
-          }).addTo(layer);
+          }).addTo(target);
           // Bright crisp core
           Leaflet.polyline(pts, {
             color: te.ev.color,
@@ -1197,7 +1232,7 @@ export default function LifeListRoutes({
             lineCap: "round",
             lineJoin: "round",
             interactive: false,
-          }).addTo(layer);
+          }).addTo(target);
           if (!done) {
             Leaflet.polyline(pts, {
               color: "#ffffff",
@@ -1239,7 +1274,7 @@ export default function LifeListRoutes({
         }).addTo(layer);
       }
     }
-  }, [generated, playMs, playbackPlan, selectedEventId, effectiveDotScale, effectiveLineScale, handleMapClickForPick]);
+  }, [completedArcs, leafletFinale, generated, leafletMs, playbackPlan, selectedEventId, effectiveDotScale, effectiveLineScale, handleMapClickForPick]);
 
   const lastMobilePane = useRef<MobilePane | null>(null);
   useEffect(() => {
@@ -1738,40 +1773,37 @@ export default function LifeListRoutes({
             <strong title={edits.home?.label}>{edits.home ? edits.home.label : L("미설정", "Not set")}</strong>
           </div>
           <div className="routes-home-actions">
-            <button
-              type="button"
-              className={pickTarget?.kind === "home" ? "routes-mini-btn is-active" : "routes-mini-btn"}
-              onClick={() => {
-                setShowHomeMenu(false);
-                handleStartPick({ kind: "home" });
-              }}
-            >
-              <Crosshair size={12} />
-              {L("지도 찍기", "Pick")}
-            </button>
-            <button
-              type="button"
-              className={showHomeMenu ? "routes-mini-btn is-active" : "routes-mini-btn"}
-              aria-expanded={showHomeMenu}
-              onClick={() => {
-                setShowSettingsMenu(false);
-                setShowHomeMenu(v => !v);
-              }}
-            >
-              {L("기록 선택", "From list")}
-            </button>
-            <button
-              type="button"
-              className="routes-mini-btn plain"
-              disabled={!edits.home}
-              style={{ visibility: edits.home ? "visible" : "hidden" }}
-              aria-label={L("시작점 초기화", "Clear start point")}
-              onClick={() => setEdits(prev => ({ ...prev, home: null }))}
-            >
-              <X size={13} />
-            </button>
+            {edits.home ? (
+              <button type="button" className="routes-mini-btn" aria-label={L("시작점 삭제", "Remove start point")}
+                onClick={() => setEdits(prev => ({ ...prev, home: null }))}>
+                <Trash2 size={12} />{L("삭제", "Remove")}
+              </button>
+            ) : (
+              <button type="button" aria-expanded={!!homeMenu}
+                className={homeMenu || pickTarget?.kind === "home" ? "routes-mini-btn is-active" : "routes-mini-btn"}
+                onClick={() => {
+                  setPickTarget(null);
+                  setShowSettingsMenu(false);
+                  setHomeMenu(prev => prev ? null : "actions");
+                }}>
+                {L("시작점 지정", "Set start")}<ChevronDown size={12} />
+              </button>
+            )}
           </div>
-          {showHomeMenu && (
+          {homeMenu === "actions" && (
+            <div className="routes-home-menu routes-home-options routes-popover">
+              <button type="button" onClick={() => {
+                setHomeMenu(null);
+                handleStartPick({ kind: "home" });
+              }}>
+                <Crosshair size={14} />{L("지도에서 찍기", "Pick on map")}
+              </button>
+              <button type="button" onClick={() => setHomeMenu("records")}>
+                <List size={14} />{L("기록에서 선택", "Choose from records")}
+              </button>
+            </div>
+          )}
+          {homeMenu === "records" && (
             <div className="routes-home-menu routes-popover">
               {krHomeCandidates.length === 0 ? (
                 <p>{L("위치 정보가 있는 체크리스트가 없습니다.", "No geolocated checklists found.")}</p>
@@ -1790,7 +1822,7 @@ export default function LifeListRoutes({
                         ...prev,
                         home: { label: c.loc, lat: c.lat!, lon: c.lon!, regionKey: reg.regionKey },
                       }));
-                      setShowHomeMenu(false);
+                      setHomeMenu(null);
                     }}
                   >
                     <span className="truncate">{c.loc}</span>
@@ -1802,25 +1834,8 @@ export default function LifeListRoutes({
           )}
         </div>
 
-        {/* Right cluster: Detail | Settings popover | Desktop Save */}
+        {/* Settings and desktop save */}
         <div className="routes-tb-group routes-tb-right">
-          <div className="routes-view-toggle" role="group" aria-label={L("경로 상세도", "Route detail mode")}>
-            <button
-              type="button"
-              aria-pressed={detailMode === "detailed"}
-              onClick={() => setDetailMode("detailed")}
-            >
-              {L("상세", "Detailed")}
-            </button>
-            <button
-              type="button"
-              aria-pressed={detailMode === "summary"}
-              onClick={() => setDetailMode("summary")}
-            >
-              {L("요약", "Summary")}
-            </button>
-          </div>
-
           <div className="routes-settings-anchor" ref={settingsMenuRef}>
             <button
               type="button"
@@ -1828,7 +1843,7 @@ export default function LifeListRoutes({
               aria-expanded={showSettingsMenu}
               aria-label={L("경로 표시 설정", "Route display settings")}
               onClick={() => {
-                setShowHomeMenu(false);
+                setHomeMenu(null);
                 setShowSettingsMenu(v => !v);
               }}
             >
@@ -1863,6 +1878,26 @@ export default function LifeListRoutes({
                     </button>
                     <button type="button" aria-pressed={viewMode === "globe"} onClick={() => setViewMode("globe")}>
                       <Globe size={13} />3D
+                    </button>
+                  </div>
+                </div>
+
+                <div className="routes-map-settings">
+                  <span className="routes-font-label">{L("경로 상세도", "Route detail")}</span>
+                  <div className="routes-view-toggle" role="group" aria-label={L("경로 상세도", "Route detail mode")}>
+                    <button
+                      type="button"
+                      aria-pressed={detailMode === "detailed"}
+                      onClick={() => setDetailMode("detailed")}
+                    >
+                      {L("상세", "Detailed")}
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={detailMode === "summary"}
+                      onClick={() => setDetailMode("summary")}
+                    >
+                      {L("요약", "Summary")}
                     </button>
                   </div>
                 </div>

@@ -5633,7 +5633,7 @@ dialog.bird-preview {
 }
 .routes-tb-home {
   position: relative;
-  flex: 1 1 270px;
+  flex: 1 1 0;
 }
 .routes-tb-month {
   gap: 4px;
@@ -5695,7 +5695,8 @@ dialog.bird-preview {
 
 .routes-home-info {
   display: flex;
-  flex: 0 1 205px;
+  flex: 0 1 auto;
+  max-width: 205px;
   align-items: center;
   gap: 5px;
   min-width: 0;
@@ -5768,6 +5769,15 @@ dialog.bird-preview {
   font-weight: 400;
   text-align: left;
   background: transparent;
+}
+.routes-home-menu.routes-home-options {
+  width: max-content;
+  min-width: 152px;
+}
+.routes-home-menu.routes-home-options button {
+  justify-content: flex-start;
+  gap: 8px;
+  min-height: 36px;
 }
 .routes-home-menu button:hover:enabled {
   background: var(--atlas-accent-wash);
