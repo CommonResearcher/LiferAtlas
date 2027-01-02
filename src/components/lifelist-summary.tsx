@@ -166,6 +166,9 @@ export function LifeListSummary({
   const [mobileApp, setMobileApp] = useState(false);
   const [query, setQuery] = useState("");
   const [country, setCountry] = useState(initialNav.country);
+  const [routeRange, setRouteRange] = useState<{ start: string; end: string } | null>(null);
+  const [rangeDraft, setRangeDraft] = useState({ start: "", end: "" });
+  const [editingRange, setEditingRange] = useState(false);
   const [year, setYear] = useState(initialNav.year);
   const [stickerDict, setStickerDict] = useState<StickerDict | null>(null);
   const [listCountryFreq, setListCountryFreq] = useState<CountryFrequencyData | null | undefined>(null);
@@ -816,18 +819,26 @@ export function LifeListSummary({
     return list.sort((a, b) => a.label.localeCompare(b.label, lang));
   }, [tab, regionQuery, guideRegions, countrySpeciesMap, lang]);
 
-  const filteredRouteChecklistsCount = useMemo(() => {
-    const src = lifeList.checklists ?? [];
-    if (!effectiveCountry && !effectiveYear) return src.length;
-    return src.filter(c => {
-      if (effectiveYear && !matchesSelectedYears(c.date, effectiveYear)) return false;
-      if (effectiveCountry && (c.cc || "").toUpperCase() !== effectiveCountry) return false;
-      return true;
-    }).length;
-  }, [lifeList.checklists, effectiveCountry, effectiveYear]);
+  const range = tab === "routes" ? routeRange : null;
+  const selectRouteVisits = useCallback((dates: typeof routeRange) => {
+    if (tab !== "routes") return [];
+    return (lifeList.checklists ?? []).filter(c => {
+      if (effectiveCountry && c.cc?.toUpperCase() !== effectiveCountry) return false;
+      if (dates) return c.date >= dates.start && c.date <= dates.end;
+      return !effectiveYear || matchesSelectedYears(c.date, effectiveYear);
+    });
+  }, [lifeList.checklists, effectiveCountry, effectiveYear, tab]);
+  const routeVisits = useMemo(() => selectRouteVisits(range), [selectRouteVisits, range]);
+  const filteredRouteChecklistsCount = routeVisits.length;
+  const choosingDates = tab === "routes" && editingRange;
+  const validDates = !!rangeDraft.start && !!rangeDraft.end && rangeDraft.start <= rangeDraft.end;
+  const draftCount = useMemo(() => {
+    if (!yearModalOpen || (choosingDates && !validDates)) return 0;
+    return selectRouteVisits(choosingDates ? rangeDraft : null).length;
+  }, [yearModalOpen, choosingDates, validDates, selectRouteVisits, rangeDraft]);
 
-  const activeYearFullLabel = formatYearSelection(effectiveYear, isKo);
-  const activeYearCompactLabel = formatYearSelection(effectiveYear, isKo, { compact: true });
+  const activeYearFullLabel = range ? `${range.start} – ${range.end}` : formatYearSelection(effectiveYear, isKo);
+  const activeYearCompactLabel = range ? L("지정 기간", "Date range") : formatYearSelection(effectiveYear, isKo, { compact: true });
 
   const filterLabel = [activeCountryLabel, effectiveYear ? activeYearFullLabel : ""]
     .filter(Boolean)
@@ -856,15 +867,19 @@ export function LifeListSummary({
           <button
             type="button"
             className="toolbar-filter-btn toolbar-filter-year"
-            aria-label={L("연도 선택", "Select year")}
+            aria-label={tab === "routes" ? L("연도 및 기간 선택", "Select years or date range") : L("연도 선택", "Select year")}
             aria-haspopup="dialog"
             aria-expanded={yearModalOpen}
-            data-filtered={effectiveYear ? "true" : undefined}
+            data-filtered={range || effectiveYear ? "true" : undefined}
             title={`${L("연도", "Year")}: ${activeYearFullLabel}`}
-            onClick={() => setYearModalOpen(true)}
+            onClick={() => {
+              setEditingRange(!!range);
+              setRangeDraft(range ?? { start: "", end: "" });
+              setYearModalOpen(true);
+            }}
           >
             <span className="year-label-full">
-              {activeYearCompactLabel}
+              {range ? activeYearFullLabel : activeYearCompactLabel}
             </span>
             <span className="year-label-short">{activeYearCompactLabel}</span>
             {tab === "routes" && <ChevronDown size={13} style={{ flexShrink: 0 }} aria-hidden="true" />}
@@ -1069,9 +1084,10 @@ export function LifeListSummary({
           <Suspense fallback={<p className="sticker-loading">{L("경로 준비 중…", "Loading routes…")}</p>}>
             <LifeListRoutes
               checklists={lifeList.checklists}
+              filteredChecklists={routeVisits}
               isFullExport={lifeList.isFullExport}
               country={effectiveCountry}
-              year={effectiveYear}
+              year={range ? `${range.start}_${range.end}` : effectiveYear}
               onUploadFile={onUploadFile}
             />
           </Suspense>
@@ -1479,7 +1495,7 @@ export function LifeListSummary({
           <>
             <header className="map-family-dialog-head">
               <div className="min-w-0">
-                <h2>{L("연도 선택", "Select Years")}</h2>
+                <h2>{tab === "routes" ? L("연도 및 기간 선택", "Years and date range") : L("연도 선택", "Select Years")}</h2>
                 <small>
                   {isKo
                     ? `현재: ${activeYearFullLabel} · ${tab === "routes" ? `체크리스트 ${filteredRouteChecklistsCount.toLocaleString()}개` : `${scopedSpecies.length}종`}`
@@ -1497,54 +1513,82 @@ export function LifeListSummary({
             </header>
 
             <div className="filter-picker-scroll">
-              <div className="filter-picker-grid filter-picker-grid-year" role="group" aria-label={L("연도 목록 (복수 선택 가능)", "Year list (multi-select)")}>
-                <button
-                  type="button"
-                  role="checkbox"
-                  aria-checked={!effectiveYear}
-                  className={!effectiveYear ? "filter-picker-card is-selected" : "filter-picker-card"}
-                  onClick={() => handleYearChange("")}
-                >
-                  <span className="family-filter-check" aria-hidden="true">
-                    {!effectiveYear && <Check size={11} strokeWidth={3} />}
-                  </span>
-                  <strong className="filter-picker-label">{L("전체 기간", "All Years")}</strong>
-                  <small className="filter-picker-count">
-                    {tab === "routes" ? yearOptions.reduce((total, [, n]) => total + n, 0) : isKo ? `${activeSpecies.length}종` : `${activeSpecies.length} species`}
-                  </small>
-                </button>
+              {tab === "routes" && (
+                <div className="route-period-mode">
+                  <button type="button" aria-pressed={!editingRange} onClick={() => setEditingRange(false)}>{L("연도 선택", "Years")}</button>
+                  <button type="button" aria-pressed={editingRange} onClick={() => setEditingRange(true)}>{L("기간 설정", "Date range")}</button>
+                </div>
+              )}
+              {choosingDates ? (
+                <div className="route-period-inputs">
+                  <label>{L("시작일", "Start date")}
+                    <input type="date" required value={rangeDraft.start}
+                      onChange={e => setRangeDraft({ ...rangeDraft, start: e.target.value })} />
+                  </label>
+                  <label>{L("종료일", "End date")}
+                    <input type="date" required value={rangeDraft.end}
+                      onChange={e => setRangeDraft({ ...rangeDraft, end: e.target.value })} />
+                  </label>
+                  <small role="status">{rangeDraft.start && rangeDraft.end && !validDates
+                    ? L("종료일은 시작일과 같거나 늦어야 합니다.", "End date must be on or after the start date.")
+                    : validDates && !draftCount
+                      ? L("선택한 기간에 체크리스트가 없습니다.", "No checklists in this date range.")
+                      : L("시작일과 종료일을 모두 포함합니다.", "Both dates are included.")}</small>
+                </div>
+              ) : (
+                <div className="filter-picker-grid filter-picker-grid-year" role="group" aria-label={L("연도 목록 (복수 선택 가능)", "Year list (multi-select)")}>
+                  <button
+                    type="button"
+                    role="checkbox"
+                    aria-checked={!effectiveYear}
+                    className={!effectiveYear ? "filter-picker-card is-selected" : "filter-picker-card"}
+                    onClick={() => handleYearChange("")}
+                  >
+                    <span className="family-filter-check" aria-hidden="true">
+                      {!effectiveYear && <Check size={11} strokeWidth={3} />}
+                    </span>
+                    <strong className="filter-picker-label">{L("전체 기간", "All Years")}</strong>
+                    <small className="filter-picker-count">
+                      {tab === "routes" ? yearOptions.reduce((total, [, n]) => total + n, 0) : isKo ? `${activeSpecies.length}종` : `${activeSpecies.length} species`}
+                    </small>
+                  </button>
 
-                {yearOptions.map(([y, cnt]) => {
-                  const selected = selectedYearList.includes(y);
-                  return (
-                    <button
-                      key={y}
-                      type="button"
-                      role="checkbox"
-                      aria-checked={selected}
-                      className={selected ? "filter-picker-card is-selected" : "filter-picker-card"}
-                      onClick={() => toggleYearOption(y)}
-                    >
-                      <span className="family-filter-check" aria-hidden="true">
-                        {selected && <Check size={11} strokeWidth={3} />}
-                      </span>
-                      <strong className="filter-picker-label">{isKo ? `${y}년` : y}</strong>
-                      <small className="filter-picker-count">{tab === "routes" ? cnt : isKo ? `${cnt}종` : `${cnt} species`}</small>
-                    </button>
-                  );
-                })}
-              </div>
+                  {yearOptions.map(([y, cnt]) => {
+                    const selected = selectedYearList.includes(y);
+                    return (
+                      <button
+                        key={y}
+                        type="button"
+                        role="checkbox"
+                        aria-checked={selected}
+                        className={selected ? "filter-picker-card is-selected" : "filter-picker-card"}
+                        onClick={() => toggleYearOption(y)}
+                      >
+                        <span className="family-filter-check" aria-hidden="true">
+                          {selected && <Check size={11} strokeWidth={3} />}
+                        </span>
+                        <strong className="filter-picker-label">{isKo ? `${y}년` : y}</strong>
+                        <small className="filter-picker-count">{tab === "routes" ? cnt : isKo ? `${cnt}종` : `${cnt} species`}</small>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
 
             <footer className="map-family-dialog-foot">
               <button
                 type="button"
                 className="primary"
-                onClick={() => setYearModalOpen(false)}
+                disabled={choosingDates && (!validDates || !draftCount)}
+                onClick={() => {
+                  if (tab === "routes") setRouteRange(choosingDates ? rangeDraft : null);
+                  setYearModalOpen(false);
+                }}
               >
                 {isKo
-                  ? `확인 (${tab === "routes" ? `${filteredRouteChecklistsCount.toLocaleString()}개` : `${scopedSpecies.length}종`})`
-                  : `Apply (${tab === "routes" ? filteredRouteChecklistsCount.toLocaleString() : scopedSpecies.length})`}
+                  ? `확인 (${tab === "routes" ? `${draftCount.toLocaleString()}개` : `${scopedSpecies.length}종`})`
+                  : `Apply (${tab === "routes" ? draftCount.toLocaleString() : scopedSpecies.length})`}
               </button>
             </footer>
           </>
