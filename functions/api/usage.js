@@ -1,6 +1,6 @@
 const events = new Set([
   "guide", "list", "stickers", "map", "routes", "timeline", "settings",
-  "route_preview", "route_editor", "route_save",
+  "route_preview", "route_editor", "route_save", "route_generate", "route_share",
 ]);
 
 export const schema = `CREATE TABLE IF NOT EXISTS usage_daily (

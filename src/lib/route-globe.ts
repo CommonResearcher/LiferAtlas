@@ -67,7 +67,6 @@ export type GlobeArcItem = {
   isFinale?: boolean;
   isSelected?: boolean;
   showHead?: boolean;
-  cacheKey?: string;
 };
 
 export type DetailPatch = {
@@ -417,20 +416,24 @@ export class GlobeTileStore {
 
     void (async () => {
       try {
-        // Immediate z=2 base (16 tiles -> 1024x1024)
+        // Immediate z=2 base (16 tiles -> 1024x1024), painting progressively so the globe never stalls blank
         const nFast = Math.pow(2, zFast);
+        let fastDone = 0;
         const fastTasks: (() => Promise<void>)[] = [];
         for (let ty = 0; ty < nFast; ty++) {
           for (let tx = 0; tx < nFast; tx++) {
             fastTasks.push(async () => {
               await this.fetchTile(mapStyle, zFast, tx, ty);
+              fastDone++;
+              if (fastDone === 4 && !this.disposed && this.loadingBaseKey === key) {
+                if (this.composeBase(mapStyle, zFast, 1024) > 0) onUpdate();
+              }
             });
           }
         }
         await runWithConcurrency(fastTasks, 12);
         if (this.disposed || this.loadingBaseKey !== key) return;
-        this.composeBase(mapStyle, zFast, 1024);
-        onUpdate();
+        if (this.composeBase(mapStyle, zFast, 1024) > 0) onUpdate();
 
         // Upgrade to z=3 base (64 tiles -> 2048x2048)
         if (zHi > zFast) {
@@ -1071,9 +1074,8 @@ export class GlobeRenderer {
   }
 
   private getArcPoints(arc: GlobeArcItem): Vec3[] {
-    const key =
-      arc.cacheKey ??
-      `${arc.fromLat.toFixed(4)},${arc.fromLon.toFixed(4)}|${arc.toLat.toFixed(4)},${arc.toLon.toFixed(4)}|${arc.isAir ? 1 : 0}`;
+    // Inserting a stop can change the origin without changing the event ID.
+    const key = `${arc.fromLat},${arc.fromLon}|${arc.toLat},${arc.toLon}|${arc.isAir}`;
     const hit = this.arcCache.get(key);
     if (hit) return hit;
     const pts = buildGlobeArc3D(arc.fromLat, arc.fromLon, arc.toLat, arc.toLon, arc.isAir);
@@ -1443,7 +1445,6 @@ export function buildGlobeFrameDataFromPlan(
       liveDistanceKm += done ? te.ev.distKm : te.ev.distKm * eased;
       arcs.push({
         id: te.ev.id,
-        cacheKey: te.ev.id,
         fromLat: te.ev.from.lat,
         fromLon: te.ev.from.lon,
         toLat: te.ev.to.lat,
@@ -1501,7 +1502,6 @@ export function buildStaticGlobeFrameData(
     if (ev.kind !== "arc" || ev.coords.length < 2) continue;
     arcs.push({
       id: ev.id,
-      cacheKey: ev.id,
       fromLat: ev.from.lat,
       fromLon: ev.from.lon,
       toLat: ev.to.lat,

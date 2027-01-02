@@ -29,6 +29,8 @@ export type LifeListEntry = {
 };
 
 export type ChecklistVisit = {
+  mediaIds?: string[];
+  mediaSpecies?: Record<string, { name?: string; sci?: string }>;
   hasMedia?: boolean; // Undefined for older imports and exports without ML catalog numbers.
   subId: string;
   date: string;         // YYYY-MM-DD
@@ -305,6 +307,8 @@ export function parseEbirdLifeListCsv(text: string): {
   };
   const locCoords = new Map<string, { lat: number; lon: number }>();
   type ChecklistBucket = {
+    mediaIds?: Set<string>;
+    mediaSpecies?: Record<string, { name?: string; sci?: string }>;
     hasMedia?: boolean;
     subId: string;
     date: string;
@@ -392,8 +396,22 @@ export function parseEbirdLifeListCsv(text: string): {
         if (bucket.durationMin == null && durIdx >= 0) bucket.durationMin = parsePositiveNumber(r[durIdx]);
         if (bucket.distanceKm == null && distIdx >= 0) bucket.distanceKm = parsePositiveNumber(r[distIdx]);
       }
-      if (mediaIdx >= 0 && !bucket.hasMedia) {
-        bucket.hasMedia = rowMediaIds.length > 0;
+      if (mediaIdx >= 0) {
+        bucket.hasMedia ||= rowMediaIds.length > 0;
+        if (rowMediaIds.length > 0) {
+          const spNorm = (rawSci0 || rawName0) ? normalizeSpeciesNames(rawName0, rawSci0, true) : null;
+          const spName = spNorm?.name || rawName0 || undefined;
+          const spSci = spNorm?.sci || rawSci0 || undefined;
+          for (const id of rowMediaIds) {
+            (bucket.mediaIds ??= new Set()).add(id);
+            if (spName || spSci) {
+              (bucket.mediaSpecies ??= {})[id] ??= {
+                ...(spName ? { name: spName } : {}),
+                ...(spSci ? { sci: spSci } : {}),
+              };
+            }
+          }
+        }
       }
       if (rawSci0 || rawName0) {
         const obsCountRaw = obsCountIdx >= 0 ? (r[obsCountIdx] ?? "").trim() : "";
@@ -589,6 +607,8 @@ export function parseEbirdLifeListCsv(text: string): {
           return {
             subId: b.subId,
             hasMedia: b.hasMedia,
+            ...(b.mediaIds ? { mediaIds: [...b.mediaIds] } : {}),
+            ...(b.mediaSpecies ? { mediaSpecies: b.mediaSpecies } : {}),
             date: b.date,
             ...(b.time ? { time: b.time } : {}),
             loc: b.loc,

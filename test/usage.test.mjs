@@ -27,5 +27,9 @@ test("Only daily country and action totals are retained", async () => {
   assert.deepEqual(rows.map(r=>Object.values(r)),[
     [day,"KR","route_save",1],[day,"KR","routes",2],[day,"US","route_save",1],[day,"XX","route_save",1],
   ]);
+  for (const event of ["route_generate", "route_share"]) {
+    assert.equal(await call(event, "KR"), 204);
+    assert.equal(sqlite.prepare("SELECT count FROM usage_daily WHERE event=? AND country='KR'").get(event).count, 1);
+  }
   sqlite.close();
 });

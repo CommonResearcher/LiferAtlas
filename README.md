@@ -78,6 +78,13 @@ ORDER BY day DESC, event, count DESC;
 - 날짜는 한국 시간, 국가는 접속 국가 코드입니다. 국가를 알 수 없으면 `XX`로 집계합니다.
 - 주 탭은 도감 `guide`, 목록 `list`, 포스터 `stickers`, 지도 `map`, 경로 `routes`, 타임라인 `timeline`입니다. 설정 열기는 `settings`입니다.
 - 모바일의 경로 미리보기 `route_preview`와 목록 편집 `route_editor`는 주 탭과 따로 셉니다. 처음 표시한 탭과 이후 탭 전환을 포함하며 새로고침도 새 진입입니다.
-- `route_save`는 경로 영상 저장 버튼을 누른 횟수입니다. 취소나 실패도 포함합니다. 고유 사용자 수 또는 저장 완료 수를 나타내지 않습니다.
+- `route_generate`는 경로 영상 생성을 시작하는 공유 버튼, `route_save`는 완성된 영상의 기기 저장 버튼, `route_share`는 기기 공유창을 여는 공유 버튼의 클릭 수입니다. 취소와 실패도 포함하며 실제 앱 선택이나 게시 완료는 확인하지 않습니다.
+- v0.1.35까지의 `route_save`는 기존 영상 저장 버튼으로 영상 생성을 시작한 횟수입니다.
 - 앱은 통계 테이블에 위 네 항목만 보관합니다. 요청 누락이나 반복 요청에 따라 집계에 오차가 있을 수 있습니다.
 - 로컬 Vite 서버에서는 Node.js 22.13 이상으로 실행하며 `.wrangler/usage-local.sqlite`에 테스트 건수만 저장합니다. 로컬 국가는 항상 `XX`입니다. `node --test test/usage.test.mjs`로 집계를 확인합니다.
+
+### 경로에 장소와 사진 추가
+
+- 공항 검색은 [OurAirports](https://ourairports.com/data/) 공개 데이터에서 추린 IATA 코드, 좌표와 도시를 사용합니다. 공항 파일은 공항 검색을 열 때 불러옵니다.
+- 장소 검색은 먼저 브라우저의 체크리스트에서 찾습니다. 검색 버튼을 누르면 입력한 검색어를 [Photon](https://photon.komoot.io/)에 보내 [OpenStreetMap](https://www.openstreetmap.org/copyright) 장소를 찾습니다.
+- 사진을 여러 장 고르면 자동으로 배치합니다. 일정의 사진을 누르면 사진과 캡션을 다시 편집할 수 있습니다.

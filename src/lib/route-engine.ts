@@ -12,7 +12,10 @@ export type RoutePoint = {
   regionKey?: string;
 };
 
-export type CustomStopKind = "stay" | "waypoint" | "home";
+export type CustomStopKind = "stay" | "waypoint" | "home" | "airport";
+
+// Keep the insertion tied to the visit even when a different period is selected.
+export const beforeVisitKey = (stopId: string) => `before:${stopId}`;
 
 export type CustomStop = {
   id: string;
@@ -21,29 +24,73 @@ export type CustomStop = {
   label: string;
   lat: number;
   lon: number;
+  hidden?: boolean;
 };
+
+// Keep a flat list so removing a custom point never removes the points added after it.
+export function insertCustomPoint(points: CustomStop[], point: CustomStop): CustomStop[] {
+  const index = points.findIndex(p => p.id === point.afterStopId);
+  if (index < 0) return [...points, point];
+  const key = points[index].afterStopId;
+  const next = points.slice();
+  next.splice(key.startsWith("before:") ? index : index + 1, 0, { ...point, afterStopId: key });
+  return next;
+}
+
+export type RoutePhotoItem = {
+  photoId: string;
+  caption?: string;
+};
+
+export type RoutePhotoLayout = "single" | "collage";
 
 export type RoutePhotoCue = {
   id: string;
   afterStopId: string;
   mode: "show" | "hide";
+  layout?: RoutePhotoLayout;
   photoId?: string;
   caption?: string;
+  items?: RoutePhotoItem[];
 };
 
 export type ActiveRoutePhoto = {
   cueId: string;
   photoId: string;
   caption?: string;
+  items?: RoutePhotoItem[];
 };
 
+export function photoCueItems(cue?: RoutePhotoCue | null): RoutePhotoItem[] {
+  if (!cue || cue.mode !== "show") return [];
+  if (Array.isArray(cue.items) && cue.items.length > 0) {
+    return cue.items.filter(item => typeof item.photoId === "string" && item.photoId.length > 0);
+  }
+  return cue.photoId ? [{ photoId: cue.photoId, caption: cue.caption }] : [];
+}
+
+export function photoCueIds(cue?: RoutePhotoCue | null): string[] {
+  const ids = new Set<string>();
+  if (!cue) return [];
+  if (cue.photoId) ids.add(cue.photoId);
+  for (const item of cue.items ?? []) {
+    if (item.photoId) ids.add(item.photoId);
+  }
+  return [...ids];
+}
+
 export type TransitionOverride = "stay" | "home";
+
+export const ROUTE_GROUP_SPEED_MIN = 0.1;
+export const ROUTE_GROUP_SPEED_MAX = 5;
 
 export type RouteEdits = {
   home: RoutePoint | null;
   startFromHome: boolean | null; // null = auto (true if first stop is KR, false if overseas like Antarctica)
   endAtHome: boolean;
   transitionOverrides: Record<string, TransitionOverride>;
+  groupColors?: Record<string, string>;
+  groupSpeeds?: Record<string, number>;
   customStops: CustomStop[];
   photoCues?: RoutePhotoCue[];
   hiddenSubIds: string[];
@@ -64,54 +111,127 @@ export function defaultRouteEdits(): RouteEdits {
   };
 }
 
+const VALID_CUSTOM_KINDS = new Set<CustomStopKind>(["stay", "waypoint", "home", "airport"]);
+
+export function sanitizeRouteEdits(raw: unknown): RouteEdits {
+  const base = defaultRouteEdits();
+  if (!raw || typeof raw !== "object") return base;
+  const p = raw as Partial<RouteEdits>;
+  const transitionOverrides: Record<string, TransitionOverride> = {};
+  if (p.transitionOverrides && typeof p.transitionOverrides === "object") {
+    for (const [key, val] of Object.entries(p.transitionOverrides)) {
+      if (val === "stay" || val === "home") transitionOverrides[key] = val;
+    }
+  }
+  const groupColors: Record<string, string> = {};
+  if (p.groupColors && typeof p.groupColors === "object") {
+    for (const [key, val] of Object.entries(p.groupColors)) {
+      if (typeof val === "string" && /^#[0-9a-f]{6}$/i.test(val.trim())) {
+        groupColors[key] = val.trim().toLowerCase();
+      }
+    }
+  }
+  const groupSpeeds: Record<string, number> = {};
+  if (p.groupSpeeds && typeof p.groupSpeeds === "object") {
+    for (const [key, val] of Object.entries(p.groupSpeeds)) {
+      if (typeof val === "number" && Number.isFinite(val)) {
+        const clamped = Math.round(Math.max(ROUTE_GROUP_SPEED_MIN, Math.min(ROUTE_GROUP_SPEED_MAX, val)) * 100) / 100;
+        if (Math.abs(clamped - 1) >= 0.005) groupSpeeds[key] = clamped;
+      }
+    }
+  }
+  return {
+    home:
+      p.home &&
+      typeof p.home.lat === "number" &&
+      Number.isFinite(p.home.lat) &&
+      typeof p.home.lon === "number" &&
+      Number.isFinite(p.home.lon)
+        ? {
+            label: typeof p.home.label === "string" && p.home.label.trim() ? p.home.label : "시작점",
+            lat: p.home.lat,
+            lon: p.home.lon,
+            ...(typeof p.home.regionKey === "string" && p.home.regionKey.trim()
+              ? { regionKey: p.home.regionKey.trim() }
+              : {}),
+          }
+        : null,
+    startFromHome: typeof p.startFromHome === "boolean" ? p.startFromHome : null,
+    endAtHome: typeof p.endAtHome === "boolean" ? p.endAtHome : true,
+    transitionOverrides,
+    ...(Object.keys(groupColors).length ? { groupColors } : {}),
+    ...(Object.keys(groupSpeeds).length ? { groupSpeeds } : {}),
+    customStops: Array.isArray(p.customStops)
+      ? p.customStops
+          .filter(
+            (s): s is CustomStop =>
+              Boolean(s) &&
+              typeof s.id === "string" &&
+              typeof s.afterStopId === "string" &&
+              typeof s.lat === "number" &&
+              Number.isFinite(s.lat) &&
+              typeof s.lon === "number" &&
+              Number.isFinite(s.lon),
+          )
+          .map(s => ({
+            id: s.id,
+            afterStopId: s.afterStopId,
+            kind: VALID_CUSTOM_KINDS.has(s.kind) ? s.kind : "waypoint",
+            label: typeof s.label === "string" ? s.label : "",
+            lat: s.lat,
+            lon: s.lon,
+            ...(s.hidden ? { hidden: true } : {}),
+          }))
+      : [],
+    photoCues: Array.isArray(p.photoCues)
+      ? p.photoCues
+          .filter(
+            (c): c is RoutePhotoCue =>
+              Boolean(c) &&
+              typeof c.id === "string" &&
+              typeof c.afterStopId === "string" &&
+              (c.mode === "show" || c.mode === "hide"),
+          )
+          .map(c => {
+            const rawItems = Array.isArray(c.items)
+              ? c.items
+                  .filter(
+                    (item): item is RoutePhotoItem =>
+                      Boolean(item) && typeof item.photoId === "string" && item.photoId.length > 0,
+                  )
+                  .slice(0, 4)
+                  .map(item => ({
+                    photoId: item.photoId,
+                    ...(typeof item.caption === "string" && item.caption.trim() ? { caption: item.caption.trim() } : {}),
+                  }))
+              : undefined;
+            const items = rawItems && rawItems.length > 0 ? rawItems : undefined;
+            const layout: RoutePhotoLayout | undefined =
+              c.layout === "collage" || c.layout === "single" ? c.layout : undefined;
+            return {
+              id: c.id,
+              afterStopId: c.afterStopId,
+              mode: c.mode,
+              ...(layout ? { layout } : {}),
+              ...(typeof c.photoId === "string" && c.photoId ? { photoId: c.photoId } : {}),
+              ...(typeof c.caption === "string" && c.caption.trim() ? { caption: c.caption.trim() } : {}),
+              ...(items ? { items } : {}),
+            };
+          })
+      : [],
+    hiddenSubIds: Array.isArray(p.hiddenSubIds)
+      ? [...new Set(p.hiddenSubIds.filter((id): id is string => typeof id === "string" && id.length > 0))]
+      : [],
+  };
+}
+
 export function loadRouteEdits(): RouteEdits {
   const base = defaultRouteEdits();
   if (typeof window === "undefined") return base;
   try {
     const raw = localStorage.getItem(ROUTE_EDITS_KEY_V2);
     if (raw) {
-      const p = JSON.parse(raw) as Partial<RouteEdits>;
-      if (p && typeof p === "object") {
-        return {
-          home:
-            p.home && typeof p.home.lat === "number" && typeof p.home.lon === "number"
-              ? {
-                  label: typeof p.home.label === "string" && p.home.label.trim() ? p.home.label : "시작점",
-                  lat: p.home.lat,
-                  lon: p.home.lon,
-                  ...(typeof p.home.regionKey === "string" && p.home.regionKey.trim()
-                    ? { regionKey: p.home.regionKey.trim() }
-                    : {}),
-                }
-              : null,
-          startFromHome: typeof p.startFromHome === "boolean" ? p.startFromHome : null,
-          endAtHome: typeof p.endAtHome === "boolean" ? p.endAtHome : true,
-          transitionOverrides:
-            p.transitionOverrides && typeof p.transitionOverrides === "object" ? p.transitionOverrides : {},
-          customStops: Array.isArray(p.customStops)
-            ? p.customStops.filter(
-                (s): s is CustomStop =>
-                  Boolean(s) &&
-                  typeof s.id === "string" &&
-                  typeof s.afterStopId === "string" &&
-                  typeof s.lat === "number" &&
-                  typeof s.lon === "number",
-              )
-            : [],
-          photoCues: Array.isArray(p.photoCues)
-            ? p.photoCues.filter(
-                (c): c is RoutePhotoCue =>
-                  Boolean(c) &&
-                  typeof c.id === "string" &&
-                  typeof c.afterStopId === "string" &&
-                  (c.mode === "show" || c.mode === "hide"),
-              )
-            : [],
-          hiddenSubIds: Array.isArray(p.hiddenSubIds)
-            ? [...new Set(p.hiddenSubIds.filter((id): id is string => typeof id === "string" && id.length > 0))]
-            : [],
-        };
-      }
+      return sanitizeRouteEdits(JSON.parse(raw));
     }
     // Migrate home location from v1 if present
     const rawV1 = localStorage.getItem(ROUTE_EDITS_KEY_V1);
@@ -172,6 +292,7 @@ export type StoryNode = {
   lat: number;
   lon: number;
   color?: string;
+  speed?: number;
   tripIndex?: number;
   stop?: VisitStop;
   customStop?: CustomStop;
@@ -193,6 +314,7 @@ export type RouteEvent = {
   endDate?: string;
   tripIndex: number;
   color: string;
+  speed?: number;
   label: string;
   subtitle?: string;
   from: { lat: number; lon: number; label: string };
@@ -533,93 +655,19 @@ export function buildRouteStory(
   const monthOptions = [...monthCounts.entries()].sort((a, b) => a[0].localeCompare(b[0]));
 
   const hiddenSet = new Set(edits.hiddenSubIds ?? []);
-  const activeLocalized: Localized[] = [];
-  const hiddenLocalized: Localized[] = [];
-  for (const item of localized) {
-    if (hiddenSet.has(item.visit.subId)) hiddenLocalized.push(item);
-    else activeLocalized.push(item);
-  }
-
-  // Group hidden checklists by consecutive (date, regionKey) so they stay visible for restore
-  const hiddenNodes: StoryNode[] = [];
-  let hSpecies = new Set<string>();
-  let hDates = new Set<string>();
-  const flushHidden = () => {
-    const cur = hiddenNodes[hiddenNodes.length - 1]?.stop;
-    if (!cur) return;
-    cur.speciesKeys = [...hSpecies];
-    cur.speciesCount = hSpecies.size;
-    cur.stayDays = Math.max(1, hDates.size);
-  };
-  for (const item of hiddenLocalized) {
-    const { visit, region } = item;
-    const prevNode = hiddenNodes[hiddenNodes.length - 1];
-    const prev = prevNode?.stop;
-    if (prev && prev.regionKey === region.regionKey && prev.endDate === visit.date) {
-      prev.endDate = visit.date;
-      prev.checklistCount += 1;
-      prev.subIds.push(visit.subId);
-      hDates.add(visit.date);
-      for (const k of visit.speciesKeys ?? []) hSpecies.add(k);
-    } else {
-      if (prev) flushHidden();
-      hSpecies = new Set(visit.speciesKeys ?? []);
-      hDates = new Set([visit.date]);
-      const hs: VisitStop = {
-        id: `hidden:${visit.subId}`,
-        regionKey: region.regionKey,
-        cc: region.cc,
-        countryLabel: region.countryLabel,
-        label: region.label,
-        lat: region.lat,
-        lon: region.lon,
-        isKorea: region.isKorea,
-        isHomeRegion: isHomeArea(region, item.lat, item.lon),
-        isJeju: region.isJeju,
-        isOverseas: region.isOverseas,
-        startDate: visit.date,
-        endDate: visit.date,
-        stayDays: 1,
-        checklistCount: 1,
-        speciesKeys: [],
-        speciesCount: visit.speciesCount,
-        subIds: [visit.subId],
-      };
-      hiddenNodes.push({
-        id: `node:hidden:${visit.subId}`,
-        kind: "hidden",
-        label: hs.label,
-        lat: hs.lat,
-        lon: hs.lon,
-        stop: hs,
-      });
-    }
-  }
-  flushHidden();
-
-  if (!activeLocalized.length) {
-    return {
-      stops: [],
-      nodes: hiddenNodes,
-      events: [],
-      skippedNoCoords,
-      stats: { totalSpecies: 0, totalChecklists: 0, totalDistanceKm: 0, koreaSpecies: 0, koreaRegions: [], overseasCountries: [], countryStats: {} },
-      monthOptions,
-      firstIsOverseas: false,
-    };
-  }
-
-  // Merge consecutive active checklists into VisitStops
+  // Keep hidden visits in chronological order until their attached points have
+  // been placed. Hiding a checklist must not hide custom stops at that boundary.
+  // Merge consecutive checklists into VisitStops
   // - Korea (incl. Seoul): same day + same regionKey (or detailed 2.5km/1.0km)
   // - Overseas: 1.5km (detailed) / 25km (summary) within 1 day
-  const stops: VisitStop[] = [];
+  const orderedStops: VisitStop[] = [];
   let activeSpecies = new Set<string>();
   let activeDates = new Set<string>();
   let activeLatSum = 0;
   let activeLonSum = 0;
 
   const flushStop = () => {
-    const cur = stops[stops.length - 1];
+    const cur = orderedStops[orderedStops.length - 1];
     if (!cur) return;
     cur.speciesKeys = [...activeSpecies];
     cur.speciesCount = activeSpecies.size;
@@ -632,14 +680,14 @@ export function buildRouteStory(
     }
   };
 
-  for (const item of activeLocalized) {
+  for (const item of localized) {
     const { visit, region } = item;
     const itemIsHome = isHomeArea(region, item.lat, item.lon);
-    const prev = stops[stops.length - 1];
+    const prev = orderedStops[orderedStops.length - 1];
     const visitKeys = visit.speciesKeys ?? [];
 
     let canMerge = false;
-    if (prev && prev.endDate === visit.date) {
+    if (prev && prev.endDate === visit.date && hiddenSet.has(prev.subIds[0]) === hiddenSet.has(visit.subId)) {
       const dist = haversineKm(prev.lat, prev.lon, region.lat, region.lon);
       if (itemIsHome && prev.isHomeRegion) {
         // Group same-day visits inside the user's home region cleanly into one stats-only entry
@@ -670,7 +718,7 @@ export function buildRouteStory(
       activeDates = new Set([visit.date]);
       activeLatSum = region.lat;
       activeLonSum = region.lon;
-      stops.push({
+      orderedStops.push({
         id: `stop:${visit.subId}`,
         regionKey: region.regionKey,
         cc: region.cc,
@@ -694,11 +742,13 @@ export function buildRouteStory(
   }
   flushStop();
 
-  const firstIsOverseas = stops[0].isOverseas;
+  const stops = orderedStops.filter(stop => !hiddenSet.has(stop.subIds[0]));
+  const firstIsOverseas = stops[0]?.isOverseas ?? false;
   const customByAfter = new Map<string, CustomStop[]>();
   for (const cs of edits.customStops) {
     const arr = customByAfter.get(cs.afterStopId) ?? [];
-    arr.push(cs);
+    if (cs.afterStopId.startsWith("before:")) arr.unshift(cs);
+    else arr.push(cs);
     customByAfter.set(cs.afterStopId, arr);
   }
   const photoCueByAfter = new Map<string, RoutePhotoCue>();
@@ -838,24 +888,290 @@ export function buildRouteStory(
     anchorIsOverseas = false;
   }
 
-  for (let i = 0; i < stops.length; i++) {
-    const stop = stops[i];
-    const customs = customByAfter.get(stop.id) ?? [];
-    const photoCue = photoCueByAfter.get(stop.id);
-    const nextStop = stops[i + 1];
-    const eventsStartIdx = events.length;
+  const applyPhoto = (point: { id: string; lat: number; lon: number }) => {
+    const photoCue = photoCueByAfter.get(point.id);
+    if (!photoCue) return;
+    const cueItems = photoCueItems(photoCue);
+    activePhoto =
+      photoCue.mode === "show" && cueItems.length > 0
+        ? {
+            cueId: photoCue.id,
+            photoId: cueItems[0].photoId,
+            caption: cueItems[0].caption,
+            ...(cueItems.length > 1 || photoCue.items ? { items: cueItems } : {}),
+          }
+        : null;
+    const captions = cueItems.map(item => item.caption?.trim()).filter((v): v is string => Boolean(v));
+    const nodeLabel =
+      photoCue.mode === "hide"
+        ? lang === "ko"
+          ? "사진 숨김"
+          : "Hide photo"
+        : photoCue.layout === "collage"
+          ? photoCue.caption?.trim() || (lang === "ko" ? "콜라주" : "Collage")
+          : captions.length > 0
+            ? captions.join(" · ")
+            : cueItems.length > 1
+              ? lang === "ko"
+                ? `사진 ${cueItems.length}장`
+                : `${cueItems.length} photos`
+              : lang === "ko"
+                ? "사진"
+                : "Photo";
+    nodes.push({
+      id: `photo:${photoCue.id}`,
+      kind: "photo",
+      lat: point.lat,
+      lon: point.lon,
+      label: nodeLabel,
+      color: curColor,
+      tripIndex,
+      photoCue,
+      afterStopId: point.id,
+    });
+  };
 
-    if (photoCue) {
-      if (photoCue.mode === "show" && photoCue.photoId) {
-        activePhoto = {
-          cueId: photoCue.id,
-          photoId: photoCue.photoId,
-          caption: photoCue.caption,
-        };
-      } else if (photoCue.mode === "hide") {
-        activePhoto = null;
+  // A custom point is an independent stop. A block boundary here changes the
+  // grouping without inventing a return flight to the user's home.
+  let previousPoint: StoryNode | undefined;
+  let skippedHiddenCustomIds: string[] = [];
+  const chainConnectedThroughHidden = (fromId: string, toId: string, hiddenIds: string[]): boolean => {
+    if (!hiddenIds.length) return false;
+    const chain = [fromId, ...hiddenIds, toId];
+    for (let k = 0; k < chain.length - 1; k++) {
+      if (edits.transitionOverrides[`${chain[k]}->${chain[k + 1]}`] !== "stay") return false;
+    }
+    return true;
+  };
+  const connectCustomBoundary = (id: string) => {
+    if (!previousPoint) {
+      skippedHiddenCustomIds = [];
+      return;
+    }
+    const previousId = previousPoint.customStop?.id ?? previousPoint.stop?.id;
+    const key = `${previousId}->${id}`;
+    const connected =
+      edits.transitionOverrides[key] === "stay" ||
+      (previousId ? chainConnectedThroughHidden(previousId, id, skippedHiddenCustomIds) : false);
+    skippedHiddenCustomIds = [];
+    if (connected) {
+      previousPoint.transitionKey = key;
+      previousPoint.isDefaultReturn = true;
+    } else {
+      nextTrip();
+    }
+  };
+
+  const hasVisibleCustom = (key: string) => Boolean(customByAfter.get(key)?.some(c => !c.hidden));
+
+  const appendCustomStops = (customs: CustomStop[], date: string): number => {
+    let visibleCount = 0;
+    let lastAnchorId = previousPoint?.customStop?.id ?? previousPoint?.stop?.id;
+    let inGroupChain = true;
+    for (const cs of customs) {
+      if (cs.hidden) {
+        const linkedToPrev: boolean =
+          inGroupChain &&
+          Boolean(lastAnchorId && edits.transitionOverrides[`${lastAnchorId}->${cs.id}`] === "stay");
+        nodes.push({
+          id: `node:hidden:${cs.id}`,
+          kind: "hidden",
+          label: cs.label,
+          lat: cs.lat,
+          lon: cs.lon,
+          customStop: cs,
+          afterStopId: cs.afterStopId,
+          ...(linkedToPrev ? { tripIndex, color: curColor } : {}),
+        });
+        skippedHiddenCustomIds.push(cs.id);
+        lastAnchorId = cs.id;
+        inGroupChain = linkedToPrev;
+        continue;
+      }
+      visibleCount++;
+      const fromAirport = previousPoint?.customStop?.kind === "airport";
+      connectCustomBoundary(cs.id);
+      // Attach any trailing hidden custom stops right before this visible custom stop if they were linked to it
+      let nextAnchorId = cs.id;
+      for (let ni = nodes.length - 1; ni >= 0; ni--) {
+        const prevHidden = nodes[ni];
+        if (prevHidden.kind !== "hidden" || !prevHidden.customStop) break;
+        if (prevHidden.tripIndex !== undefined) break;
+        if (edits.transitionOverrides[`${prevHidden.customStop.id}->${nextAnchorId}`] === "stay") {
+          prevHidden.tripIndex = tripIndex;
+          prevHidden.color = curColor;
+          nextAnchorId = prevHidden.customStop.id;
+        } else {
+          break;
+        }
+      }
+      const csId = `custom:${cs.id}`;
+      previousPoint = {
+        id: csId,
+        kind: "custom",
+        label: cs.label,
+        lat: cs.lat,
+        lon: cs.lon,
+        color: curColor,
+        tripIndex,
+        customStop: cs,
+        afterStopId: cs.afterStopId,
+      };
+      nodes.push(previousPoint);
+      applyPhoto(cs);
+      const start = events.length;
+      if (anchor && haversineKm(anchor.lat, anchor.lon, cs.lat, cs.lon) >= 0.2) {
+        // Camera tracking follows sceneRole, not the isAir drawing flag.
+        const flight = fromAirport || cs.kind === "airport";
+        const csRole: SceneRole = cs.kind === "home" && (flight || anchorIsOverseas)
+          ? "transit-back" : flight ? "transit-out" : anchorIsOverseas ? "overseas-local" : "korea";
+        pushArc(anchor, { lat: cs.lat, lon: cs.lon, label: cs.label }, {
+          id: `ev:cs:${cs.id}`,
+          date,
+          label: cs.label,
+          isAir: flight || csRole === "transit-back",
+          sceneRole: csRole,
+          storyNodeId: csId,
+        });
+      }
+      const point = { lat: cs.lat, lon: cs.lon, label: cs.label };
+      if (events.length === start && photoCueByAfter.has(cs.id)) {
+        events.push({ id: `ev:cs:${cs.id}`, kind: "overseas-stay", date, tripIndex, color: curColor,
+          label: cs.label, from: point, to: point, coords: [[cs.lat, toPacificLon(cs.lon)]],
+          isAir: false, distKm: 0, storyNodeId: csId });
+      }
+      if (events.length > start) events[start].activePhoto = activePhoto;
+      anchor = point;
+      lastAnchorId = cs.id;
+      inGroupChain = true;
+      if (cs.kind === "home") {
+        anchorIsOverseas = false;
+        resetOsTrip();
       }
     }
+    return visibleCount;
+  };
+
+  const defaultShouldReturnHome = (a: VisitStop, b: VisitStop): boolean => {
+    const gap = dayDiff(a.endDate, b.startDate);
+    if (a.isOverseas && b.isOverseas) return gap > 21;
+    if (a.isKorea && b.isKorea) {
+      const samePlaceConsecutive = !a.isHomeRegion && a.regionKey === b.regionKey && gap <= 1;
+      return a.endDate !== b.startDate && !samePlaceConsecutive;
+    }
+    return true;
+  };
+
+  const pairShouldReturnHome = (a: VisitStop, b: VisitStop): { doReturnHome: boolean; defaultReturn: boolean } => {
+    const key = `${a.id}->${b.id}`;
+    const ov = edits.transitionOverrides[key];
+    const def = defaultShouldReturnHome(a, b);
+    return { doReturnHome: ov === "home" ? true : ov === "stay" ? false : def, defaultReturn: def };
+  };
+
+  // Hidden visits still have a slot between live visits, including after the last one.
+  const gaps: StoryNode[][] = Array.from({ length: stops.length + 1 }, () => []);
+  let liveIndex = 0;
+  for (const stop of orderedStops) {
+    if (!hiddenSet.has(stop.subIds[0])) {
+      liveIndex++;
+      continue;
+    }
+    gaps[liveIndex].push({
+      id: `node:hidden:${stop.subIds[0]}`, kind: "hidden", label: stop.label, lat: stop.lat, lon: stop.lon, stop,
+    });
+  }
+  const hasCustomPoints = (node: StoryNode) => node.stop?.subIds.some(id =>
+    hasVisibleCustom(`stop:${id}`) || hasVisibleCustom(beforeVisitKey(`stop:${id}`)));
+
+  let prevLiveEndedTrip = false;
+  let prevEndedTripIndex = -1;
+  let prevEndedTripColor = "";
+
+  for (let i = 0; i <= stops.length; i++) {
+    const gapNodes = gaps[i];
+    if (gapNodes.length > 0) {
+      const prevLive = i > 0 ? stops[i - 1] : undefined;
+      const nextLive = i < stops.length ? stops[i] : undefined;
+      if (prevLive && nextLive && !prevLiveEndedTrip) {
+        // Gap sits strictly inside an unbroken trip spanning prevLive -> nextLive
+        for (const h of gapNodes) {
+          h.tripIndex = tripIndex;
+          h.color = curColor;
+        }
+      } else {
+        // Attach leading hidden stops to prevLive's trip if they were linked to it
+        if (prevLive) {
+          const prevTIdx = prevLiveEndedTrip ? prevEndedTripIndex : tripIndex;
+          const prevTCol = prevLiveEndedTrip ? prevEndedTripColor : curColor;
+          let cursorStop: VisitStop = prevLive;
+          for (let g = 0; g < gapNodes.length; g++) {
+            const hStop = gapNodes[g].stop!;
+            if (!pairShouldReturnHome(cursorStop, hStop).doReturnHome) {
+              gapNodes[g].tripIndex = prevTIdx;
+              gapNodes[g].color = prevTCol;
+              cursorStop = hStop;
+            } else {
+              break;
+            }
+          }
+        }
+        // Attach trailing hidden stops to nextLive's trip if they were linked to it
+        if (nextLive) {
+          let cursorStop: VisitStop = nextLive;
+          for (let g = gapNodes.length - 1; g >= 0; g--) {
+            if (gapNodes[g].tripIndex !== undefined) break;
+            const hStop = gapNodes[g].stop!;
+            if (!pairShouldReturnHome(hStop, cursorStop).doReturnHome) {
+              gapNodes[g].tripIndex = tripIndex;
+              gapNodes[g].color = curColor;
+              cursorStop = hStop;
+            } else {
+              break;
+            }
+          }
+        }
+      }
+    }
+    for (const hidden of gapNodes) {
+      const visit = hidden.stop!;
+      for (const id of visit.subIds) {
+        const points = customByAfter.get(beforeVisitKey(`stop:${id}`));
+        if (points) appendCustomStops(points, visit.startDate);
+      }
+      nodes.push(hidden);
+      for (const id of visit.subIds) {
+        const points = customByAfter.get(`stop:${id}`);
+        if (points) appendCustomStops(points, visit.endDate);
+      }
+    }
+    if (i === stops.length) break;
+    prevLiveEndedTrip = false;
+    const stop = stops[i];
+    const preceding = customByAfter.get(beforeVisitKey(stop.id));
+    if (preceding) appendCustomStops(preceding, stop.startDate);
+    const incoming = previousPoint?.customStop;
+    if (incoming) connectCustomBoundary(stop.id);
+    else if (skippedHiddenCustomIds.length > 0) {
+      // Attach any trailing hidden custom stops right before this visit if they were linked to it
+      let nextAnchorId = stop.id;
+      for (let ni = nodes.length - 1; ni >= 0; ni--) {
+        const prevHidden = nodes[ni];
+        if (prevHidden.kind !== "hidden" || !prevHidden.customStop) break;
+        if (prevHidden.tripIndex !== undefined) break;
+        if (edits.transitionOverrides[`${prevHidden.customStop.id}->${nextAnchorId}`] === "stay") {
+          prevHidden.tripIndex = tripIndex;
+          prevHidden.color = curColor;
+          nextAnchorId = prevHidden.customStop.id;
+        } else {
+          break;
+        }
+      }
+      skippedHiddenCustomIds = [];
+    }
+    const customs = customByAfter.get(stop.id) ?? [];
+    const nextStop = stops[i + 1];
+    const eventsStartIdx = events.length;
 
     const stampPhoto = () => {
       for (let ei = eventsStartIdx; ei < events.length; ei++) {
@@ -864,7 +1180,7 @@ export function buildRouteStory(
     };
 
     const visitNodeId = `node:${stop.id}`;
-    nodes.push({
+    previousPoint = {
       id: visitNodeId,
       kind: "visit",
       label: stop.label,
@@ -873,28 +1189,20 @@ export function buildRouteStory(
       color: curColor,
       tripIndex,
       stop,
-    });
+    };
+    nodes.push(previousPoint);
 
-    if (photoCue) {
-      nodes.push({
-        id: `photo:${photoCue.id}`,
-        kind: "photo",
-        label:
-          photoCue.mode === "hide"
-            ? lang === "ko"
-              ? "사진 숨김"
-              : "Hide photo"
-            : photoCue.caption?.trim() || (lang === "ko" ? "사진" : "Photo"),
-        lat: stop.lat,
-        lon: stop.lon,
-        color: curColor,
-        tripIndex,
-        photoCue,
-        afterStopId: stop.id,
-      });
-    }
+    applyPhoto(stop);
 
     if (stop.isHomeRegion) {
+      if (incoming && anchor && home) {
+        const flight = incoming.kind === "airport" || anchorIsOverseas;
+        pushArc(anchor, home, {
+          id: `ev:pre-home:${stop.id}`, date: stop.startDate, label: home.label,
+          isAir: flight, sceneRole: flight ? "transit-back" : "korea",
+          storyNodeId: visitNodeId,
+        });
+      }
       // Home region: NO route line drawn, counted only in HUD statistics
       events.push({
         id: `ev:home-local:${stop.id}`,
@@ -944,6 +1252,7 @@ export function buildRouteStory(
         sceneRole = "transit-back";
         resetOsTrip();
       }
+      if (incoming?.kind === "airport") sceneRole = stop.isOverseas ? "transit-out" : "transit-back";
       const isAir = sceneRole === "transit-out" || sceneRole === "transit-back" || stop.isJeju || dist > 500;
       const subtitle = stop.isOverseas
         ? lang === "ko"
@@ -1011,42 +1320,15 @@ export function buildRouteStory(
 
     // Handle user-inserted custom stops after this stop
     if (customs.length > 0) {
-      for (const cs of customs) {
-        const csId = `custom:${cs.id}`;
-        nodes.push({
-          id: csId,
-          kind: "custom",
-          label: cs.label,
-          lat: cs.lat,
-          lon: cs.lon,
-          color: curColor,
-          tripIndex,
-          customStop: cs,
-          afterStopId: stop.id,
-        });
-        if (anchor && haversineKm(anchor.lat, anchor.lon, cs.lat, cs.lon) >= 0.2) {
-          const csRole: SceneRole =
-            cs.kind === "home" && anchorIsOverseas ? "transit-back" : anchorIsOverseas ? "overseas-local" : "korea";
-          pushArc(anchor, { lat: cs.lat, lon: cs.lon, label: cs.label }, {
-            id: `ev:cs:${cs.id}`,
-            date: stop.endDate,
-            label: cs.label,
-            isAir: csRole === "transit-back",
-            sceneRole: csRole,
-            storyNodeId: csId,
-          });
-        }
-        anchor = { lat: cs.lat, lon: cs.lon, label: cs.label };
-        if (cs.kind === "home") {
-          anchorIsOverseas = false;
-          resetOsTrip();
-          nextTrip();
-        }
-      }
+      stampPhoto();
+      const addedVisible = appendCustomStops(customs, stop.endDate);
+      if (addedVisible > 0) continue;
+    }
+
+    if (gaps[i + 1].some(hasCustomPoints)) {
       stampPhoto();
       continue;
     }
-
     if (!nextStop) {
       if (home && edits.endAtHome && !stop.isHomeRegion && anchor) {
         pushArc(anchor, { lat: home.lat, lon: home.lon, label: home.label }, {
@@ -1071,24 +1353,39 @@ export function buildRouteStory(
       continue;
     }
 
+    if (hasVisibleCustom(beforeVisitKey(nextStop.id))) {
+      stampPhoto();
+      continue;
+    }
+
     // Decide whether to return home between `stop` and `nextStop`
     const tKey = `${stop.id}->${nextStop.id}`;
     const override = edits.transitionOverrides[tKey];
-    const gap = dayDiff(stop.endDate, nextStop.startDate);
-    let defaultReturn = false;
+    const defaultReturn = defaultShouldReturnHome(stop, nextStop);
 
-    if (stop.isOverseas && nextStop.isOverseas) {
-      defaultReturn = gap > 21;
-    } else if (stop.isKorea && nextStop.isKorea) {
-      // Consecutive days at the same non-Seoul Korean place stay there (date ticks up, return home later)
-      const samePlaceConsecutive = !stop.isHomeRegion && stop.regionKey === nextStop.regionKey && gap <= 1;
-      defaultReturn = stop.endDate !== nextStop.startDate && !samePlaceConsecutive;
+    let doReturnHome: boolean;
+    if (override === "home") {
+      doReturnHome = true;
+    } else if (override === "stay") {
+      doReturnHome = false;
+    } else if (skippedHiddenCustomIds.length > 0 && chainConnectedThroughHidden(stop.id, nextStop.id, skippedHiddenCustomIds)) {
+      doReturnHome = false;
+    } else if (gaps[i + 1].length > 0) {
+      // Preserve grouping across hidden stops if every link in the original chain stayed connected
+      const chain: VisitStop[] = [stop, ...gaps[i + 1].map(g => g.stop!), nextStop];
+      let allConnected = true;
+      let anyExplicitHome = false;
+      for (let ci = 0; ci < chain.length - 1; ci++) {
+        const pairKey = `${chain[ci].id}->${chain[ci + 1].id}`;
+        if (edits.transitionOverrides[pairKey] === "home") anyExplicitHome = true;
+        if (pairShouldReturnHome(chain[ci], chain[ci + 1]).doReturnHome) {
+          allConnected = false;
+        }
+      }
+      doReturnHome = allConnected ? false : anyExplicitHome ? true : defaultReturn;
     } else {
-      // Korea <-> Overseas always returns home unless user toggles direct connection
-      defaultReturn = true;
+      doReturnHome = defaultReturn;
     }
-
-    const doReturnHome = override === "home" ? true : override === "stay" ? false : defaultReturn;
 
     if (doReturnHome) {
       if (home && !stop.isHomeRegion && anchor) {
@@ -1117,27 +1414,79 @@ export function buildRouteStory(
         anchor = { lat: home.lat, lon: home.lon, label: home.label };
         anchorIsOverseas = false;
       }
+      prevLiveEndedTrip = true;
+      prevEndedTripIndex = tripIndex;
+      prevEndedTripColor = curColor;
       nextTrip();
       resetOsTrip();
     } else {
-      const lastVisitNode = [...nodes].reverse().find(n => n.kind === "visit");
-      if (lastVisitNode && lastVisitNode.kind === "visit") {
-        lastVisitNode.transitionKey = tKey;
-        lastVisitNode.isDefaultReturn = defaultReturn;
-      }
+      previousPoint.transitionKey = tKey;
+      previousPoint.isDefaultReturn = defaultReturn;
     }
     stampPhoto();
   }
 
-  // Re-insert hidden nodes in chronological order so users can see & restore them in place
-  for (const hn of hiddenNodes) {
-    const hnDate = hn.stop?.startDate ?? "";
-    let insertIdx = nodes.findIndex(n => n.kind === "visit" && n.stop && n.stop.startDate > hnDate);
-    if (insertIdx < 0) {
-      const endIdx = nodes.findIndex(n => n.kind === "home-end");
-      insertIdx = endIdx >= 0 ? endIdx : nodes.length;
+  if (edits.groupColors && Object.keys(edits.groupColors).length > 0) {
+    const colorByTrip = new Map<number, string>();
+    for (const node of nodes) {
+      if (node.tripIndex === undefined || colorByTrip.has(node.tripIndex)) continue;
+      const anchorId =
+        node.kind === "visit"
+          ? node.stop?.id
+          : node.kind === "custom"
+            ? node.customStop?.id
+            : node.kind === "hidden"
+              ? (node.stop?.id ?? node.customStop?.id)
+              : undefined;
+      const customColor = anchorId ? edits.groupColors[anchorId] : undefined;
+      if (customColor) colorByTrip.set(node.tripIndex, customColor);
     }
-    nodes.splice(insertIdx, 0, hn);
+    if (colorByTrip.size > 0) {
+      for (const node of nodes) {
+        if (node.tripIndex !== undefined) {
+          const override = colorByTrip.get(node.tripIndex);
+          if (override) node.color = override;
+        }
+      }
+      for (const ev of events) {
+        const override = colorByTrip.get(ev.tripIndex);
+        if (override) ev.color = override;
+      }
+    }
+  }
+
+  if (edits.groupSpeeds && Object.keys(edits.groupSpeeds).length > 0) {
+    const speedByTrip = new Map<number, number>();
+    for (const node of nodes) {
+      if (node.tripIndex === undefined || speedByTrip.has(node.tripIndex)) continue;
+      const anchorId =
+        node.kind === "visit"
+          ? node.stop?.id
+          : node.kind === "custom"
+            ? node.customStop?.id
+            : node.kind === "hidden"
+              ? (node.stop?.id ?? node.customStop?.id)
+              : undefined;
+      const customSpeed = anchorId ? edits.groupSpeeds[anchorId] : undefined;
+      if (typeof customSpeed === "number" && Number.isFinite(customSpeed)) {
+        speedByTrip.set(
+          node.tripIndex,
+          Math.max(ROUTE_GROUP_SPEED_MIN, Math.min(ROUTE_GROUP_SPEED_MAX, customSpeed)),
+        );
+      }
+    }
+    if (speedByTrip.size > 0) {
+      for (const node of nodes) {
+        if (node.tripIndex !== undefined) {
+          const override = speedByTrip.get(node.tripIndex);
+          if (override !== undefined) node.speed = override;
+        }
+      }
+      for (const ev of events) {
+        const override = speedByTrip.get(ev.tripIndex);
+        if (override !== undefined) ev.speed = override;
+      }
+    }
   }
 
   return {

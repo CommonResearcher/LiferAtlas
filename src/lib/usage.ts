@@ -1,6 +1,6 @@
 import type { NavTab } from "./prefs";
 
-type UsageEvent = NavTab | "settings" | "route_preview" | "route_editor" | "route_save";
+type UsageEvent = NavTab | "settings" | "route_preview" | "route_editor" | "route_save" | "route_generate" | "route_share";
 
 export function countUsage(event: UsageEvent) {
   // Send only the action. Cloudflare supplies the country; the server supplies the date.

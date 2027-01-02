@@ -4,7 +4,6 @@ import {
   BookOpen,
   CalendarDays,
   Check,
-  ChevronDown,
   ExternalLink,
   FileImage,
   Globe,
@@ -168,7 +167,13 @@ export function LifeListSummary({
   const [mobileApp, setMobileApp] = useState(false);
   const [query, setQuery] = useState("");
   const [country, setCountry] = useState(initialNav.country);
-  const [routeRange, setRouteRange] = useState<{ start: string; end: string } | null>(null);
+  const [routeRange, setRouteRange] = useState(() => {
+    if (fromPlanner) return null;
+    const saved = loadPref<{ start: string; end: string } | null>("routes.dateRange", null);
+    const validDate = (value: unknown) => typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value)
+      && Number.isFinite(Date.parse(value)) && new Date(value).toISOString().startsWith(value);
+    return saved && validDate(saved.start) && validDate(saved.end) && saved.start <= saved.end ? saved : null;
+  });
   const [rangeDraft, setRangeDraft] = useState({ start: "", end: "" });
   const [editingRange, setEditingRange] = useState(false);
   const [year, setYear] = useState(initialNav.year);
@@ -868,7 +873,7 @@ export function LifeListSummary({
   }, [yearModalOpen, choosingDates, validDates, selectRouteVisits, rangeDraft]);
 
   const activeYearFullLabel = range ? `${range.start} – ${range.end}` : formatYearSelection(effectiveYear, isKo);
-  const activeYearCompactLabel = range ? L("지정 기간", "Date range") : formatYearSelection(effectiveYear, isKo, { compact: true });
+  const activeYearCompactLabel = formatYearSelection(effectiveYear, isKo, { compact: true });
 
   const filterLabel = [activeCountryLabel, effectiveYear ? activeYearFullLabel : ""]
     .filter(Boolean)
@@ -890,14 +895,19 @@ export function LifeListSummary({
           >
             <RegionGlobeIcon />
             <span>{activeCountryLabel}</span>
-            {tab === "routes" && <ChevronDown size={13} style={{ flexShrink: 0 }} aria-hidden="true" />}
+            {tab === "routes" && (
+              <svg width="9" height="9" viewBox="0 0 10 10" fill="currentColor" style={{ flexShrink: 0 }} aria-hidden="true">
+                <path d="M1.5 3h7L5 7.5z" />
+              </svg>
+            )}
           </button>
         )}
         {yearOptions.length > 0 && (
           <button
             type="button"
             className="toolbar-filter-btn toolbar-filter-year"
-            aria-label={tab === "routes" ? L("연도 및 기간 선택", "Select years or date range") : L("연도 선택", "Select year")}
+            aria-label={range ? L("기간 변경", "Change date range") + " " + activeYearFullLabel
+              : tab === "routes" ? L("연도 및 기간 선택", "Select years or date range") : L("연도 선택", "Select year")}
             aria-haspopup="dialog"
             aria-expanded={yearModalOpen}
             data-filtered={range || effectiveYear ? "true" : undefined}
@@ -908,11 +918,17 @@ export function LifeListSummary({
               setYearModalOpen(true);
             }}
           >
-            <span className="year-label-full">
-              {range ? activeYearFullLabel : activeYearCompactLabel}
-            </span>
-            <span className="year-label-short">{activeYearCompactLabel}</span>
-            {tab === "routes" && <ChevronDown size={13} style={{ flexShrink: 0 }} aria-hidden="true" />}
+            {range ? (
+              <span className="route-period-label">
+                <time dateTime={range.start}>{range.start}</time>
+                <time dateTime={range.end}>{range.end}</time>
+              </span>
+            ) : <span>{activeYearCompactLabel}</span>}
+            {tab === "routes" && (
+              <svg width="9" height="9" viewBox="0 0 10 10" fill="currentColor" style={{ flexShrink: 0 }} aria-hidden="true">
+                <path d="M1.5 3h7L5 7.5z" />
+              </svg>
+            )}
           </button>
         )}
         {tab !== "routes" && (
@@ -1116,6 +1132,9 @@ export function LifeListSummary({
             <LifeListRoutes
               checklists={lifeList.checklists}
               filteredChecklists={routeVisits}
+              entries={lifeList.entries}
+              countryEntries={lifeList.countryEntries}
+              dictionary={dictionary}
               isFullExport={lifeList.isFullExport}
               country={effectiveCountry}
               year={range ? `${range.start}_${range.end}` : effectiveYear}
@@ -1554,10 +1573,13 @@ export function LifeListSummary({
                 <div className="route-period-inputs">
                   <label>{L("시작일", "Start date")}
                     <input type="date" required value={rangeDraft.start}
-                      onChange={e => setRangeDraft({ ...rangeDraft, start: e.target.value })} />
+                      onChange={e => {
+                        const start = e.target.value;
+                        setRangeDraft({ start, end: start });
+                      }} />
                   </label>
                   <label>{L("종료일", "End date")}
-                    <input type="date" required value={rangeDraft.end}
+                    <input type="date" required min={rangeDraft.start || undefined} value={rangeDraft.end}
                       onChange={e => setRangeDraft({ ...rangeDraft, end: e.target.value })} />
                   </label>
                   <small role="status">{rangeDraft.start && rangeDraft.end && !validDates
@@ -1613,7 +1635,11 @@ export function LifeListSummary({
                 className="primary"
                 disabled={choosingDates && (!validDates || !draftCount)}
                 onClick={() => {
-                  if (tab === "routes") setRouteRange(choosingDates ? rangeDraft : null);
+                  if (tab === "routes") {
+                    const nextRange = choosingDates ? rangeDraft : null;
+                    setRouteRange(nextRange);
+                    if (!fromPlanner) savePref("routes.dateRange", nextRange);
+                  }
                   setYearModalOpen(false);
                 }}
               >
@@ -1712,8 +1738,8 @@ export function LifeListSummary({
 
         <div className="app-settings-credits">
           <p>{L(
-            "탭 진입과 경로 영상 저장 버튼 클릭 횟수를 날짜·접속 국가별로 집계합니다. 통계에는 사용자 식별자, IP 주소, 탐조 기록이나 사진을 저장하지 않습니다.",
-            "We count tab visits and route video save clicks by day and country. These totals contain no user IDs, IP addresses, birding records or photos."
+            "탭 진입과 경로 영상 생성·기기 저장·앱 공유 버튼 클릭 횟수를 날짜·접속 국가별로 집계합니다. 통계에는 사용자 식별자, IP 주소, 탐조 기록이나 사진을 저장하지 않습니다.",
+            "We count tab visits and route video generation, download and app sharing clicks by day and country. These totals contain no user IDs, IP addresses, birding records or photos."
           )}</p>
           <p>
             {isKo ? "스티커: " : "Stickers: "}
@@ -1732,13 +1758,15 @@ export function LifeListSummary({
             <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">
               OpenStreetMap contributors
             </a>
-            {isKo ? " · 사진: Wikipedia / Wikimedia Commons" : " · Photos: Wikipedia / Wikimedia Commons"}
+            {isKo ? " · 사진: Macaulay Library / Wikipedia / Wikimedia Commons" : " · Photos: Macaulay Library / Wikipedia / Wikimedia Commons"}
           </p>
           <p>
             {isKo
               ? "eBird / Cornell Lab과 무관한 비공식 도구이며, 업로드한 CSV는 브라우저에서만 처리되고 서버로 전송되지 않습니다."
               : "Unofficial tool not affiliated with eBird or the Cornell Lab. Uploaded CSV files are processed locally in your browser and never sent to a server."}
           </p>
+          <p>{L("경로에서 체크리스트를 펼치면 Macaulay Library에서 썸네일을 불러옵니다. 사진을 선택하면 해당 미디어 번호로 LiferAtlas 서버를 통해 사진을 가져옵니다.",
+            "Expanding a route checklist loads thumbnails from the Macaulay Library. LiferAtlas fetches the selected photo through its server using the media ID.")}</p>
         </div>
       </dialog>
 

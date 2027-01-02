@@ -8,6 +8,13 @@ export type CameraState = {
   zoom: number;
 };
 
+export type RouteSafeFrame = {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+};
+
 export type TimedEvent = {
   ev: RouteEvent;
   startMs: number;
@@ -40,6 +47,7 @@ export type PlaybackPlan = {
   timedEvents: TimedEvent[];
   photoCues: { atMs: number; photo: RouteEvent["activePhoto"] }[];
   overview: CameraState;
+  staticOverview: CameraState;
   samples: CameraState[];
   sampleStepMs: number;
 };
@@ -84,15 +92,21 @@ export function easeOutCubic(t: number): number {
   return 1 - Math.pow(1 - u, 3);
 }
 
+export function easeInOutSine(t: number): number {
+  const u = Math.max(0, Math.min(1, t));
+  return -(Math.cos(Math.PI * u) - 1) / 2;
+}
+
 /**
- * Flight/transit arcs use smooth ease-in-out so takeoff, cruise, and landing glide calmly
- * (matching the visual pace of local travel); short local hops stay crisp with ease-out.
+ * Flight/transit arcs use a gentle blended sine ease so takeoff & landing stay responsive
+ * without stalling at the ends; local hops use smooth ease-out-quad.
  */
 export function easeEventProgress(ev: RouteEvent, rawU: number): number {
+  const u = Math.max(0, Math.min(1, rawU));
   if (ev.sceneRole === "transit-out" || ev.sceneRole === "transit-back" || ev.isAir || ev.distKm > 400) {
-    return easeInOutCubic(rawU);
+    return 0.28 * u + 0.72 * easeInOutSine(u);
   }
-  return easeOutCubic(rawU);
+  return easeOutQuad(u);
 }
 
 export function sliceCoordsProgress(
@@ -132,6 +146,7 @@ function fitCameraToPoints(
     padX?: number;
     padY?: number;
     centerYRatio?: number;
+    safeFrame?: RouteSafeFrame;
     minZoom?: number;
     maxZoom?: number;
     minSpan?: number;
@@ -159,20 +174,26 @@ function fitCameraToPoints(
   const minSpan = opts?.minSpan ?? 0.004;
   const spanX = Math.max(minSpan, maxMx - minMx);
   const spanY = Math.max(minSpan, maxMy - minMy);
-  const availW = logicalW * (opts?.padX ?? 0.72);
-  const availH = logicalH * (opts?.padY ?? 0.46);
+  const sf = opts?.safeFrame;
+  const frameW = sf ? Math.max(40, sf.right - sf.left) : logicalW;
+  const frameH = sf ? Math.max(40, sf.bottom - sf.top) : logicalH;
+  const availW = frameW * (opts?.padX ?? (sf ? 0.86 : 0.72));
+  const availH = frameH * (opts?.padY ?? (sf ? 0.84 : 0.46));
   const zoomX = Math.log2(availW / (spanX * 256));
   const zoomY = Math.log2(availH / (spanY * 256));
   const minZ = opts?.minZoom ?? 0.9;
   const maxZ = opts?.maxZoom ?? 9.2;
   const zoom = Math.max(minZ, Math.min(maxZ, Math.min(zoomX, zoomY)));
-  // Shift camera slightly north when centerYRatio > 0.5 so routes sit cleanly BELOW the top Reels-safe HUD box
   const worldPx = 256 * Math.pow(2, zoom);
-  const shiftDownPx = ((opts?.centerYRatio ?? 0.5) - 0.5) * logicalH;
+  const targetCenterX = sf ? (sf.left + sf.right) / 2 : logicalW * 0.5;
+  const targetCenterY = sf ? (sf.top + sf.bottom) / 2 : logicalH * (opts?.centerYRatio ?? 0.5);
+  const shiftRightPx = targetCenterX - logicalW / 2;
+  const shiftDownPx = targetCenterY - logicalH / 2;
+  const shiftedMx = centerMx - shiftRightPx / worldPx;
   const shiftedMy = Math.max(0.02, Math.min(0.98, centerMy - shiftDownPx / worldPx));
   return {
     lat: mercYToLat(shiftedMy),
-    pacLon: mercXToLon(centerMx),
+    pacLon: mercXToLon(shiftedMx),
     zoom,
   };
 }
@@ -214,6 +235,7 @@ export function buildPlaybackPlan(
   logicalW = 360,
   logicalH = 640,
   detailMode: RouteDetailMode = "detailed",
+  safeFrame?: RouteSafeFrame,
 ): PlaybackPlan {
   const clampedSec = Math.max(3, Math.min(120, Math.round(durationSec)));
   const totalMs = clampedSec * 1000;
@@ -244,17 +266,34 @@ export function buildPlaybackPlan(
     fallback: { lat: home?.lat ?? 36.3, pacLon: toPacificLon(home?.lon ?? 127.8), zoom: 6.4 },
   });
 
-  // Korea overview camera (framed below top Reels-safe HUD box and above bottom Reels caption zone)
+  const staticOverview = safeFrame
+    ? fitCameraToPoints(allPts, logicalW, logicalH, {
+        safeFrame,
+        padX: 0.86,
+        padY: 0.84,
+        minZoom: 0.85,
+        maxZoom: 9.0,
+        fallback: overview,
+      })
+    : overview;
+
+  // Korea overview camera (framed inside the unobstructed region clear of top HUD and bottom photo area)
   const krPts: [number, number][] = [];
   if (home) krPts.push([home.lat, toPacificLon(home.lon)]);
   for (const s of story.stops) {
     if (s.isKorea && !s.isHomeRegion) krPts.push([s.lat, toPacificLon(s.lon)]);
   }
+  for (const ev of events) {
+    if (ev.kind === "arc" && eventSceneRole(ev) === "korea") {
+      for (const pt of ev.coords) krPts.push(pt);
+    }
+  }
   const koreaOverview = fitCameraToPoints(krPts, logicalW, logicalH, {
-    padX: 0.70,
-    padY: 0.46,
+    safeFrame,
+    padX: safeFrame ? 0.86 : 0.70,
+    padY: safeFrame ? 0.84 : 0.46,
     centerYRatio: 0.535,
-    minZoom: 5.5,
+    minZoom: safeFrame ? 4.0 : 5.5,
     maxZoom: 7.2,
     fallback: { lat: 36.35, pacLon: 127.85, zoom: 6.3 },
   });
@@ -404,13 +443,14 @@ export function buildPlaybackPlan(
         }
       }
       scene.cam = fitCameraToPoints(pts, logicalW, logicalH, {
-        padX: 0.68,
-        padY: 0.46,
+        safeFrame,
+        padX: safeFrame ? 0.84 : 0.68,
+        padY: safeFrame ? 0.82 : 0.46,
         centerYRatio: 0.535,
         minZoom: 2.2,
         maxZoom: detailMode === "detailed" ? 11.8 : 9.6,
         minSpan: detailMode === "detailed" ? 0.0006 : 0.002,
-        fallback: overview,
+        fallback: staticOverview,
       });
     } else {
       // transit-out / transit-back: frame the entire long-haul arc
@@ -421,12 +461,13 @@ export function buildPlaybackPlan(
         pts.push([ev.to.lat, toPacificLon(ev.to.lon)]);
       }
       scene.cam = fitCameraToPoints(pts, logicalW, logicalH, {
-        padX: 0.74,
-        padY: 0.48,
+        safeFrame,
+        padX: safeFrame ? 0.86 : 0.74,
+        padY: safeFrame ? 0.84 : 0.48,
         centerYRatio: 0.525,
         minZoom: 0.95,
         maxZoom: 6.2,
-        fallback: overview,
+        fallback: staticOverview,
       });
     }
   }
@@ -446,21 +487,29 @@ export function buildPlaybackPlan(
   const perTransMs = transCount > 0 ? totalTransMs / transCount : 0;
   const drawTotalMs = Math.max(450, revealMs - totalTransMs);
 
+  const eventSpeed = (ev: RouteEvent): number =>
+    typeof ev.speed === "number" && Number.isFinite(ev.speed)
+      ? Math.max(0.1, Math.min(5, ev.speed))
+      : 1;
+
   const weights = scenes.map(s => {
     if (isTransitRole(s.role)) {
-      // Scale flight scene duration gently with distance so long-haul flights glide at a calm pace
-      // comparable to local scenes instead of whipping across the globe.
+      // Scale flight scene duration gently with distance and inversely with user group speed.
       let sum = 0;
       for (const ev of s.events) {
+        const sp = eventSpeed(ev);
         if (ev.kind === "arc") {
-          sum += 1.15 + Math.min(1.45, Math.log10(Math.max(100, ev.distKm) / 80) * 0.65);
+          sum += (1.15 + Math.min(1.45, Math.log10(Math.max(100, ev.distKm) / 80) * 0.65)) / sp;
         } else {
-          sum += 0.55;
+          sum += 0.55 / sp;
         }
       }
-      return Math.max(1.15, sum);
+      return Math.max(0.18, sum);
     }
-    return 0.45 + Math.pow(s.events.length, 0.72) * 0.42;
+    const baseW = 0.45 + Math.pow(s.events.length, 0.72) * 0.42;
+    const avgInvSpeed =
+      s.events.reduce((acc, ev) => acc + 1 / eventSpeed(ev), 0) / Math.max(1, s.events.length);
+    return Math.max(0.12, baseW * avgInvSpeed);
   });
   const totalWeight = weights.reduce((a, b) => a + b, 0) || 1;
 
@@ -488,46 +537,58 @@ export function buildPlaybackPlan(
     const n = scene.events.length;
     const isTransitScene = isTransitRole(scene.role);
     const legTimings: { ev: RouteEvent; startMs: number; endMs: number }[] = [];
+    const evWeights = scene.events.map(ev => 1 / eventSpeed(ev));
+    const evWeightSum = evWeights.reduce((a, b) => a + b, 0) || 1;
+    const hasMixedSpeeds = evWeights.some(w => Math.abs(w - evWeights[0]) > 0.001);
 
     if (isTransitScene) {
       // Flight arcs fill almost the entire transit scene so the camera glides smoothly departure -> destination
-      const segDur = sceneDrawDur / Math.max(1, n);
-      const drawDur = Math.max(180, segDur * 0.95);
+      let evCursor = drawStartMs;
       for (let ei = 0; ei < n; ei++) {
-        const sMs = drawStartMs + ei * segDur;
+        const segDur = sceneDrawDur * (evWeights[ei] / evWeightSum);
+        const drawDur = Math.max(70, segDur - Math.min(140, segDur * 0.05));
+        const sMs = evCursor;
         const eMs = Math.min(endMs, sMs + drawDur);
         const te: TimedEvent = {
           ev: scene.events[ei],
           startMs: sMs,
-          endMs: eMs,
+          endMs: Math.max(sMs + 40, eMs),
           targetZoom: scene.cam.zoom,
         };
         timedEvents.push(te);
-        legTimings.push({ ev: scene.events[ei], startMs: sMs, endMs: eMs });
+        legTimings.push({ ev: scene.events[ei], startMs: sMs, endMs: te.endMs });
+        evCursor += segDur;
       }
-    } else if (n <= 6) {
-      const segDur = sceneDrawDur / Math.max(1, n);
-      const drawDur = Math.max(110, Math.min(segDur * 0.90, 340));
+    } else if (n <= 6 || hasMixedSpeeds) {
+      let evCursor = drawStartMs;
       for (let ei = 0; ei < n; ei++) {
-        const sMs = drawStartMs + ei * segDur;
-        const eMs = Math.min(endMs, sMs + drawDur);
+        const ev = scene.events[ei];
+        const segDur = sceneDrawDur * (evWeights[ei] / evWeightSum);
+        const pauseMs = Math.min(220, segDur * 0.14);
+        const drawDur = Math.max(70, segDur - pauseMs);
+        const sMs = evCursor;
+        const isStayPulse = ev.kind === "overseas-stay" || ev.kind === "home-local";
+        const evDur = isStayPulse ? Math.min(drawDur, 800) : drawDur;
+        const eMs = Math.min(endMs, sMs + evDur);
         timedEvents.push({
-          ev: scene.events[ei],
+          ev,
           startMs: sMs,
-          endMs: eMs,
+          endMs: Math.max(sMs + 40, eMs),
           targetZoom: scene.cam.zoom,
         });
-        legTimings.push({ ev: scene.events[ei], startMs: sMs, endMs: eMs });
+        legTimings.push({ ev, startMs: sMs, endMs: Math.max(sMs + 40, eMs) });
+        evCursor += segDur;
       }
     } else {
-      const drawDur = Math.max(160, Math.min(380, sceneDrawDur * 0.22));
+      const step = sceneDrawDur / n;
+      const drawDur = Math.max(160, Math.min(sceneDrawDur * 0.45, Math.max(380, step - Math.min(200, step * 0.14))));
       const maxStartOffset = Math.max(0, sceneDrawDur - Math.min(drawDur, sceneDrawDur));
       for (let ei = 0; ei < n; ei++) {
         const ev = scene.events[ei];
         const frac = n > 1 ? ei / (n - 1) : 0;
         const sMs = drawStartMs + frac * maxStartOffset;
         const isStayPulse = ev.kind === "overseas-stay" || ev.kind === "home-local";
-        const evDur = isStayPulse ? Math.min(160, drawDur) : drawDur;
+        const evDur = isStayPulse ? Math.min(320, drawDur) : drawDur;
         const eMs = Math.min(endMs, sMs + evDur);
         timedEvents.push({
           ev,
@@ -645,15 +706,19 @@ export function buildPlaybackPlan(
     const bell = Math.sin(rawU * Math.PI);
     const zoom = linZ + Math.min(0, cruiseZ - linZ) * bell;
 
-    // Subtle downward visual offset matching local scenes so the flying head stays below the top HUD box
+    // Keep the flying head centered in the unobstructed region clear of top HUD and bottom photo area
     const shiftWeight =
       (legIdx === 0 && prevSceneCam && rawU < 0.22 ? easeInOutCubic(rawU / 0.22) : 1) *
       (legIdx === legs.length - 1 && nextSceneCam && rawU > 0.78 ? 1 - easeInOutCubic((rawU - 0.78) / 0.22) : 1);
     const worldPx = 256 * Math.pow(2, zoom);
-    const shiftDownPx = 0.032 * logicalH * shiftWeight;
+    const targetShiftX = safeFrame ? (safeFrame.left + safeFrame.right) / 2 - logicalW / 2 : 0;
+    const targetShiftY = safeFrame ? (safeFrame.top + safeFrame.bottom) / 2 - logicalH / 2 : 0.032 * logicalH;
+    const shiftRightPx = targetShiftX * shiftWeight;
+    const shiftDownPx = targetShiftY * shiftWeight;
     const shiftedLat = mercYToLat(Math.max(0.02, Math.min(0.98, latToMercY(lat) - shiftDownPx / worldPx)));
+    const shiftedLon = shiftRightPx ? mercXToLon(lonToMercX(pacLon) - shiftRightPx / worldPx) : pacLon;
 
-    return { lat: shiftedLat, pacLon, zoom };
+    return { lat: shiftedLat, pacLon: shiftedLon, zoom };
   };
 
   // Exact piecewise 30Hz camera samples:
@@ -719,6 +784,7 @@ export function buildPlaybackPlan(
     timedEvents,
     photoCues,
     overview,
+    staticOverview,
     samples,
     sampleStepMs,
   };

@@ -21,6 +21,7 @@ import {
   sampleCamera,
   sliceCoordsProgress,
   type CameraState,
+  type RouteSafeFrame,
 } from "./route-playback";
 import {
   buildGlobeFrameDataFromPlan,
@@ -30,8 +31,6 @@ import {
 } from "./route-globe";
 import {
   encodeCanvasVideo,
-  shareFileIfPossible,
-  triggerBlobDownload,
   type VideoAbortHandle,
 } from "./video-export";
 
@@ -166,6 +165,10 @@ export const ROUTE_ASPECT_PRESETS: Record<RouteAspectId, RouteAspectSpec> = {
 export const ROUTE_DOT_BASE = 0.7;
 export const ROUTE_LINE_BASE = 0.7;
 export const ROUTE_FONT_BASE = 1.1;
+export const ROUTE_PHOTO_SCALE_MIN = 0.4;
+export const ROUTE_PHOTO_SCALE_MAX = 4.0;
+export const ROUTE_HUD_WIDTH_MIN = 0.5;
+export const ROUTE_HUD_WIDTH_MAX = 1.0;
 
 const LOG_W = 360;
 const LOG_H = 640;
@@ -214,6 +217,8 @@ function visibleTilesForCamera(
   return out;
 }
 
+const PREWARMED_TILE_URLS = new Set<string>();
+
 /**
  * Warms the browser's CORS HTTP cache with exact Leaflet tile URLs for every steady scene
  * in a playback plan so live 2D playback renders crisply without waiting on tiles mid-motion.
@@ -226,17 +231,24 @@ export async function prewarmLeafletTilesForPlan(
   isTouchMobile = false,
   logicalW = LOG_W,
   logicalH = LOG_H,
+  previewScale = 1,
 ): Promise<void> {
   const cfg = MAP_STYLES[mapStyle];
   const maxNative = cfg.maxNativeZoom ?? cfg.maxZoom;
   const urls = new Set<string>();
+  const scale = previewScale > 0 && Number.isFinite(previewScale) ? previewScale : 1;
+  const zoomOffset = Math.log2(scale);
+  const viewW = Math.round(logicalW * scale * 1.12);
+  const viewH = Math.round(logicalH * scale * 1.12);
 
   const addCamAtZoom = (cam: CameraState, z: number) => {
     const cz = Math.max(1, Math.min(maxNative, z));
     const n = Math.pow(2, cz);
-    for (const t of visibleTilesForCamera(cam, cz, Math.round(logicalW * 1.16), Math.round(logicalH * 1.16))) {
+    const scaledCam: CameraState = { lat: cam.lat, pacLon: cam.pacLon, zoom: cam.zoom + zoomOffset };
+    for (const t of visibleTilesForCamera(scaledCam, cz, viewW, viewH)) {
       const wx = ((t.x % n) + n) % n;
-      urls.add(buildTileUrl(cfg, cz, wx, t.y));
+      const url = buildTileUrl(cfg, cz, wx, t.y);
+      if (!PREWARMED_TILE_URLS.has(url)) urls.add(url);
     }
   };
 
@@ -261,22 +273,24 @@ export async function prewarmLeafletTilesForPlan(
   }
   steady.push(plan.overview);
 
-  // Warm Leaflet's exact tile zoom (round(zoom) and ceil(zoom)) for every scene
+  // Warm Leaflet's exact tile zoom (round(cam.zoom + zoomOffset)) for every steady scene
   for (const cam of steady) {
-    const z0 = Math.round(cam.zoom);
-    const z1 = Math.ceil(cam.zoom);
-    addCamAtZoom(cam, z0);
-    if (z1 !== z0) addCamAtZoom(cam, z1);
+    addCamAtZoom(cam, Math.round(cam.zoom + zoomOffset));
   }
   // Base z=2 so wide overview transitions never show blank tiles
   for (let ty = 0; ty < 4; ty++) {
     for (let tx = 0; tx < 4; tx++) {
-      urls.add(buildTileUrl(cfg, Math.min(2, maxNative), tx, ty));
+      const url = buildTileUrl(cfg, Math.min(2, maxNative), tx, ty);
+      if (!PREWARMED_TILE_URLS.has(url)) urls.add(url);
     }
   }
 
   const list = [...urls];
-  const total = Math.max(1, list.length);
+  if (list.length === 0) {
+    onProgress(100);
+    return;
+  }
+  const total = list.length;
   let done = 0;
   const tasks = list.map(url => async () => {
     if (abort.cancelled) return;
@@ -286,6 +300,7 @@ export async function prewarmLeafletTilesForPlan(
       );
       if (resp.ok) {
         await resp.arrayBuffer();
+        PREWARMED_TILE_URLS.add(url);
       }
     } catch {
       // Ignore individual prewarm failures
@@ -293,7 +308,7 @@ export async function prewarmLeafletTilesForPlan(
     done++;
     onProgress(Math.round((done / total) * 100));
   });
-  await runWithConcurrency(tasks, isTouchMobile ? 6 : 10);
+  await runWithConcurrency(tasks, isTouchMobile ? 6 : 12);
 }
 
 async function runWithConcurrency<T>(tasks: (() => Promise<T>)[], limit: number): Promise<void> {
@@ -310,39 +325,912 @@ async function runWithConcurrency<T>(tasks: (() => Promise<T>)[], limit: number)
 export type HudPosition = { x: number; y: number };
 
 // Dragging uses the same logical pixels as the exported frame, regardless of CSS size.
-export function routeHudBounds(aspect: RouteAspectSpec, inset: number, scale: number, position?: HudPosition) {
+export function routeHudBounds(
+  aspect: RouteAspectSpec,
+  inset: number,
+  scale: number,
+  position?: HudPosition,
+  widthScale = 1,
+) {
   const fontScale = Math.max(0.6, Math.min(2.5, scale * ROUTE_FONT_BASE));
-  const left = Math.round(aspect.deadSide + inset);
+  const baseLeft = Math.round(aspect.deadSide + inset);
   const top = Math.round(aspect.deadTop + inset);
-  const width = Math.max(180, aspect.logW - left * 2);
+  const baseWidth = Math.max(180, aspect.logW - baseLeft * 2);
+  const wScale = Math.max(ROUTE_HUD_WIDTH_MIN, Math.min(ROUTE_HUD_WIDTH_MAX, widthScale));
+  const minW = Math.min(baseWidth, 140);
+  const width = Math.max(minW, Math.round(baseWidth * wScale));
+  const defaultX = Math.round((aspect.logW - width) / 2);
   const height = Math.round(16 + 39 * fontScale);
-  const custom = aspect.id === "9:16" ? position : undefined;
+  const custom = position;
   return {
-    x: custom ? Math.round(Math.max(1, Math.min(aspect.logW - width - 1, custom.x))) : left,
+    x: custom ? Math.round(Math.max(1, Math.min(aspect.logW - width - 1, custom.x))) : defaultX,
     y: custom ? Math.round(Math.max(16, Math.min(aspect.logH - height - 1, custom.y))) : top,
-    width, height, fontScale,
+    width, height, fontScale, baseWidth,
   };
 }
 
-// The editor uses a 4:3 placeholder between photo cues.
-export function routePhotoBounds(aspect: RouteAspectSpec, hudInset: number, img?: HTMLImageElement, position?: HudPosition) {
-  const { logW, logH } = aspect;
-  const natW = Math.max(1, img?.naturalWidth || img?.width || 4);
-  const natH = Math.max(1, img?.naturalHeight || img?.height || 3);
+export interface PhotoCaptionLayout {
+  lines: string[];
+  fontSize: number;
+  lineHeight: number;
+  padX: number;
+  padY: number;
+  height: number;
+}
 
-  const maxW = aspect.id === "16:9" ? Math.min(160, Math.round(logW * 0.26)) : Math.round(logW * 0.34);
-  const maxH = aspect.id === "16:9" ? Math.round(logH * 0.38) : Math.round(logH * 0.24);
-  const ratio = Math.min(maxW / natW, maxH / natH);
-  const drawW = Math.max(1, Math.round(natW * ratio));
-  const drawH = Math.max(1, Math.round(natH * ratio));
-  const bx = Math.round(aspect.deadSide + hudInset);
-  const by = Math.round(logH - aspect.deadBottom - hudInset - drawH);
-  const custom = aspect.id === "9:16" ? position : undefined;
-  return {
-    x: custom ? Math.round(Math.max(1, Math.min(logW - drawW - 1, custom.x))) : bx,
-    y: custom ? Math.round(Math.max(16, Math.min(logH - drawH - 1, custom.y))) : by,
-    width: drawW, height: drawH,
+export function wrapPhotoCaption(
+  text: string,
+  maxWidth: number,
+  measureWidth: (s: string) => number,
+  maxLines = 2,
+): string[] {
+  const clean = text.trim().replace(/\s+/g, " ");
+  if (!clean || maxLines <= 0) return [];
+  const limit = Math.max(1, maxWidth);
+  if (measureWidth(clean) <= limit) return [clean];
+
+  const ellipsis = "…";
+  const truncate = (value: string) => {
+    const trimmed = value.trimEnd();
+    if (measureWidth(trimmed) <= limit) return trimmed;
+    const chars = Array.from(trimmed);
+    while (chars.length > 0 && measureWidth(chars.join("").trimEnd() + ellipsis) > limit) {
+      chars.pop();
+    }
+    const out = chars.join("").trimEnd();
+    return out ? out + ellipsis : ellipsis;
   };
+
+  const lines: string[] = [];
+  let rest = clean;
+  while (rest && lines.length < maxLines - 1) {
+    if (measureWidth(rest) <= limit) {
+      lines.push(rest);
+      rest = "";
+      break;
+    }
+    const chars = Array.from(rest);
+    let fit = 0;
+    let lastSpace = -1;
+    let acc = "";
+    for (let i = 0; i < chars.length; i++) {
+      const ch = chars[i];
+      const next = acc + ch;
+      if (measureWidth(next) > limit) break;
+      acc = next;
+      fit = i + 1;
+      if (ch === " ") lastSpace = i;
+    }
+    let breakAt = fit;
+    if (chars[fit] === " ") {
+      breakAt = fit;
+    } else if (lastSpace > 0) {
+      breakAt = lastSpace;
+    }
+    if (breakAt <= 0) breakAt = 1;
+    lines.push(chars.slice(0, breakAt).join("").trimEnd());
+    rest = chars.slice(breakAt).join("").trimStart();
+  }
+  if (rest) {
+    lines.push(truncate(rest));
+  }
+  return lines;
+}
+
+export function layoutRoutePhotoCaption(
+  caption: string | undefined,
+  photoWidth: number,
+  scale = 1,
+  fontPreset: RouteFontPresetId = "source",
+  ctx?: CanvasRenderingContext2D | null,
+  maxLines = 2,
+): PhotoCaptionLayout | null {
+  const clean = caption?.trim();
+  if (!clean) return null;
+  const hudFontScale = Math.max(0.6, Math.min(2.5, scale * ROUTE_FONT_BASE));
+  const baseFontSize = Math.max(7.5, Math.min(13, 8.5 * hudFontScale));
+  const widthCap = photoWidth < 95 ? Math.max(6.5, photoWidth * 0.1) : baseFontSize;
+  const fontSize = Math.round(Math.min(baseFontSize, widthCap) * 10) / 10;
+  const lineHeight = Math.round(fontSize * 1.25);
+  const padX = photoWidth < 90 ? 4 : 5;
+  const padY = 3;
+  const maxTextW = Math.max(14, photoWidth - padX * 2);
+  const fontFamily = (ROUTE_FONT_PRESETS[fontPreset] ?? ROUTE_FONT_PRESETS.source).bodyFont;
+  const font = `400 ${fontSize}px ${fontFamily}`;
+
+  let measureWidth: (s: string) => number;
+  if (ctx) {
+    ctx.save();
+    ctx.font = font;
+    measureWidth = (s: string) => ctx.measureText(s).width;
+  } else {
+    measureWidth = (s: string) => {
+      let w = 0;
+      for (const ch of s) {
+        w += /[\u1100-\uFFFF]/.test(ch) ? fontSize * 0.95 : ch === " " ? fontSize * 0.3 : fontSize * 0.56;
+      }
+      return w;
+    };
+  }
+
+  let lines: string[];
+  try {
+    lines = wrapPhotoCaption(clean, maxTextW, measureWidth, maxLines);
+  } finally {
+    if (ctx) ctx.restore();
+  }
+  if (!lines.length) return null;
+
+  return {
+    lines,
+    fontSize,
+    lineHeight,
+    padX,
+    padY,
+    height: padY * 2 + lines.length * lineHeight,
+  };
+}
+
+export type PhotoDimensionLike = {
+  naturalWidth?: number;
+  naturalHeight?: number;
+  width?: number;
+  height?: number;
+};
+
+export interface PhotoCardPlacement<T extends PhotoDimensionLike = PhotoDimensionLike> {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  photoHeight: number;
+  caption: PhotoCaptionLayout | null;
+  img?: T;
+  panel?: "left" | "right";
+}
+
+export interface PhotoCaptionBand {
+  x: number;
+  bottomY: number;
+  width: number;
+  maxHeight: number;
+  caption: PhotoCaptionLayout;
+  cardIndices: number[];
+}
+
+export interface PhotoGroupLayout<T extends PhotoDimensionLike = PhotoDimensionLike> {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  cards: PhotoCardPlacement<T>[];
+  captionBands: PhotoCaptionBand[];
+}
+
+function arrangePhotoItemsForCaptionMerging<T extends { caption?: string }>(items: T[]): T[] {
+  const count = items.length;
+  if (count <= 2) return items;
+
+  const groups: { key: string; indices: number[] }[] = [];
+  const byKey = new Map<string, { key: string; indices: number[] }>();
+  const emptyIndices: number[] = [];
+  for (let i = 0; i < count; i++) {
+    const key = items[i].caption?.trim() ?? "";
+    if (!key) {
+      emptyIndices.push(i);
+      continue;
+    }
+    let g = byKey.get(key);
+    if (!g) {
+      g = { key, indices: [] };
+      byKey.set(key, g);
+      groups.push(g);
+    }
+    g.indices.push(i);
+  }
+
+  if (count === 3) {
+    const pair = groups.find(g => g.indices.length === 2);
+    if (!pair) return items;
+    const otherIdx = [0, 1, 2].find(i => !pair.indices.includes(i))!;
+    // Unique photo on top (index 0), matching pair side-by-side on bottom row (indices 1, 2)
+    return [items[otherIdx], items[pair.indices[0]], items[pair.indices[1]]];
+  }
+
+  // count === 4
+  const quad = groups.find(g => g.indices.length === 4);
+  if (quad) return items;
+
+  const triple = groups.find(g => g.indices.length === 3);
+  if (triple) {
+    const otherIdx = [0, 1, 2, 3].find(i => !triple.indices.includes(i))!;
+    // Top row: [A, B], Bottom row: [A, A] so Top-Left A connects to Bottom [A, A]
+    return [items[triple.indices[0]], items[otherIdx], items[triple.indices[1]], items[triple.indices[2]]];
+  }
+
+  const pairs = groups.filter(g => g.indices.length === 2);
+  if (pairs.length === 2) {
+    return [
+      items[pairs[0].indices[0]],
+      items[pairs[0].indices[1]],
+      items[pairs[1].indices[0]],
+      items[pairs[1].indices[1]],
+    ];
+  }
+
+  if (pairs.length === 1) {
+    const pair = pairs[0];
+    const singles = [0, 1, 2, 3].filter(i => !pair.indices.includes(i));
+    if (pair.indices[0] < singles[0]) {
+      return [items[pair.indices[0]], items[pair.indices[1]], items[singles[0]], items[singles[1]]];
+    }
+    return [items[singles[0]], items[singles[1]], items[pair.indices[0]], items[pair.indices[1]]];
+  }
+
+  return items;
+}
+
+// Fixed 4:3 photo area box defined solely by aspect, inset, user position, and photoScale.
+// All 1~3 photos and collages render strictly inside this box so the area never jumps between cues.
+export function routePhotoAreaBounds(
+  aspect: RouteAspectSpec,
+  hudInset: number,
+  position?: HudPosition,
+  photoScale = 1,
+) {
+  const { logW, logH } = aspect;
+  const scale = Math.max(ROUTE_PHOTO_SCALE_MIN, Math.min(ROUTE_PHOTO_SCALE_MAX, photoScale));
+  const baseW = aspect.id === "16:9" ? Math.min(152, Math.round(logW * 0.24)) : Math.round(logW * 0.34);
+  const baseH = Math.round((baseW * 3) / 4);
+  const maxW = Math.max(40, logW - 12);
+  const maxH = Math.max(36, logH - 48);
+  const fitRatio = Math.min(scale, maxW / baseW, maxH / baseH);
+  const width = Math.max(40, Math.round(baseW * fitRatio));
+  const height = Math.max(30, Math.round(baseH * fitRatio));
+  const defaultX =
+    aspect.id === "16:9"
+      ? Math.round(Math.max(1, Math.min(logW - width - 1, logW - aspect.deadSide - hudInset - width)))
+      : Math.round(Math.max(1, Math.min(logW - width - 1, aspect.deadSide + hudInset)));
+  const defaultY = Math.round(Math.max(16, Math.min(logH - height - 1, logH - aspect.deadBottom - hudInset - height)));
+  const custom = position;
+  return {
+    x: custom ? Math.round(Math.max(1, Math.min(logW - width - 1, custom.x))) : defaultX,
+    y: custom ? Math.round(Math.max(16, Math.min(logH - height - 1, custom.y))) : defaultY,
+    width,
+    height,
+  };
+}
+
+function layoutWidescreenCollagePanel<T extends PhotoDimensionLike>(
+  panel: "left" | "right",
+  panelX: number,
+  bottomY: number,
+  panelW: number,
+  tileH: number,
+  parts: T[],
+): PhotoCardPlacement<T>[] {
+  const k = parts.length;
+  if (k === 0) return [];
+  if (k === 1) {
+    return [
+      {
+        x: panelX,
+        y: bottomY - tileH,
+        width: panelW,
+        height: tileH,
+        photoHeight: tileH,
+        caption: null,
+        img: parts[0],
+        panel,
+      },
+    ];
+  }
+  const panelH = tileH * 2;
+  const panelY = bottomY - panelH;
+  const rows = k <= 3 ? k : Math.ceil(k / 2);
+  const cards: PhotoCardPlacement<T>[] = [];
+  let idx = 0;
+  for (let row = 0; row < rows; row++) {
+    const cols = Math.floor((k - idx) / (rows - row));
+    const y0 = panelY + Math.round((row * panelH) / rows);
+    const y1 = panelY + Math.round(((row + 1) * panelH) / rows);
+    const h = Math.max(1, y1 - y0);
+    for (let col = 0; col < cols; col++) {
+      const x0 = panelX + Math.round((col * panelW) / cols);
+      const x1 = panelX + Math.round(((col + 1) * panelW) / cols);
+      const w = Math.max(1, x1 - x0);
+      cards.push({
+        x: x0,
+        y: y0,
+        width: w,
+        height: h,
+        photoHeight: h,
+        caption: null,
+        img: parts[idx++],
+        panel,
+      });
+    }
+  }
+  return cards;
+}
+
+export function routeWidescreenPhotoBoxes(
+  aspect: RouteAspectSpec,
+  hudInset: number,
+  rightPosition?: HudPosition,
+  leftPosition?: HudPosition,
+  photoScale = 1,
+) {
+  const { logW, logH } = aspect;
+  const inset = Math.max(0, Math.min(30, hudInset));
+  const scale = Math.max(ROUTE_PHOTO_SCALE_MIN, Math.min(ROUTE_PHOTO_SCALE_MAX, photoScale));
+  const leftEdge = Math.round(aspect.deadSide + inset);
+  const rightEdge = Math.round(logW - aspect.deadSide - inset);
+  const bottomEdge = Math.round(logH - aspect.deadBottom - inset);
+  const topClear = Math.round(aspect.deadTop + inset + 68);
+
+  const baseTileW = Math.min(148, Math.round(logW * 0.23));
+  const baseTileH = Math.round((baseTileW * 3) / 4);
+  const maxColH = Math.max(72, logH - 32);
+  const maxColW = Math.max(48, Math.floor((logW - 24) / 2));
+  const fitRatio = Math.min(scale, maxColW / baseTileW, maxColH / (baseTileH * 2));
+  const tileW = Math.max(40, Math.round(baseTileW * fitRatio));
+  const tileH = Math.max(30, Math.round(baseTileH * fitRatio));
+  const colW = tileW;
+  const colH = tileH * 2;
+
+  const clampBox = (pos: HudPosition | undefined, defX: number, defY: number) => ({
+    x: pos
+      ? Math.round(Math.max(1, Math.min(logW - colW - 1, pos.x)))
+      : Math.round(Math.max(1, Math.min(logW - colW - 1, defX))),
+    y: pos
+      ? Math.round(Math.max(16, Math.min(logH - colH - 1, pos.y)))
+      : Math.round(Math.max(16, Math.min(logH - colH - 1, defY))),
+    width: colW,
+    height: colH,
+  });
+
+  const defaultY = Math.max(topClear, bottomEdge - colH);
+  const right = clampBox(rightPosition, rightEdge - colW, defaultY);
+  const left = clampBox(leftPosition, leftEdge, defaultY);
+
+  return { right, left, tileW, tileH };
+}
+
+function layoutWidescreenPhotos<T extends PhotoDimensionLike>(
+  aspect: RouteAspectSpec,
+  hudInset: number,
+  items: { img?: T; caption?: string }[],
+  position?: HudPosition,
+  opts?: {
+    photoScale?: number;
+    fontScale?: number;
+    fontPreset?: RouteFontPresetId;
+    ctx?: CanvasRenderingContext2D | null;
+    collageParts?: T[];
+    leftPosition?: HudPosition;
+  },
+): PhotoGroupLayout<T> {
+  const inset = Math.max(0, Math.min(30, hudInset));
+  const { right, left, tileW, tileH } = routeWidescreenPhotoBoxes(
+    aspect,
+    inset,
+    position,
+    opts?.leftPosition,
+    opts?.photoScale ?? 1,
+  );
+  const buildCaption = (text: string | undefined, width: number, maxLines = 2) =>
+    text
+      ? layoutRoutePhotoCaption(text, width, opts?.fontScale ?? 1, opts?.fontPreset ?? "source", opts?.ctx, maxLines)
+      : null;
+
+  const collageParts = opts?.collageParts;
+  const isSplitCollage = Boolean(collageParts && collageParts.length >= 2);
+  const rawList = items.length > 0 ? items.slice(0, 4) : [{ img: undefined, caption: undefined }];
+  const count = rawList.length;
+
+  // Single non-collage photo: bottom slot of the right column (오른쪽 아래)
+  if (!isSplitCollage && count === 1) {
+    const entry = rawList[0];
+    const natW = Math.max(1, entry.img?.naturalWidth || entry.img?.width || 4);
+    const natH = Math.max(1, entry.img?.naturalHeight || entry.img?.height || 3);
+    const ratio = Math.min(tileW / natW, tileH / natH);
+    const drawW = Math.max(1, Math.round(natW * ratio));
+    const drawH = Math.max(1, Math.round(natH * ratio));
+    const slotY = right.y + tileH;
+    const x = right.x + (tileW - drawW);
+    const y = slotY + (tileH - drawH);
+    const caption = buildCaption(entry.caption, drawW);
+    const cards: PhotoCardPlacement<T>[] = [
+      { x, y, width: drawW, height: drawH, photoHeight: drawH, caption, img: entry.img, panel: "right" },
+    ];
+    const captionBands: PhotoCaptionBand[] = caption
+      ? [{ x, bottomY: y + drawH, width: drawW, maxHeight: Math.round(drawH * 0.44), caption, cardIndices: [0] }]
+      : [];
+    return { x: right.x, y: right.y, width: right.width, height: right.height, cards, captionBands };
+  }
+
+  if (isSplitCollage && collageParts) {
+    const rightCount = Math.ceil(collageParts.length / 2);
+    const rightParts = collageParts.slice(0, rightCount);
+    const leftParts = collageParts.slice(rightCount);
+    const rightCards = layoutWidescreenCollagePanel("right", right.x, right.y + right.height, tileW, tileH, rightParts);
+    const leftCards = layoutWidescreenCollagePanel("left", left.x, left.y + left.height, tileW, tileH, leftParts);
+    const cards = [...rightCards, ...leftCards];
+    const sharedText = rawList[0]?.caption?.trim();
+    const captionBands: PhotoCaptionBand[] = [];
+    if (sharedText && rightCards.length > 0) {
+      const cap = buildCaption(sharedText, tileW, 2);
+      if (cap) {
+        captionBands.push({
+          x: right.x,
+          bottomY: right.y + right.height,
+          width: tileW,
+          maxHeight: Math.round(tileH * 0.5),
+          caption: cap,
+          cardIndices: rightCards.map((_, i) => i),
+        });
+      }
+    }
+    return { x: right.x, y: right.y, width: right.width, height: right.height, cards, captionBands };
+  }
+
+  // Individual 2, 3, or 4 photos placed directly inside the right & left 2-photo columns:
+  const arranged = arrangePhotoItemsForWidescreenColumns(rawList);
+  const cText = (i: number) => arranged[i]?.caption?.trim() ?? "";
+  const rects: { x: number; y: number; w: number; h: number; panel: "left" | "right" }[] =
+    count === 2
+      ? [
+          { x: right.x, y: right.y, w: tileW, h: tileH, panel: "right" },
+          { x: right.x, y: right.y + tileH, w: tileW, h: tileH, panel: "right" },
+        ]
+      : count === 3
+        ? [
+            { x: right.x, y: right.y, w: tileW, h: tileH, panel: "right" },
+            { x: right.x, y: right.y + tileH, w: tileW, h: tileH, panel: "right" },
+            { x: left.x, y: left.y + tileH, w: tileW, h: tileH, panel: "left" },
+          ]
+        : [
+            { x: right.x, y: right.y, w: tileW, h: tileH, panel: "right" },
+            { x: right.x, y: right.y + tileH, w: tileW, h: tileH, panel: "right" },
+            { x: left.x, y: left.y, w: tileW, h: tileH, panel: "left" },
+            { x: left.x, y: left.y + tileH, w: tileW, h: tileH, panel: "left" },
+          ];
+
+  const cards: PhotoCardPlacement<T>[] = arranged.map((entry, i) => {
+    const r = rects[i];
+    return {
+      x: r.x,
+      y: r.y,
+      width: r.w,
+      height: r.h,
+      photoHeight: r.h,
+      caption: buildCaption(entry.caption, r.w),
+      img: entry.img,
+      panel: r.panel,
+    };
+  });
+
+  const captionBands: PhotoCaptionBand[] = [];
+  const pushCardBand = (idx: number) => {
+    const text = cText(idx);
+    if (!text) return;
+    const card = cards[idx];
+    const cap = buildCaption(text, card.width);
+    if (!cap) return;
+    captionBands.push({
+      x: card.x,
+      bottomY: card.y + card.height,
+      width: card.width,
+      maxHeight: Math.round(card.height * 0.44),
+      caption: cap,
+      cardIndices: [idx],
+    });
+  };
+
+  if (cText(0) && cText(0) === cText(1)) {
+    pushCardBand(1);
+  } else {
+    pushCardBand(0);
+    pushCardBand(1);
+  }
+
+  if (count === 3) {
+    pushCardBand(2);
+  } else if (count === 4) {
+    if (cText(2) && cText(2) === cText(3)) {
+      pushCardBand(3);
+    } else {
+      pushCardBand(2);
+      pushCardBand(3);
+    }
+  }
+
+  return { x: right.x, y: right.y, width: right.width, height: right.height, cards, captionBands };
+}
+
+function arrangePhotoItemsForWidescreenColumns<T extends { caption?: string }>(items: T[]): T[] {
+  const count = items.length;
+  if (count <= 2) return items;
+  const groups: { key: string; indices: number[] }[] = [];
+  const byKey = new Map<string, { key: string; indices: number[] }>();
+  for (let i = 0; i < count; i++) {
+    const key = items[i].caption?.trim() ?? "";
+    if (!key) continue;
+    let g = byKey.get(key);
+    if (!g) {
+      g = { key, indices: [] };
+      byKey.set(key, g);
+      groups.push(g);
+    }
+    g.indices.push(i);
+  }
+  if (count === 3) {
+    const pair = groups.find(g => g.indices.length === 2);
+    if (!pair) return items;
+    const otherIdx = [0, 1, 2].find(i => !pair.indices.includes(i))!;
+    // Put matching pair on Right column [0, 1] and unique photo on Left-Bottom [2]
+    return [items[pair.indices[0]], items[pair.indices[1]], items[otherIdx]];
+  }
+  // count === 4: group pairs into columns [0, 1] (right) and [2, 3] (left)
+  return arrangePhotoItemsForCaptionMerging(items);
+}
+
+// Arranges 1~4 photos strictly inside the fixed 4:3 photo area box (captions overlaid inside each photo):
+// - 1: aspect-fit top-aligned inside the box (4:3 photo fills the 4:3 box)
+// - 2: gapless 2-column row top-aligned inside the box
+// - 3: triangle layout (1 centered on top row, 2 gapless on bottom row), each exact 4:3
+// - 4: gapless 2x2 grid filling the exact 4:3 box (each tile 4:3, captions inside)
+export function routePhotoGroupLayout<T extends PhotoDimensionLike>(
+  aspect: RouteAspectSpec,
+  hudInset: number,
+  items: { img?: T; caption?: string }[],
+  position?: HudPosition,
+  opts?: {
+    photoScale?: number;
+    fontScale?: number;
+    fontPreset?: RouteFontPresetId;
+    ctx?: CanvasRenderingContext2D | null;
+    collageParts?: T[];
+    leftPosition?: HudPosition;
+  },
+): PhotoGroupLayout<T> {
+  if (aspect.id === "16:9") {
+    return layoutWidescreenPhotos(aspect, hudInset, items, position, opts);
+  }
+  const box = routePhotoAreaBounds(aspect, hudInset, position, opts?.photoScale ?? 1);
+  const rawList = items.length > 0 ? items.slice(0, 4) : [{ img: undefined, caption: undefined }];
+  const list = arrangePhotoItemsForCaptionMerging(rawList);
+  const count = list.length;
+  const buildCaption = (text: string | undefined, width: number, maxLines = 2) =>
+    text
+      ? layoutRoutePhotoCaption(text, width, opts?.fontScale ?? 1, opts?.fontPreset ?? "source", opts?.ctx, maxLines)
+      : null;
+
+  const captionBands: PhotoCaptionBand[] = [];
+  const pushBand = (cardIndices: number[], cards: PhotoCardPlacement<T>[], text: string | undefined) => {
+    const clean = text?.trim();
+    if (!clean || !cardIndices.length) return;
+    const first = cards[cardIndices[0]];
+    const last = cards[cardIndices[cardIndices.length - 1]];
+    const width = last.x + last.width - first.x;
+    const merged = cardIndices.length > 1;
+    const caption = buildCaption(clean, width, merged ? 1 : 2);
+    if (!caption) return;
+    captionBands.push({
+      x: first.x,
+      bottomY: first.y + first.height,
+      width,
+      maxHeight: Math.round(first.height * 0.44),
+      caption,
+      cardIndices,
+    });
+  };
+
+  if (count === 1) {
+    const entry = list[0];
+    const natW = Math.max(1, entry.img?.naturalWidth || entry.img?.width || 4);
+    const natH = Math.max(1, entry.img?.naturalHeight || entry.img?.height || 3);
+    const ratio = Math.min(box.width / natW, box.height / natH);
+    const drawW = Math.max(1, Math.round(natW * ratio));
+    const drawH = Math.max(1, Math.round(natH * ratio));
+    const caption = buildCaption(entry.caption, drawW);
+    const cards: PhotoCardPlacement<T>[] = [
+      {
+        x: box.x,
+        y: box.y,
+        width: drawW,
+        height: drawH,
+        photoHeight: drawH,
+        caption,
+        img: entry.img,
+      },
+    ];
+    pushBand([0], cards, entry.caption);
+    return { x: box.x, y: box.y, width: box.width, height: box.height, cards, captionBands };
+  }
+
+  const col0W = Math.max(1, Math.round(box.width / 2));
+  const col1W = Math.max(1, box.width - col0W);
+  const cText = (i: number) => list[i]?.caption?.trim() ?? "";
+
+  if (count === 2) {
+    const aspectRatios = list
+      .map(entry => {
+        const w = Math.max(1, entry.img?.naturalWidth || entry.img?.width || 4);
+        const h = Math.max(1, entry.img?.naturalHeight || entry.img?.height || 3);
+        return h / w;
+      })
+      .sort((a, b) => a - b);
+    const medianRatio = aspectRatios[Math.floor(aspectRatios.length / 2)] ?? 0.75;
+    const clampedRatio = Math.max(0.55, Math.min(1.35, medianRatio));
+    const rowH = Math.max(16, Math.min(box.height, Math.round((box.width / 2) * clampedRatio)));
+    const widths = [col0W, col1W];
+    let cursorX = box.x;
+    const cards: PhotoCardPlacement<T>[] = list.map((entry, i) => {
+      const w = widths[i];
+      const card: PhotoCardPlacement<T> = {
+        x: cursorX,
+        y: box.y,
+        width: w,
+        height: rowH,
+        photoHeight: rowH,
+        caption: buildCaption(entry.caption, w),
+        img: entry.img,
+      };
+      cursorX += w;
+      return card;
+    });
+    const c0 = cText(0);
+    const c1 = cText(1);
+    if (c0 && c0 === c1) {
+      pushBand([0, 1], cards, c0);
+    } else {
+      pushBand([0], cards, c0);
+      pushBand([1], cards, c1);
+    }
+    return { x: box.x, y: box.y, width: box.width, height: box.height, cards, captionBands };
+  }
+
+  const row0H = Math.max(1, Math.round(box.height / 2));
+  const row1H = Math.max(1, box.height - row0H);
+
+  if (count === 3) {
+    // Triangle layout: 1 centered on top row, 2 side-by-side on bottom row (each tile 4:3).
+    const topX = box.x + Math.round((box.width - col0W) / 2);
+    const rects = [
+      { x: topX, y: box.y, w: col0W, h: row0H },
+      { x: box.x, y: box.y + row0H, w: col0W, h: row1H },
+      { x: box.x + col0W, y: box.y + row0H, w: col1W, h: row1H },
+    ];
+    const cards: PhotoCardPlacement<T>[] = list.map((entry, i) => {
+      const r = rects[i];
+      return {
+        x: r.x,
+        y: r.y,
+        width: r.w,
+        height: r.h,
+        photoHeight: r.h,
+        caption: buildCaption(entry.caption, r.w),
+        img: entry.img,
+      };
+    });
+    const c0 = cText(0);
+    const c1 = cText(1);
+    const c2 = cText(2);
+    if (c0 && c0 === c1 && c1 === c2) {
+      // All 3 same species: omit top caption, render one continuous caption across the bottom 2.
+      pushBand([1, 2], cards, c1);
+    } else {
+      pushBand([0], cards, c0);
+      if (c1 && c1 === c2) {
+        pushBand([1, 2], cards, c1);
+      } else {
+        pushBand([1], cards, c1);
+        pushBand([2], cards, c2);
+      }
+    }
+    return { x: box.x, y: box.y, width: box.width, height: box.height, cards, captionBands };
+  }
+
+  // 4 photos: 2x2 gapless grid filling the exact 4:3 box (each tile 4:3).
+  const rects = [
+    { x: box.x, y: box.y, w: col0W, h: row0H },
+    { x: box.x + col0W, y: box.y, w: col1W, h: row0H },
+    { x: box.x, y: box.y + row0H, w: col0W, h: row1H },
+    { x: box.x + col0W, y: box.y + row0H, w: col1W, h: row1H },
+  ];
+  const cards: PhotoCardPlacement<T>[] = list.map((entry, i) => {
+    const r = rects[i];
+    return {
+      x: r.x,
+      y: r.y,
+      width: r.w,
+      height: r.h,
+      photoHeight: r.h,
+      caption: buildCaption(entry.caption, r.w),
+      img: entry.img,
+    };
+  });
+  const c0 = cText(0);
+  const c1 = cText(1);
+  const c2 = cText(2);
+  const c3 = cText(3);
+  if (c0 && c0 === c1 && c1 === c2 && c2 === c3) {
+    // All 4 same species: omit top row captions, render one continuous caption across the bottom 2.
+    pushBand([2, 3], cards, c2);
+  } else {
+    const botMerged = Boolean(c2 && c2 === c3);
+    if (c0 && c0 === c1) {
+      pushBand([0, 1], cards, c0);
+    } else {
+      if (c0 && !(botMerged && c0 === c2)) pushBand([0], cards, c0);
+      if (c1 && !(botMerged && c1 === c2)) pushBand([1], cards, c1);
+    }
+    if (botMerged) {
+      pushBand([2, 3], cards, c2);
+    } else {
+      pushBand([2], cards, c2);
+      pushBand([3], cards, c3);
+    }
+  }
+  return { x: box.x, y: box.y, width: box.width, height: box.height, cards, captionBands };
+}
+
+// The editor uses a 4:3 placeholder between photo cues.
+export function routePhotoBounds(
+  aspect: RouteAspectSpec,
+  hudInset: number,
+  img?: PhotoDimensionLike,
+  position?: HudPosition,
+  opts?: {
+    photoScale?: number;
+    caption?: string;
+    fontScale?: number;
+    fontPreset?: RouteFontPresetId;
+    ctx?: CanvasRenderingContext2D | null;
+  },
+) {
+  const layout = routePhotoGroupLayout(
+    aspect,
+    hudInset,
+    [{ img, caption: opts?.caption }],
+    position,
+    opts,
+  );
+  const first = layout.cards[0];
+  return {
+    x: layout.x,
+    y: layout.y,
+    width: layout.width,
+    height: layout.height,
+    photoHeight: first.photoHeight,
+    caption: first.caption,
+  };
+}
+
+// Computes the largest unobstructed logical rectangle inside the frame clear of both the HUD box and the photo area.
+export function computeRouteSafeFrame(options: {
+  aspect: RouteAspectSpec;
+  hudInset: number;
+  fontScale: number;
+  fontPreset?: RouteFontPresetId;
+  hudPosition?: HudPosition;
+  hudWidthScale?: number;
+  photoPosition?: HudPosition;
+  photoLeftPosition?: HudPosition;
+  photoScale?: number;
+  story?: RouteStory;
+  routePhotos?: Record<string, StoredRoutePhoto>;
+}): RouteSafeFrame {
+  const {
+    aspect,
+    hudInset,
+    fontScale,
+    hudPosition,
+    hudWidthScale = 1,
+    photoPosition,
+    photoLeftPosition,
+    photoScale = 1,
+  } = options;
+  const { logW, logH } = aspect;
+  const inset = Math.max(0, Math.min(30, hudInset));
+  const pad = 12;
+
+  const left = Math.round(aspect.deadSide + inset);
+  const right = Math.round(logW - aspect.deadSide - inset);
+  let top = Math.round(aspect.deadTop + inset);
+  let bottom = Math.round(logH - aspect.deadBottom - inset);
+
+  const hud = routeHudBounds(aspect, inset, fontScale, hudPosition, hudWidthScale);
+
+  // On 16:9 widescreen, always keep routes in the unobstructed center stage between the left & right 2-photo boxes
+  // and clear of the HUD box.
+  if (aspect.id === "16:9") {
+    const { right: rBox, left: lBox } = routeWidescreenPhotoBoxes(
+      aspect,
+      inset,
+      photoPosition,
+      photoLeftPosition,
+      photoScale,
+    );
+    const first = lBox.x <= rBox.x ? lBox : rBox;
+    const second = lBox.x <= rBox.x ? rBox : lBox;
+    const centerLeft = Math.max(left, first.x + first.width + pad);
+    const centerRight = Math.min(right, second.x - pad);
+
+    let cTop = top;
+    let cBottom = bottom;
+    const hudOverlapsCenter = hud.x < centerRight && hud.x + hud.width > centerLeft;
+    if (hudOverlapsCenter) {
+      if (hud.y + hud.height / 2 <= (cTop + cBottom) / 2) {
+        cTop = Math.max(cTop, hud.y + hud.height + pad);
+      } else {
+        cBottom = Math.min(cBottom, hud.y - pad);
+      }
+    }
+    if (centerRight - centerLeft >= 60 && cBottom - cTop >= 48) {
+      return { left: centerLeft, top: cTop, right: centerRight, bottom: cBottom };
+    }
+    const leftOfRight = { left, top: cTop, right: Math.min(right, rBox.x - pad), bottom: cBottom };
+    if (leftOfRight.right - leftOfRight.left >= 60 && cBottom - cTop >= 48) return leftOfRight;
+    const rightOfLeft = { left: Math.max(left, lBox.x + lBox.width + pad), top: cTop, right, bottom: cBottom };
+    if (rightOfLeft.right - rightOfLeft.left >= 60 && cBottom - cTop >= 48) return rightOfLeft;
+    return { left, top: cTop, right, bottom: cBottom };
+  }
+
+  const hudCenterY = hud.y + hud.height / 2;
+  if (hudCenterY <= (top + bottom) / 2) {
+    top = Math.max(top, hud.y + hud.height + pad);
+  } else {
+    bottom = Math.min(bottom, hud.y - pad);
+  }
+
+  const photoArea = routePhotoAreaBounds(aspect, inset, photoPosition, photoScale);
+
+  const pMinX = photoArea.x;
+  const pMinY = photoArea.y;
+  const pMaxX = photoArea.x + photoArea.width;
+  const pMaxY = photoArea.y + photoArea.height;
+
+  const overlapsPhoto = pMinX < right && pMaxX > left && pMinY < bottom && pMaxY > top;
+  if (overlapsPhoto) {
+    const clampRect = (l: number, t: number, r: number, b: number): RouteSafeFrame => ({
+      left: Math.round(l),
+      top: Math.round(t),
+      right: Math.round(r),
+      bottom: Math.round(b),
+    });
+    const area = (r: RouteSafeFrame) => Math.max(0, r.right - r.left) * Math.max(0, r.bottom - r.top);
+
+    const above = clampRect(left, top, right, Math.min(bottom, pMinY - pad));
+    const below = clampRect(left, Math.max(top, pMaxY + pad), right, bottom);
+    const rightOf = clampRect(Math.max(left, pMaxX + pad), top, right, bottom);
+    const leftOf = clampRect(left, top, Math.min(right, pMinX - pad), bottom);
+
+    const minUsableW = Math.round(logW * 0.34);
+    const minUsableH = Math.round(logH * 0.16);
+    const usable = [above, below, rightOf, leftOf].filter(
+      c => c.right - c.left >= minUsableW && c.bottom - c.top >= minUsableH,
+    );
+    if (usable.length > 0) {
+      const score = (c: RouteSafeFrame) => {
+        const w = c.right - c.left;
+        const h = c.bottom - c.top;
+        const isFullWidth = w >= (right - left) * 0.9;
+        return w * h * (isFullWidth ? 1.15 : 1);
+      };
+      usable.sort((a, b) => score(b) - score(a));
+      return usable[0];
+    }
+
+    const bestVertical = area(above) >= area(below) ? above : below;
+    if (bestVertical.bottom - bestVertical.top >= 48) return bestVertical;
+    const bestAny = [above, below, rightOf, leftOf].sort((a, b) => area(b) - area(a))[0];
+    if (bestAny.right - bestAny.left >= 48 && bestAny.bottom - bestAny.top >= 48) return bestAny;
+  }
+
+  return { left, top, right, bottom };
 }
 
 // Both preview and export draw in the aspect preset's logical coordinate space.
@@ -358,19 +1246,24 @@ export function drawRouteOverlay(ctx: CanvasRenderingContext2D, options: {
   fontScale: number;
   hudInset: number;
   hudPosition?: HudPosition;
+  hudWidthScale?: number;
   photoPosition?: HudPosition;
+  photoLeftPosition?: HudPosition;
+  photoScale?: number;
   mapStyle: MapStyleId;
   isKo: boolean;
   photo: ReturnType<typeof sampleRoutePhoto>;
   photoImage?: HTMLImageElement;
+  photoImages?: Map<string, HTMLImageElement> | Record<string, HTMLImageElement>;
+  collagePartIds?: Record<string, string[]>;
 }) {
-  const { plan, story, stats, activeIdx, liveDistanceKm, fade, aspect, mapStyle, isKo, photo, photoImage } = options;
+  const { plan, story, stats, activeIdx, liveDistanceKm, fade, aspect, mapStyle, isKo, photo, photoImage, photoImages, collagePartIds } = options;
   const { logW, logH } = aspect;
   const { bodyFont: CANVAS_FONT, displayFont: DISPLAY_FONT } = ROUTE_FONT_PRESETS[options.fontPreset];
   const isDark = Boolean(MAP_STYLES[mapStyle].isDark);
   const events = story.events;
   const hudInset = Math.max(0, Math.min(30, options.hudInset));
-  const bounds = routeHudBounds(aspect, hudInset, options.fontScale, options.hudPosition);
+  const bounds = routeHudBounds(aspect, hudInset, options.fontScale, options.hudPosition, options.hudWidthScale);
   const { fontScale } = bounds;
   const hudRadius = 2;
   const strokeHudBorder = (ctx: CanvasRenderingContext2D) => {
@@ -434,18 +1327,19 @@ export function drawRouteOverlay(ctx: CanvasRenderingContext2D, options: {
 
     ctx.save();
     const { x: bx, y: by, width: boxW, height: boxH } = bounds;
-    const maxRightW = Math.round(boxW * 0.56);
+    const padX = Math.min(11, Math.max(7, Math.round(boxW * 0.04)));
+    const maxRightW = Math.max(44, Math.round((boxW - padX * 2 - 14) * 0.48));
 
     ctx.font = `400 ${rFont1}px ${CANVAS_FONT}`;
     const rw1 = ctx.measureText(rLine1).width;
     ctx.font = `400 ${rFont2}px ${CANVAS_FONT}`;
     const rw2 = ctx.measureText(rLine2).width;
     const rw3 = ctx.measureText(rLine3).width;
-    const rightColW = Math.min(maxRightW, Math.max(rw1, rw2, rw3, 76 * Math.min(1.3, fontScale)));
+    const rightColW = Math.min(maxRightW, Math.max(rw1, rw2, rw3, Math.min(maxRightW, 76 * Math.min(1.3, fontScale))));
 
     const padY = Math.round(8 * fontScale);
-    const dividerX = bx + boxW - rightColW - 14;
-    const leftMaxW = Math.max(60, dividerX - (bx + 11) - 10);
+    const dividerX = bx + boxW - rightColW - padX - 6;
+    const leftMaxW = Math.max(24, dividerX - (bx + padX) - 6);
 
     // Sleek LiferAtlas label sits neatly inside the top dead zone just above the safe-zone line
     ctx.textAlign = "left";
@@ -489,50 +1383,192 @@ export function drawRouteOverlay(ctx: CanvasRenderingContext2D, options: {
     if (subText) {
       ctx.font = `400 ${lFont1}px ${CANVAS_FONT}`;
       ctx.fillStyle = mainColor;
-      ctx.fillText(dateText, bx + 11, rowY1, leftMaxW);
+      ctx.fillText(dateText, bx + padX, rowY1, leftMaxW);
       ctx.font = `400 ${lFont2}px ${DISPLAY_FONT}`;
-      ctx.fillText(titleText, bx + 11, rowY2, leftMaxW);
+      ctx.fillText(titleText, bx + padX, rowY2, leftMaxW);
       ctx.font = `400 ${lFont3}px ${CANVAS_FONT}`;
       ctx.fillStyle = subColor;
-      ctx.fillText(subText, bx + 11, rowY3, leftMaxW);
+      ctx.fillText(subText, bx + padX, rowY3, leftMaxW);
     } else if (titleText) {
       ctx.font = `400 ${lFont1}px ${CANVAS_FONT}`;
       ctx.fillStyle = mainColor;
-      ctx.fillText(dateText, bx + 11, by + padY + innerH * 0.3, leftMaxW);
+      ctx.fillText(dateText, bx + padX, by + padY + innerH * 0.3, leftMaxW);
       ctx.font = `400 ${lFont2}px ${DISPLAY_FONT}`;
-      ctx.fillText(titleText, bx + 11, by + padY + innerH * 0.72, leftMaxW);
+      ctx.fillText(titleText, bx + padX, by + padY + innerH * 0.72, leftMaxW);
     } else {
       ctx.font = `400 ${lFont1}px ${CANVAS_FONT}`;
       ctx.fillStyle = mainColor;
-      ctx.fillText(dateText, bx + 11, by + boxH / 2, leftMaxW);
+      ctx.fillText(dateText, bx + padX, by + boxH / 2, leftMaxW);
     }
 
     // Right column: cumulative species / checklists / distance
     ctx.textAlign = "right";
     ctx.font = `400 ${rFont1}px ${CANVAS_FONT}`;
     ctx.fillStyle = mainColor;
-    ctx.fillText(rLine1, bx + boxW - 11, rowY1, maxRightW);
+    ctx.fillText(rLine1, bx + boxW - padX, rowY1, rightColW);
     ctx.font = `400 ${rFont2}px ${CANVAS_FONT}`;
     ctx.fillStyle = subColor;
-    ctx.fillText(rLine2, bx + boxW - 11, rowY2, maxRightW);
-    ctx.fillText(rLine3, bx + boxW - 11, rowY3, maxRightW);
+    ctx.fillText(rLine2, bx + boxW - padX, rowY2, rightColW);
+    ctx.fillText(rLine3, bx + boxW - padX, rowY3, rightColW);
     ctx.restore();
   };
 
   const drawBottomPhoto = (ctx: CanvasRenderingContext2D) => {
     const active = photo;
     if (!active) return;
-    const img = photoImage;
-    if (!img) return;
-    const { x: bx, y: by, width: drawW, height: drawH } = routePhotoBounds(aspect, hudInset, img, options.photoPosition);
+    const rawItems = active.items?.length
+      ? active.items
+      : [{ photoId: active.photoId, caption: active.caption }];
+    const resolveImage = (photoId: string): HTMLImageElement | undefined => {
+      if (photoImages instanceof Map) return photoImages.get(photoId);
+      if (photoImages && photoId in photoImages) return photoImages[photoId];
+      if (photoImage && photoId === active.photoId) return photoImage;
+      return undefined;
+    };
+    const resolved = rawItems
+      .map(item => ({ img: resolveImage(item.photoId), caption: item.caption }))
+      .filter((entry): entry is { img: HTMLImageElement; caption: string | undefined } => Boolean(entry.img));
+    if (!resolved.length) return;
+
+    let collageParts: HTMLImageElement[] | undefined;
+    if (aspect.id === "16:9" && rawItems.length === 1) {
+      const partIds = collagePartIds?.[rawItems[0].photoId];
+      if (partIds && partIds.length >= 2) {
+        const partImgs = partIds
+          .map(id => resolveImage(id))
+          .filter((img): img is HTMLImageElement => Boolean(img));
+        if (partImgs.length >= 2) collageParts = partImgs;
+      }
+    }
+
+    const group = routePhotoGroupLayout(aspect, hudInset, resolved, options.photoPosition, {
+      photoScale: options.photoScale,
+      fontScale: options.fontScale,
+      fontPreset: options.fontPreset,
+      ctx,
+      collageParts,
+      leftPosition: options.photoLeftPosition,
+    });
+
     ctx.save();
     ctx.globalAlpha *= active.opacity;
-    drawRoundedRect(ctx, bx, by, drawW, drawH, hudRadius);
-    ctx.save();
-    ctx.clip();
-    ctx.drawImage(img, bx, by, drawW, drawH);
-    ctx.restore();
-    strokeHudBorder(ctx);
+
+    const drawCardImage = (card: PhotoCardPlacement<HTMLImageElement>) => {
+      if (!card.img) return;
+      const { x: bx, y: by, width: drawW, height: drawH } = card;
+      const natW = Math.max(1, card.img.naturalWidth || card.img.width || 1);
+      const natH = Math.max(1, card.img.naturalHeight || card.img.height || 1);
+      if (natW / natH < drawW / drawH - 0.02) {
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(bx, by, drawW, drawH);
+        const fitScale = Math.min(drawW / natW, drawH / natH);
+        const dw = natW * fitScale;
+        const dh = natH * fitScale;
+        ctx.drawImage(card.img, 0, 0, natW, natH, bx + (drawW - dw) / 2, by + (drawH - dh) / 2, dw, dh);
+      } else {
+        const coverScale = Math.max(drawW / natW, drawH / natH);
+        const sw = drawW / coverScale;
+        const sh = drawH / coverScale;
+        ctx.drawImage(card.img, (natW - sw) / 2, (natH - sh) / 2, sw, sh, bx, by, drawW, drawH);
+      }
+    };
+
+    const drawCaptionBand = (band: PhotoCaptionBand) => {
+      const { x: bx, bottomY, width: drawW, maxHeight, caption } = band;
+      const capH = Math.min(maxHeight, caption.height);
+      const capY = bottomY - capH;
+      ctx.fillStyle = "rgba(7, 15, 28, 0.74)";
+      ctx.fillRect(bx, capY, drawW, capH);
+
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.16)";
+      ctx.lineWidth = 0.75;
+      ctx.beginPath();
+      ctx.moveTo(bx, capY + 0.5);
+      ctx.lineTo(bx + drawW, capY + 0.5);
+      ctx.stroke();
+
+      ctx.font = `400 ${caption.fontSize}px ${CANVAS_FONT}`;
+      ctx.fillStyle = "#f8fafc";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      const maxTextW = Math.max(12, drawW - caption.padX * 2);
+      const blockH = caption.lines.length * caption.lineHeight;
+      const startY = capY + (capH - blockH) / 2;
+      for (let i = 0; i < caption.lines.length; i++) {
+        const lineY = startY + caption.lineHeight * (i + 0.5);
+        ctx.fillText(caption.lines[i], bx + drawW / 2, lineY, maxTextW);
+      }
+    };
+
+    const hasSeparatePanels = aspect.id === "16:9" && group.cards.some(c => c.panel === "left");
+
+    const drawPanelGroup = (panelCards: PhotoCardPlacement<HTMLImageElement>[], panelBands: PhotoCaptionBand[]) => {
+      if (!panelCards.length) return;
+      const stripX = panelCards.reduce((min, c) => Math.min(min, c.x), Infinity);
+      const stripY = panelCards.reduce((min, c) => Math.min(min, c.y), Infinity);
+      const stripRight = panelCards.reduce((max, c) => Math.max(max, c.x + c.width), -Infinity);
+      const stripBottom = panelCards.reduce((max, c) => Math.max(max, c.y + c.height), -Infinity);
+      const stripW = stripRight - stripX;
+      const stripH = stripBottom - stripY;
+
+      drawRoundedRect(ctx, stripX, stripY, stripW, stripH, hudRadius);
+      ctx.save();
+      ctx.clip();
+      for (const card of panelCards) {
+        drawCardImage(card);
+      }
+      // Draw 1px hairline dividers between touching tiles inside this panel
+      ctx.strokeStyle = isDark ? "rgba(255, 255, 255, 0.24)" : "rgba(15, 23, 42, 0.2)";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      for (const card of panelCards) {
+        if (card.x > stripX) {
+          ctx.moveTo(card.x + 0.5, card.y);
+          ctx.lineTo(card.x + 0.5, card.y + card.height);
+        }
+        if (card.y > stripY) {
+          ctx.moveTo(card.x, card.y + 0.5);
+          ctx.lineTo(card.x + card.width, card.y + 0.5);
+        }
+      }
+      ctx.stroke();
+      for (const band of panelBands) {
+        drawCaptionBand(band);
+      }
+      ctx.restore();
+      drawRoundedRect(ctx, stripX, stripY, stripW, stripH, hudRadius);
+      strokeHudBorder(ctx);
+    };
+
+    if (hasSeparatePanels) {
+      const rightIndices = new Set<number>();
+      const leftIndices = new Set<number>();
+      const rightCards: PhotoCardPlacement<HTMLImageElement>[] = [];
+      const leftCards: PhotoCardPlacement<HTMLImageElement>[] = [];
+      group.cards.forEach((card, i) => {
+        if (card.panel === "left") {
+          leftIndices.add(i);
+          leftCards.push(card);
+        } else {
+          rightIndices.add(i);
+          rightCards.push(card);
+        }
+      });
+      const rightBands = group.captionBands.filter(b => b.cardIndices.some(i => rightIndices.has(i)));
+      const leftBands = group.captionBands.filter(b => b.cardIndices.some(i => leftIndices.has(i)));
+      drawPanelGroup(rightCards, rightBands);
+      drawPanelGroup(leftCards, leftBands);
+    } else if (aspect.id !== "16:9" && group.cards.length === 3) {
+      // Triangle layout: top card drawn standalone so top-left/top-right corners stay transparent;
+      // bottom 2 cards drawn as one joined strip so a merged caption spans seamlessly across both.
+      const [topCard, botLeft, botRight] = group.cards;
+      const topBands = group.captionBands.filter(b => b.cardIndices.includes(0));
+      const botBands = group.captionBands.filter(b => !b.cardIndices.includes(0));
+      drawPanelGroup([topCard], topBands);
+      drawPanelGroup([botLeft, botRight], botBands);
+    } else {
+      drawPanelGroup(group.cards, group.captionBands);
+    }
     ctx.restore();
   };
 
@@ -611,14 +1647,17 @@ export async function exportRouteVideo(opts: {
   fontPreset?: RouteFontPresetId;
   hudInset?: number;
   hudPosition?: HudPosition;
+  hudWidthScale?: number;
   photoPosition?: HudPosition;
+  photoLeftPosition?: HudPosition;
+  photoScale?: number;
   aspectRatio?: RouteAspectId;
   routePhotos?: Record<string, StoredRoutePhoto>;
   viewMode?: "2d" | "globe";
   detailMode?: RouteDetailMode;
   abort: VideoAbortHandle;
   onPhase: (state: { phase: "prep" | "record"; progress: number }) => void;
-}): Promise<{ blob: Blob; ext: "mp4" | "webm"; filename: string } | null> {
+}): Promise<File | null> {
   const {
     mapStyle,
     story,
@@ -655,7 +1694,20 @@ export async function exportRouteVideo(opts: {
   const sx = outW / logW;
   const sy = outH / logH;
 
-  const plan = buildPlaybackPlan(story, home, durationSec, logW, logH, detailMode);
+  const safeFrame = computeRouteSafeFrame({
+    aspect,
+    hudInset: opts.hudInset ?? 16,
+    fontScale: opts.fontScale ?? 1,
+    fontPreset: opts.fontPreset ?? "source",
+    hudPosition: opts.hudPosition,
+    hudWidthScale: opts.hudWidthScale,
+    photoPosition: opts.photoPosition,
+    photoLeftPosition: opts.photoLeftPosition,
+    photoScale: opts.photoScale,
+    story,
+    routePhotos: opts.routePhotos,
+  });
+  const plan = buildPlaybackPlan(story, home, durationSec, logW, logH, detailMode, safeFrame);
   const cfg = MAP_STYLES[mapStyle];
   const isDark = Boolean(cfg.isDark);
   const useGlobe = viewMode === "globe";
@@ -683,23 +1735,42 @@ export async function exportRouteVideo(opts: {
   const tiers = [...new Set(rawTiers.map(z => Math.max(1, Math.min(maxNative, z))))].sort((a, b) => a - b);
   let activeTiers = tiers;
 
-  // Preload all referenced route photo images before encoding frames
+  // Preload all referenced route photo images (plus collage parts for 16:9 split layout) before encoding frames
   const photoImageMap = new Map<string, HTMLImageElement>();
+  const collagePartIds: Record<string, string[]> = {};
   const photoDict = opts.routePhotos ?? {};
   const referencedPhotoIds = new Set<string>();
+  const partDataUrlById = new Map<string, string>();
   for (const ev of events) {
     if (ev.activePhoto?.photoId) referencedPhotoIds.add(ev.activePhoto.photoId);
+    for (const item of ev.activePhoto?.items ?? []) {
+      if (item.photoId) referencedPhotoIds.add(item.photoId);
+    }
+  }
+  if (aspect.id === "16:9") {
+    for (const pid of [...referencedPhotoIds]) {
+      const stored = photoDict[pid];
+      if (stored?.parts && stored.parts.length >= 2) {
+        collagePartIds[pid] = stored.parts.map(p => p.id);
+        for (const part of stored.parts) {
+          if (part.id && part.dataUrl) {
+            partDataUrlById.set(part.id, part.dataUrl);
+            referencedPhotoIds.add(part.id);
+          }
+        }
+      }
+    }
   }
   await Promise.all(
     [...referencedPhotoIds].map(async pid => {
-      const stored = photoDict[pid];
-      if (!stored?.dataUrl) return;
+      const dataUrl = photoDict[pid]?.dataUrl ?? partDataUrlById.get(pid);
+      if (!dataUrl) return;
       try {
         const img = await new Promise<HTMLImageElement>((resolve, reject) => {
           const el = new Image();
           el.onload = () => resolve(el);
           el.onerror = () => reject(new Error("photo load failed"));
-          el.src = stored.dataUrl;
+          el.src = dataUrl;
         });
         photoImageMap.set(pid, img);
       } catch {
@@ -983,8 +2054,10 @@ export async function exportRouteVideo(opts: {
       drawRouteOverlay(outCtx, {
         plan, story, stats: hudSnapshots[activeIdx] ?? null, activeIdx, liveDistanceKm, fade,
         aspect, fontPreset: opts.fontPreset ?? "source", fontScale: opts.fontScale ?? 1,
-        hudInset: opts.hudInset ?? 16, hudPosition: opts.hudPosition, photoPosition: opts.photoPosition, mapStyle, isKo, photo,
+        hudInset: opts.hudInset ?? 16, hudPosition: opts.hudPosition, hudWidthScale: opts.hudWidthScale, photoPosition: opts.photoPosition, photoLeftPosition: opts.photoLeftPosition, photoScale: opts.photoScale, mapStyle, isKo, photo,
         photoImage: photo ? photoImageMap.get(photo.photoId) : undefined,
+        photoImages: photoImageMap,
+        collagePartIds,
       });
       if (showStatsHud && fade < 0.99) {
         outCtx.save();
@@ -1304,18 +2377,7 @@ export async function exportRouteVideo(opts: {
     if (abort.cancelled || !encoded || !encoded.blob.size) return null;
     const safeTag = labelTag.replace(/[\\/:*?"<>|]/g, "-");
     const filename = `LiferAtlas-${isKo ? "경로" : "routes"}_${safeTag}.${encoded.ext}`;
-    const blobUrl = URL.createObjectURL(encoded.blob);
-
-    if (isTouchMobile) {
-      const file = new File([encoded.blob], filename, { type: encoded.blob.type || `video/${encoded.ext}` });
-      const shared = await shareFileIfPossible(file, filename);
-      if (shared) {
-        URL.revokeObjectURL(blobUrl);
-        return null;
-      }
-    }
-    triggerBlobDownload(blobUrl, filename);
-    return { blob: encoded.blob, ext: encoded.ext, filename };
+    return new File([encoded.blob], filename, { type: `video/${encoded.ext}` });
   } finally {
     globeRenderer?.dispose();
     globeStore?.dispose();
