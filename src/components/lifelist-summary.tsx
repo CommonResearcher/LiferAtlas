@@ -1562,9 +1562,7 @@ export function LifeListSummary({
                     <input type="date" required value={rangeDraft.start}
                       onChange={e => {
                         const start = e.target.value;
-                        const end = rangeDraft.end === rangeDraft.start || rangeDraft.end < start
-                          ? start : rangeDraft.end;
-                        setRangeDraft({ start, end });
+                        setRangeDraft({ start, end: start });
                       }} />
                   </label>
                   <label>{L("종료일", "End date")}
