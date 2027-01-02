@@ -1,4 +1,4 @@
-import { drawMotionIcon, motionPaths, type MotionIcon } from "../lib/route-motion";
+import { motionHeading, drawMotionIcon, motionPaths, type MotionIcon } from "../lib/route-motion";
 import { updateRouteHistory } from "../lib/route-history";
 import { countUsage } from "../lib/usage";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type CSSProperties } from "react";
@@ -1310,7 +1310,11 @@ export default function LifeListRoutes({
           const canvas = document.createElement("canvas");
           canvas.width = canvas.height = 64;
           const ctx = canvas.getContext("2d");
-          if (ctx) drawMotionIcon(ctx, te.ev.motionIcon, 32, 32, te.ev.color, 2);
+          const heading = motionHeading(te.ev.coords, eased, point => {
+            const projected = Leaflet.CRS.EPSG3857.latLngToPoint(Leaflet.latLng(point), 10);
+            return [projected.x, projected.y];
+          });
+          if (ctx) drawMotionIcon(ctx, te.ev.motionIcon, 32, 32, heading, 2);
           const size = 32 * previewScale;
           canvas.style.width = canvas.style.height = size + "px";
           Leaflet.marker(head, {
@@ -1816,16 +1820,16 @@ export default function LifeListRoutes({
     if (!leg || !icon) return null;
     const label = motionLabels[icon] + " · " + leg.from.label + " → " + leg.to.label;
     return (
-      <button type="button" className="route-motion-row" title={label}
-        aria-expanded={insertDraft?.afterStopId === id && insertDraft.stopKind === "motion"}
-        onClick={() => setInsertDraft(d => d?.afterStopId === id && d.stopKind === "motion"
-          ? null : { afterStopId: id, stopKind: "motion", label: "" })}>
-        <svg width="17" height="17" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-          <path d={motionPaths[icon]} />
-        </svg>
-        <span>{label}</span>
-        <ChevronDown size={13} />
-      </button>
+      <div className="route-motion-anchor">
+        <button type="button" className="route-motion-row" title={label} aria-label={label}
+          aria-expanded={insertDraft?.afterStopId === id && insertDraft.stopKind === "motion"}
+          onClick={() => setInsertDraft(d => d?.afterStopId === id && d.stopKind === "motion"
+            ? null : { afterStopId: id, stopKind: "motion", label: "" })}>
+          <svg width="17" height="17" viewBox="0 0 24 24" aria-hidden="true" fill="currentColor" fillRule="evenodd">
+            <path d={motionPaths[icon]} />
+          </svg>
+        </button>
+      </div>
     );
   };
   const firstStop = story.stops[0];
@@ -1865,7 +1869,7 @@ export default function LifeListRoutes({
             {(Object.keys(motionLabels) as MotionIcon[]).map(icon => (
               <button key={icon} type="button" aria-pressed={leg.motionIcon === icon}
                 onClick={() => setMotionIcon(draft.afterStopId, icon)}>
-                <svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true" fill="currentColor" fillRule="evenodd">
                   <path d={motionPaths[icon]} />
                 </svg>
                 {motionLabels[icon]}

@@ -1,4 +1,4 @@
-import { drawMotionIcon } from "./route-motion";
+import { motionHeading, drawMotionIcon } from "./route-motion";
 import type Leaflet from "leaflet";
 import type { Lang } from "./i18n";
 import {
@@ -1143,7 +1143,8 @@ export async function exportRouteVideo(opts: {
           } else if (!done) {
             const [hx, hy] = project(head[0], head[1]);
             if (te.ev.motionIcon) {
-              drawMotionIcon(ctx, te.ev.motionIcon, hx, hy, te.ev.color);
+              const heading = motionHeading(te.ev.coords, eased, point => project(...point));
+              drawMotionIcon(ctx, te.ev.motionIcon, hx, hy, heading);
               continue;
             }
             ctx.save();

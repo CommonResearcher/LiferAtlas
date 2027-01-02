@@ -1,4 +1,4 @@
-import { drawMotionIcon, type MotionIcon } from "./route-motion";
+import { motionHeading, drawMotionIcon, type MotionIcon } from "./route-motion";
 import {
   buildTileUrl,
   disposeCorsTile,
@@ -1319,7 +1319,11 @@ export class GlobeRenderer {
       if (!arc.done && arc.showHead !== false) {
         const hp = projectGlobe3D(head, basis);
         if (hp.visible && arc.motionIcon) {
-          drawMotionIcon(outCtx, arc.motionIcon, hp.sx, hp.sy, arc.color, scale);
+          const heading = motionHeading(fullPts, arc.progress, point => {
+            const projected = projectGlobe3D(point, basis);
+            return [projected.sx, projected.sy];
+          });
+          drawMotionIcon(outCtx, arc.motionIcon, hp.sx, hp.sy, heading, scale);
         } else if (hp.visible) {
           outCtx.globalAlpha = 0.26;
           outCtx.fillStyle = arc.color;
