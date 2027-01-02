@@ -1775,7 +1775,10 @@ export default function LifeListRoutes({
           <div className="routes-home-actions">
             {edits.home ? (
               <button type="button" className="routes-mini-btn" aria-label={L("시작점 삭제", "Remove start point")}
-                onClick={() => setEdits(prev => ({ ...prev, home: null }))}>
+                onClick={() => {
+                  if (!window.confirm(L("시작점을 삭제할까요?", "Remove the start point?"))) return;
+                  setEdits(prev => ({ ...prev, home: null }));
+                }}>
                 <Trash2 size={12} />{L("삭제", "Remove")}
               </button>
             ) : (
@@ -2079,7 +2082,7 @@ export default function LifeListRoutes({
               onClick={() => void handleStartVideo(videoDurationSec)}
             >
               <Film size={13} />
-              {L("저장", "Save")}
+              {L("영상 저장", "Save video")}
             </button>
           )}
         </div>
@@ -2113,7 +2116,7 @@ export default function LifeListRoutes({
             onClick={() => void handleStartVideo(videoDurationSec)}
           >
             <Film size={14} />
-            {L("저장", "Save")}
+            {L("영상 저장", "Save video")}
           </button>
         )}
       </div>
@@ -2593,10 +2596,13 @@ export default function LifeListRoutes({
                       drag.moved = true;
                     }
                     if (playMs !== null || !drag.moved) return;
+                    // Reserve vertical touch gestures for scrolling the preview.
+                    const scrollableTouch = e.pointerType === "touch" && stageRef.current?.hasAttribute("data-scroll");
+                    if (scrollableTouch && Math.abs(e.clientX - drag.startX) <= Math.abs(e.clientY - drag.startY)) return;
                     const cur = globeCamRef.current;
                     const degPerPx = Math.max(0.015, Math.min(0.42, (cur.camD - 1) * 0.22 + 0.015));
                     cur.lon = normalizeLon(cur.lon - dx * degPerPx);
-                    cur.lat = Math.max(-85, Math.min(85, cur.lat + dy * degPerPx));
+                    if (!scrollableTouch) cur.lat = Math.max(-85, Math.min(85, cur.lat + dy * degPerPx));
                     setGlobeTick(t => t + 1);
                   }}
                   onPointerUp={e => {

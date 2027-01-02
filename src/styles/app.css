@@ -5508,8 +5508,8 @@ dialog.bird-preview {
   position: relative;
 }
 .routes-mobile-switch {
-  display: flex;
-  align-items: center;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 6px;
   padding: 8px 10px;
   background: var(--atlas-surface);
@@ -5517,13 +5517,13 @@ dialog.bird-preview {
   flex: none;
 }
 .routes-mobile-switch button {
-  flex: 1;
+  min-width: 0;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 5px;
   min-height: 32px;
-  padding: 5px 10px;
+  padding: 5px 4px;
   font-size: 0.8125rem;
   font-weight: 400;
   border-radius: 2px;
@@ -5537,9 +5537,8 @@ dialog.bird-preview {
   color: #fff;
   border-color: transparent;
 }
-.routes-mobile-switch button.routes-mobile-save-btn {
-  flex: 0 0 auto;
-  min-width: 78px;
+@media (max-width: 360px) {
+  .routes-mobile-switch button svg { display: none; }
 }
 .routes-mobile-switch button.routes-video-btn {
   background: #eef2ff;
