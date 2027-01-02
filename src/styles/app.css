@@ -6740,38 +6740,14 @@ dialog.bird-preview {
   color: #105937;
   font-weight: 600;
 }
-.routes-range-bar:has(.routes-split-after-btn) { flex-wrap: wrap; }
-.routes-range-bar:has(.routes-split-after-btn) .routes-range-actions { margin-left: auto; }
-.routes-range-bar {
-  flex: none;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 7px 10px;
-  border-bottom: 1px solid var(--atlas-accent-border);
-  background: var(--atlas-accent-wash);
-  font-size: 0.75rem;
-  font-weight: 400;
-  color: var(--atlas-accent-ink);
-  font-variant-numeric: tabular-nums;
-}
-.routes-range-info {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.routes-range-actions {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  flex: none;
-}
-.routes-range-apply-btn {
+.routes-item-action-stack .routes-group-end {
   background: var(--atlas-accent);
   border-color: var(--atlas-accent);
   color: #fff;
+}
+.routes-item-action-stack .routes-split-after-btn {
+  font-size: .6875rem;
+  padding: 2px 4px;
 }
 .routes-restore-btn {
   color: var(--atlas-accent-ink);

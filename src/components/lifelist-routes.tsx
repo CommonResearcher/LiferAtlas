@@ -179,7 +179,7 @@ export default function LifeListRoutes({
   const [appliedEdits, setAppliedEdits] = useState<RouteEdits>(() => loadRouteEdits());
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [selectedEventId, setSelectedEventId] = useState<string | null>(null);
-  const [rangeStopIds, setRangeStopIds] = useState<string[]>([]);
+  const [groupStartId, setGroupStartId] = useState<string | null>(null);
   const [scrollNodeId, setScrollNodeId] = useState<{ id: string; seq: number } | null>(null);
   const [pickTarget, setPickTarget] = useState<PickTarget | null>(null);
   const [insertDraft, setInsertDraft] = useState<InsertDraft | null>(null);
@@ -612,8 +612,8 @@ export default function LifeListRoutes({
           setPickTarget(null);
           return;
         }
-        if (rangeStopIds.length > 0) {
-          setRangeStopIds([]);
+        if (groupStartId) {
+          setGroupStartId(null);
           return;
         }
       }
@@ -642,7 +642,7 @@ export default function LifeListRoutes({
       document.removeEventListener("mousedown", onPointerDown);
       document.removeEventListener("fullscreenchange", syncNative);
     };
-  }, [fullscreen, pickTarget, rangeStopIds.length, homeMenu, showSettingsMenu, styleModalOpen, videoModalOpen, shareFile]);
+  }, [fullscreen, pickTarget, groupStartId, homeMenu, showSettingsMenu, styleModalOpen, videoModalOpen, shareFile]);
 
   useEffect(() => {
     const el = previewRef.current;
@@ -1461,67 +1461,49 @@ export default function LifeListRoutes({
       }
       return { ...prev, transitionOverrides: next };
     });
-    setRangeStopIds([]);
+    setGroupStartId(null);
   };
 
-  const rangeSelection = useMemo(() => {
-    if (!rangeStopIds.length) return null;
-    const idxMap = new Map<string, number>();
-    story.stops.forEach((s, idx) => idxMap.set(s.id, idx));
-    const firstIdx = idxMap.get(rangeStopIds[0]);
-    if (firstIdx === undefined) return null;
-    if (rangeStopIds.length === 1) {
-      return {
-        startIdx: firstIdx,
-        endIdx: firstIdx,
-        count: 1,
-        ids: new Set<string>([rangeStopIds[0]]),
-        ready: false,
-      };
-    }
-    const secondIdx = idxMap.get(rangeStopIds[1]);
-    if (secondIdx === undefined) {
-      return {
-        startIdx: firstIdx,
-        endIdx: firstIdx,
-        count: 1,
-        ids: new Set<string>([rangeStopIds[0]]),
-        ready: false,
-      };
-    }
-    const startIdx = Math.min(firstIdx, secondIdx);
-    const endIdx = Math.max(firstIdx, secondIdx);
-    const ids = new Set<string>();
-    for (let i = startIdx; i <= endIdx; i++) ids.add(story.stops[i].id);
-    return {
-      startIdx,
-      endIdx,
-      count: endIdx - startIdx + 1,
-      ids,
-      ready: endIdx > startIdx,
-    };
-  }, [rangeStopIds, story.stops]);
-
   const visitsById = useMemo(() => new Map(filteredChecklists.map(c => [c.subId, c])), [filteredChecklists]);
-  // A visit carries the outgoing transition only when it continues the same trip.
-  const splitAfter = rangeSelection?.count === 1
-    ? story.nodes.find(n => n.kind === "visit" && n.transitionKey && n.stop?.id === story.stops[rangeSelection.startIdx].id)
-    : undefined;
+  const stopIndices = useMemo(() => new Map(story.stops.map((stop, i) => [stop.id, i])), [story.stops]);
+  const startIdx = groupStartId ? stopIndices.get(groupStartId) : undefined;
+  useEffect(() => { setGroupStartId(null); }, [country, year, detailMode]);
+  useEffect(() => {
+    if (startIdx === undefined || startIdx >= story.stops.length - 1) setGroupStartId(null);
+  }, [startIdx, story.stops.length]);
 
-  const handleSelectRangeStop = (stopId: string) => {
-    setRangeStopIds(prev => {
-      if (prev.length === 0) return [stopId];
-      if (prev.length === 1) {
-        if (prev[0] === stopId) return [];
-        return [prev[0], stopId];
+  const focusSchedule = (node: StoryNode) => {
+    if (playPrepAbortRef.current) {
+      playPrepAbortRef.current.cancelled = true;
+      playPrepAbortRef.current = null;
+      setPlayPrepProgress(null);
+    }
+    setPlaying(false);
+    setPlayMs(null);
+    setSelectedEventId(null);
+    setSelectedNodeId(node.id);
+    if (window.innerWidth < 1000) setMobilePane("map");
+    // Wait until the mobile preview has a measurable size.
+    requestAnimationFrame(() => {
+      const stage = stageRef.current;
+      if (!stage) return;
+      stage.scrollTop = (stage.scrollHeight - stage.clientHeight) / 2;
+      if (viewMode === "globe") {
+        const canvas = globeCanvasRef.current;
+        if (!canvas) return;
+        globeCamRef.current = {
+          lat: node.lat, lon: node.lon,
+          camD: zoomToGlobeDistance(8, node.lat, canvas.clientWidth, canvas.clientHeight),
+        };
+        setGlobeTick(t => t + 1);
+      } else {
+        mapRef.current?.invalidateSize({ pan: false }).setView([node.lat, toPacificLon(node.lon)], 9, { animate: false });
       }
-      return [stopId];
     });
   };
 
-  const handleGroupSelectedRange = () => {
-    if (!rangeSelection || !rangeSelection.ready) return;
-    const { startIdx, endIdx } = rangeSelection;
+  const handleGroupSelectedRange = (endIdx: number) => {
+    if (startIdx === undefined || endIdx <= startIdx) return;
     setEdits(prev => {
       const next = { ...prev.transitionOverrides };
       for (let i = startIdx; i < endIdx; i++) {
@@ -1532,7 +1514,7 @@ export default function LifeListRoutes({
       }
       return { ...prev, transitionOverrides: next };
     });
-    setRangeStopIds([]);
+    setGroupStartId(null);
   };
 
   const tripGroups = useMemo(() => {
@@ -2168,42 +2150,6 @@ export default function LifeListRoutes({
             </div>
           )}
 
-          {rangeSelection && (
-            <div className="routes-range-bar" role="status">
-              <span className="routes-range-info">
-                {rangeSelection.ready
-                  ? isKo
-                    ? `${rangeSelection.count}개 일정 선택 (${formatDateRange(story.stops[rangeSelection.startIdx].startDate, story.stops[rangeSelection.endIdx].endDate)})`
-                    : `${rangeSelection.count} stops selected`
-                  : L("연결할 끝 일정을 하나 더 클릭하세요", "Click another stop to select range")}
-              </span>
-              <div className="routes-range-actions">
-                {splitAfter && (
-                  <button type="button" className="routes-mini-btn routes-split-after-btn"
-                    onClick={() => handleUnlinkTransitions([splitAfter])}>
-                    {L("이 일정 뒤에서 나누기", "Split after this stop")}
-                  </button>
-                )}
-                {rangeSelection.ready && (
-                  <button
-                    type="button"
-                    className="primary routes-mini-btn routes-range-apply-btn"
-                    onClick={handleGroupSelectedRange}
-                  >
-                    {L("블록 설정", "Group block")}
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className="routes-mini-btn"
-                  onClick={() => setRangeStopIds([])}
-                >
-                  {L("취소", "Cancel")}
-                </button>
-              </div>
-            </div>
-          )}
-
           {/* Visit blocks grouped by trip (gaps between groups imply returning home) */}
           <div className="routes-list">
             {tripGroups.map(group => {
@@ -2245,7 +2191,9 @@ export default function LifeListRoutes({
                       const isVisitNode = node.kind === "visit";
                       const isPhotoNode = node.kind === "photo" && Boolean(node.photoCue);
                       const photoThumb = isPhotoNode && node.photoCue?.photoId ? routePhotos[node.photoCue.photoId] : undefined;
-                      const isRangeSelected = Boolean(isVisitNode && stop && rangeSelection?.ids.has(stop.id));
+                      const stopIdx = isVisitNode && stop ? stopIndices.get(stop.id) : undefined;
+                      const isGroupStart = startIdx !== undefined && stopIdx === startIdx;
+                      const canEndGroup = startIdx !== undefined && stopIdx !== undefined && stopIdx > startIdx;
                       const isInsertOpen = Boolean(isVisitNode && stop && insertDraft?.afterStopId === stop.id);
 
                       return (
@@ -2255,10 +2203,8 @@ export default function LifeListRoutes({
                               if (el) nodeElMapRef.current.set(node.id, el);
                               else nodeElMapRef.current.delete(node.id);
                             }}
-                            className={`routes-item is-${node.kind}${isPhotoNode && node.photoCue?.mode === "hide" ? " is-photo-hide" : ""}${stop?.isHomeRegion && !isHiddenNode ? " is-seoul" : ""}${stop?.isOverseas && !isHiddenNode ? " is-overseas" : ""}${selectedNodeId === node.id ? " is-selected" : ""}${isRangeSelected ? " is-range-selected" : ""}`}
-                            onClick={() => {
-                              if (isVisitNode && stop) handleSelectRangeStop(stop.id);
-                            }}
+                            className={`routes-item is-${node.kind}${isPhotoNode && node.photoCue?.mode === "hide" ? " is-photo-hide" : ""}${stop?.isHomeRegion && !isHiddenNode ? " is-seoul" : ""}${stop?.isOverseas && !isHiddenNode ? " is-overseas" : ""}${selectedNodeId === node.id ? " is-selected" : ""}${isGroupStart ? " is-range-selected" : ""}`}
+                            onClick={() => { if (!isHiddenNode) focusSchedule(node); }}
                           >
                             <span
                               className="routes-item-icon"
@@ -2335,6 +2281,35 @@ export default function LifeListRoutes({
                                   <Eye size={12} />
                                   {L("복원", "Restore")}
                                 </button>
+                              )}
+                              {stop && stopIdx !== undefined && (
+                                <div className="routes-item-action-stack">
+                                  {startIdx === undefined && stopIdx < story.stops.length - 1 && (
+                                    <button type="button" className="routes-mini-btn routes-group-start"
+                                      onClick={() => setGroupStartId(stop.id)}>
+                                      {L("그룹 시작", "Start group")}
+                                    </button>
+                                  )}
+                                  {isGroupStart && (
+                                    <button type="button" className="routes-mini-btn routes-group-cancel"
+                                      onClick={() => setGroupStartId(null)}>
+                                      {L("시작 취소", "Cancel")}
+                                    </button>
+                                  )}
+                                  {canEndGroup && (
+                                    <button type="button" className="primary routes-mini-btn routes-group-end"
+                                      onClick={() => handleGroupSelectedRange(stopIdx)}>
+                                      {L("그룹 닫기", "End group")}
+                                    </button>
+                                  )}
+                                  {startIdx === undefined && node.transitionKey && (
+                                    <button type="button" className="routes-mini-btn routes-split-after-btn"
+                                      title={L("이 일정 뒤에서 나누기", "Split after this stop")}
+                                      onClick={() => handleUnlinkTransitions([node])}>
+                                      {L("뒤에서 나누기", "Split after")}
+                                    </button>
+                                  )}
+                                </div>
                               )}
                               {isVisitNode && stop && (
                                 <div className="routes-item-action-stack">
