@@ -6756,10 +6756,22 @@ dialog.bird-preview {
 .routes-group-actions .routes-mini-btn svg { width: 18px; height: 18px; }
 .routes-group-actions .routes-mini-btn:first-child svg { width: 21px; height: 21px; }
 .routes-group-actions .routes-group-cancel,
-.routes-group-actions .routes-group-end:enabled {
-  background: var(--atlas-accent);
-  border-color: var(--atlas-accent);
-  color: #fff;
+.routes-group-actions .routes-group-end:enabled,
+.routes-group-actions .routes-split-after-btn:is(:hover, :focus-visible, :active) {
+  color: var(--atlas-accent);
+}
+
+/* Mark the boundary before the next visit, after any attached photos or stops. */
+.routes-entry:has(.routes-split-after-btn:is(:hover, :focus-visible, :active)) ~ .routes-entry:has(> .is-visit) {
+  position: relative;
+  &::before {
+    content: "";
+    position: absolute;
+    inset: -3px 0 auto;
+    border-top: 2px dashed var(--atlas-accent);
+    pointer-events: none;
+  }
+  & ~ .routes-entry::before { content: none; }
 }
 .routes-restore-btn {
   color: var(--atlas-accent-ink);

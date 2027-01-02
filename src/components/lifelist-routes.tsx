@@ -2320,7 +2320,7 @@ export default function LifeListRoutes({
                                   </button>
                                   {isLinkedBlock ? (
                                     node.transitionKey && (
-                                      <button type="button" className="routes-mini-btn routes-split-after-btn"
+                                      <button type="button" className="routes-mini-btn plain routes-icon-action routes-split-after-btn"
                                         title={L("이 일정과 다음 일정 사이에서 그룹 나누기", "Cut the group between this stop and the next")}
                                         aria-label={L("이 일정과 다음 일정 사이에서 그룹 나누기", "Cut the group between this stop and the next")}
                                         onClick={() => handleUnlinkTransitions([node])}>
@@ -2329,7 +2329,7 @@ export default function LifeListRoutes({
                                     )
                                   ) : (
                                     <button type="button"
-                                      className={`routes-mini-btn routes-group-bracket ${canEndGroup ? "routes-group-end" : isGroupStart ? "routes-group-cancel" : "routes-group-start"}`}
+                                      className={`routes-mini-btn plain routes-icon-action routes-group-bracket ${canEndGroup ? "routes-group-end" : isGroupStart ? "routes-group-cancel" : "routes-group-start"}`}
                                       title={groupLabel} aria-label={groupLabel}
                                       disabled={!canEndGroup && stopIdx === story.stops.length - 1}
                                       onClick={() => canEndGroup ? handleGroupSelectedRange(stopIdx) : setGroupStartId(isGroupStart ? null : stop.id)}>
