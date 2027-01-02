@@ -1554,10 +1554,15 @@ export function LifeListSummary({
                 <div className="route-period-inputs">
                   <label>{L("시작일", "Start date")}
                     <input type="date" required value={rangeDraft.start}
-                      onChange={e => setRangeDraft({ ...rangeDraft, start: e.target.value })} />
+                      onChange={e => {
+                        const start = e.target.value;
+                        const end = rangeDraft.end === rangeDraft.start || rangeDraft.end < start
+                          ? start : rangeDraft.end;
+                        setRangeDraft({ start, end });
+                      }} />
                   </label>
                   <label>{L("종료일", "End date")}
-                    <input type="date" required value={rangeDraft.end}
+                    <input type="date" required min={rangeDraft.start || undefined} value={rangeDraft.end}
                       onChange={e => setRangeDraft({ ...rangeDraft, end: e.target.value })} />
                   </label>
                   <small role="status">{rangeDraft.start && rangeDraft.end && !validDates
