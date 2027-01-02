@@ -1,4 +1,3 @@
-import { latToMercY, mercYToLat } from "./route-playback";
 import { motionPaths, type MotionIcon } from "./route-motion";
 import { coordsForRegion } from "bird-taxonomy/regions";
 import type { Lang } from "./i18n";
@@ -280,13 +279,13 @@ export function normalizePairKey(a: { lat: number; lon: number }, b: { lat: numb
 export function buildDirectionalCurve(
   from: { lat: number; lon: number },
   to: { lat: number; lon: number },
-  opts?: { repeatIndex?: number; segments?: number; straight?: boolean },
+  opts?: { repeatIndex?: number; segments?: number },
 ): [number, number][] {
   const repeatIndex = opts?.repeatIndex ?? 0;
   const distKm = haversineKm(from.lat, from.lon, to.lat, to.lon);
   const segments = opts?.segments ?? (distKm > 1200 ? 48 : 28);
 
-  if (!opts?.straight && distKm > 1200) {
+  if (distKm > 1200) {
     // Great-circle slerp with gentle perpendicular curve offset
     const toRad = Math.PI / 180;
     const toDeg = 180 / Math.PI;
@@ -361,20 +360,11 @@ export function buildDirectionalCurve(
     });
   }
 
+  // Quadratic Bezier in Pacific-centered coordinates
   const lon1 = toPacificLon(from.lon);
   let lon2 = toPacificLon(to.lon);
   if (lon2 - lon1 > 180) lon2 -= 360;
   if (lon2 - lon1 < -180) lon2 += 360;
-  if (opts?.straight) {
-    // Interpolate in map space so the moving marker stays on the straight line.
-    const y1 = latToMercY(from.lat);
-    const y2 = latToMercY(to.lat);
-    return Array.from({ length: segments + 1 }, (_, i) => {
-      const t = i / segments;
-      return [mercYToLat(y1 + (y2 - y1) * t), lon1 + (lon2 - lon1) * t];
-    });
-  }
-  // Quadratic Bezier in Pacific-centered coordinates
   const lat1 = from.lat;
   const lat2 = to.lat;
   const dLat = lat2 - lat1;
@@ -734,14 +724,13 @@ export function buildRouteStory(
     const pk = normalizePairKey(from, to);
     const rep = pairRepeatCount.get(pk) ?? 0;
     pairRepeatCount.set(pk, rep + 1);
-    const motionIcon = departureId ? edits.motionIcons?.[departureId] : undefined;
-    const coords = buildDirectionalCurve(from, to, { repeatIndex: rep, straight: motionIcon === "ship" });
+    const coords = buildDirectionalCurve(from, to, { repeatIndex: rep });
 
     events.push({
       id: meta.id,
       kind: "arc",
       departureId,
-      motionIcon,
+      motionIcon: departureId ? edits.motionIcons?.[departureId] : undefined,
       sceneRole: meta.sceneRole,
       date: meta.date,
       endDate: meta.endDate,
