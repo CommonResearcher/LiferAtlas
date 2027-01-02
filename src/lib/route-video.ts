@@ -307,6 +307,280 @@ async function runWithConcurrency<T>(tasks: (() => Promise<T>)[], limit: number)
   await Promise.all(workers);
 }
 
+export type HudPosition = { x: number; y: number };
+
+// Dragging uses the same logical pixels as the exported frame, regardless of CSS size.
+export function routeHudBounds(aspect: RouteAspectSpec, inset: number, scale: number, position?: HudPosition) {
+  const fontScale = Math.max(0.6, Math.min(2.5, scale * ROUTE_FONT_BASE));
+  const left = Math.round(aspect.deadSide + inset);
+  const top = Math.round(aspect.deadTop + inset);
+  const width = Math.max(180, aspect.logW - left * 2);
+  const height = Math.round(16 + 39 * fontScale);
+  const custom = aspect.id === "9:16" ? position : undefined;
+  return {
+    x: custom ? Math.round(Math.max(1, Math.min(aspect.logW - width - 1, custom.x))) : left,
+    y: custom ? Math.round(Math.max(16, Math.min(aspect.logH - height - 1, custom.y))) : top,
+    width, height, fontScale,
+  };
+}
+
+// Both preview and export draw in the aspect preset's logical coordinate space.
+export function drawRouteOverlay(ctx: CanvasRenderingContext2D, options: {
+  plan: ReturnType<typeof buildPlaybackPlan>;
+  story: RouteStory;
+  stats: ReturnType<typeof computeCumulativeHudStats> | null;
+  activeIdx: number;
+  liveDistanceKm: number;
+  fade: number;
+  aspect: RouteAspectSpec;
+  fontPreset: RouteFontPresetId;
+  fontScale: number;
+  hudInset: number;
+  hudPosition?: HudPosition;
+  mapStyle: MapStyleId;
+  isKo: boolean;
+  photo: ReturnType<typeof sampleRoutePhoto>;
+  photoImage?: HTMLImageElement;
+}) {
+  const { plan, story, stats, activeIdx, liveDistanceKm, fade, aspect, mapStyle, isKo, photo, photoImage } = options;
+  const { logW, logH } = aspect;
+  const { bodyFont: CANVAS_FONT, displayFont: DISPLAY_FONT } = ROUTE_FONT_PRESETS[options.fontPreset];
+  const isDark = Boolean(MAP_STYLES[mapStyle].isDark);
+  const events = story.events;
+  const hudInset = Math.max(0, Math.min(30, options.hudInset));
+  const bounds = routeHudBounds(aspect, hudInset, options.fontScale, options.hudPosition);
+  const { fontScale } = bounds;
+  const hudRadius = 2;
+  const strokeHudBorder = (ctx: CanvasRenderingContext2D) => {
+    ctx.strokeStyle = isDark ? "rgba(255, 255, 255, 0.28)" : "rgba(15, 23, 42, 0.2)";
+    ctx.lineWidth = 1;
+    ctx.stroke();
+  };
+
+  const drawBottomHud = (ctx: CanvasRenderingContext2D, activeIdx: number, liveDistanceKm: number) => {
+    const te = activeIdx >= 0 ? plan.timedEvents[activeIdx] : null;
+
+
+    // Find the most recent actual visit stop so return-home legs never display "집"
+    let displayStop = te?.ev.stop ?? null;
+    if (!displayStop && activeIdx >= 0) {
+      for (let i = activeIdx; i >= 0; i--) {
+        const s = plan.timedEvents[i].ev.stop;
+        if (s) {
+          displayStop = s;
+          break;
+        }
+      }
+    }
+
+    const dateText = formatHudDate(te?.ev.date) || "LiferAtlas";
+    const titleText = displayStop
+      ? displayStop.countryLabel && displayStop.label !== displayStop.countryLabel
+        ? `${displayStop.countryLabel} · ${displayStop.label}`
+        : displayStop.label
+      : "";
+    const countryCc = displayStop ? (displayStop.cc || (displayStop.isKorea ? "KR" : "")) : "";
+    const countryInfo = countryCc ? stats?.countryStats?.[countryCc] : undefined;
+    const countryPrefix = displayStop ? displayStop.countryLabel || (isKo ? "한국" : "South Korea") : "";
+    const cSp = countryInfo?.species ?? (displayStop?.isOverseas ? (te?.ev.overseasTripSpecies ?? displayStop.speciesCount) : 0);
+    const cChk = countryInfo?.checklists ?? (displayStop?.isOverseas ? (te?.ev.overseasTripChecklists ?? displayStop.checklistCount) : 0);
+    const subText =
+      displayStop && (cSp > 0 || cChk > 0)
+        ? isKo
+          ? `${countryPrefix} ${cSp.toLocaleString()}종 · 체크리스트 ${cChk.toLocaleString()}개`
+          : `${countryPrefix} ${cSp.toLocaleString()} species · ${cChk.toLocaleString()} ${cChk === 1 ? "checklist" : "checklists"}`
+        : "";
+
+    const spCount = stats?.totalSpecies ?? 0;
+    const chkCount = stats?.totalChecklists ?? 0;
+    const rLine1 = isKo ? `${spCount.toLocaleString()}종` : `${spCount.toLocaleString()} species`;
+    const rLine2 = isKo
+      ? `체크리스트 ${chkCount.toLocaleString()}개`
+      : `${chkCount.toLocaleString()} ${chkCount === 1 ? "checklist" : "checklists"}`;
+    const rLine3 = `${Math.round(liveDistanceKm).toLocaleString("en-US")} km`;
+
+    const mainColor = isDark ? "#f8fafc" : "#1e293b";
+    const subColor = isDark ? "rgba(248, 250, 252, 0.78)" : "rgba(30, 41, 59, 0.76)";
+    const dividerColor = isDark ? "rgba(255, 255, 255, 0.14)" : "rgba(15, 23, 42, 0.12)";
+
+    const lFont1 = 11 * fontScale;
+    const lFont2 = 10 * fontScale;
+    const lFont3 = 8.5 * fontScale;
+    const rFont1 = 11.5 * fontScale;
+    const rFont2 = 9.5 * fontScale;
+    const brandFont = 6.8 * Math.min(1.3, fontScale);
+
+    ctx.save();
+    const { x: bx, y: by, width: boxW, height: boxH } = bounds;
+    const maxRightW = Math.round(boxW * 0.56);
+
+    ctx.font = `400 ${rFont1}px ${CANVAS_FONT}`;
+    const rw1 = ctx.measureText(rLine1).width;
+    ctx.font = `400 ${rFont2}px ${CANVAS_FONT}`;
+    const rw2 = ctx.measureText(rLine2).width;
+    const rw3 = ctx.measureText(rLine3).width;
+    const rightColW = Math.min(maxRightW, Math.max(rw1, rw2, rw3, 76 * Math.min(1.3, fontScale)));
+
+    const padY = Math.round(8 * fontScale);
+    const dividerX = bx + boxW - rightColW - 14;
+    const leftMaxW = Math.max(60, dividerX - (bx + 11) - 10);
+
+    // Sleek LiferAtlas label sits neatly inside the top dead zone just above the safe-zone line
+    ctx.textAlign = "left";
+    ctx.textBaseline = "bottom";
+    ctx.font = `400 ${brandFont}px ${DISPLAY_FONT}`;
+    ctx.shadowColor = "rgba(0, 0, 0, 0.55)";
+    ctx.shadowBlur = 4;
+    ctx.fillStyle = isDark || mapStyle === "satellite" ? "rgba(248, 250, 252, 0.86)" : "rgba(15, 23, 42, 0.78)";
+    ctx.fillText("LiferAtlas", bx + 1, by - 4);
+    ctx.shadowColor = "transparent";
+    ctx.shadowBlur = 0;
+
+    // High-contrast crisp square eBird-style HUD card inside safe zone
+    ctx.shadowColor = isDark ? "rgba(0, 0, 0, 0.42)" : "rgba(15, 23, 42, 0.16)";
+    ctx.shadowBlur = 12;
+    ctx.shadowOffsetY = 3;
+    drawRoundedRect(ctx, bx, by, boxW, boxH, hudRadius);
+    ctx.fillStyle = isDark ? "rgba(7, 15, 28, 0.86)" : "rgba(255, 255, 255, 0.93)";
+    ctx.fill();
+    ctx.shadowColor = "transparent";
+    ctx.shadowBlur = 0;
+    ctx.shadowOffsetY = 0;
+    strokeHudBorder(ctx);
+
+    // Subtle vertical hairline divider between left & right columns
+    ctx.strokeStyle = dividerColor;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(dividerX, by + padY);
+    ctx.lineTo(dividerX, by + boxH - padY);
+    ctx.stroke();
+
+    const innerH = boxH - padY * 2;
+    const rowY1 = by + padY + innerH * (1 / 6);
+    const rowY2 = by + padY + innerH * (3 / 6);
+    const rowY3 = by + padY + innerH * (5 / 6);
+
+    // Left column: date + location + country cumulative species/checklists
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    if (subText) {
+      ctx.font = `400 ${lFont1}px ${CANVAS_FONT}`;
+      ctx.fillStyle = mainColor;
+      ctx.fillText(dateText, bx + 11, rowY1, leftMaxW);
+      ctx.font = `400 ${lFont2}px ${DISPLAY_FONT}`;
+      ctx.fillText(titleText, bx + 11, rowY2, leftMaxW);
+      ctx.font = `400 ${lFont3}px ${CANVAS_FONT}`;
+      ctx.fillStyle = subColor;
+      ctx.fillText(subText, bx + 11, rowY3, leftMaxW);
+    } else if (titleText) {
+      ctx.font = `400 ${lFont1}px ${CANVAS_FONT}`;
+      ctx.fillStyle = mainColor;
+      ctx.fillText(dateText, bx + 11, by + padY + innerH * 0.3, leftMaxW);
+      ctx.font = `400 ${lFont2}px ${DISPLAY_FONT}`;
+      ctx.fillText(titleText, bx + 11, by + padY + innerH * 0.72, leftMaxW);
+    } else {
+      ctx.font = `400 ${lFont1}px ${CANVAS_FONT}`;
+      ctx.fillStyle = mainColor;
+      ctx.fillText(dateText, bx + 11, by + boxH / 2, leftMaxW);
+    }
+
+    // Right column: cumulative species / checklists / distance
+    ctx.textAlign = "right";
+    ctx.font = `400 ${rFont1}px ${CANVAS_FONT}`;
+    ctx.fillStyle = mainColor;
+    ctx.fillText(rLine1, bx + boxW - 11, rowY1, maxRightW);
+    ctx.font = `400 ${rFont2}px ${CANVAS_FONT}`;
+    ctx.fillStyle = subColor;
+    ctx.fillText(rLine2, bx + boxW - 11, rowY2, maxRightW);
+    ctx.fillText(rLine3, bx + boxW - 11, rowY3, maxRightW);
+    ctx.restore();
+  };
+
+  const drawBottomPhoto = (ctx: CanvasRenderingContext2D) => {
+    const active = photo;
+    if (!active) return;
+    const img = photoImage;
+    if (!img) return;
+    const natW = Math.max(1, img.naturalWidth || img.width);
+    const natH = Math.max(1, img.naturalHeight || img.height);
+
+    const maxW = aspect.id === "16:9" ? Math.min(160, Math.round(logW * 0.26)) : Math.round(logW * 0.34);
+    const maxH = aspect.id === "16:9" ? Math.round(logH * 0.38) : Math.round(logH * 0.24);
+    const ratio = Math.min(maxW / natW, maxH / natH);
+    const drawW = Math.max(1, Math.round(natW * ratio));
+    const drawH = Math.max(1, Math.round(natH * ratio));
+    const bx = Math.round(aspect.deadSide + hudInset);
+    const by = Math.round(logH - aspect.deadBottom - hudInset - drawH);
+    ctx.save();
+    ctx.globalAlpha *= active.opacity;
+    drawRoundedRect(ctx, bx, by, drawW, drawH, hudRadius);
+    ctx.save();
+    ctx.clip();
+    ctx.drawImage(img, bx, by, drawW, drawH);
+    ctx.restore();
+    strokeHudBorder(ctx);
+    ctx.restore();
+  };
+
+  const drawFinaleLetterbox = (ctx: CanvasRenderingContext2D, fadeU: number, totalDistanceKm: number) => {
+    if (fadeU <= 0.01) return;
+    const firstDate = events[0]?.date ?? "";
+    const lastDate = events[events.length - 1]?.date ?? "";
+    const firstYear = firstDate.slice(0, 4);
+    const lastYear = lastDate.slice(0, 4);
+    const yearTitle = firstYear && lastYear && firstYear !== lastYear ? `${firstYear} – ${lastYear}` : lastYear || "LiferAtlas";
+    const finalStats = stats;
+    const summaryLine = finalStats
+      ? isKo
+        ? `${finalStats.totalSpecies.toLocaleString()}종  ·  체크리스트 ${finalStats.totalChecklists.toLocaleString()}개  ·  ${Math.round(totalDistanceKm).toLocaleString("en-US")} km`
+        : `${finalStats.totalSpecies.toLocaleString()} species  ·  ${finalStats.totalChecklists.toLocaleString()} ${finalStats.totalChecklists === 1 ? "checklist" : "checklists"}  ·  ${Math.round(totalDistanceKm).toLocaleString("en-US")} km`
+      : "";
+
+    const mainColor = isDark ? "#f8fafc" : "#1e293b";
+    const subColor = isDark ? "rgba(248, 250, 252, 0.76)" : "rgba(30, 41, 59, 0.74)";
+
+    ctx.save();
+    ctx.globalAlpha = fadeU;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+
+    // Top letterbox title
+    const topY =
+      aspect.id === "9:16"
+        ? Math.round(108 + 8 * fontScale)
+        : Math.round(aspect.deadTop + 18 + 8 * fontScale);
+    ctx.font = `400 ${20 * fontScale}px ${DISPLAY_FONT}`;
+    ctx.fillStyle = mainColor;
+    ctx.fillText(yearTitle, logW / 2, topY);
+
+    // Bottom letterbox summary + LiferAtlas brand
+    const summaryY =
+      aspect.id === "9:16"
+        ? Math.round(452 - 5 * fontScale)
+        : Math.round(logH - aspect.deadBottom - 20 - 4 * fontScale);
+    if (summaryLine) {
+      ctx.font = `400 ${11 * fontScale}px ${CANVAS_FONT}`;
+      ctx.fillStyle = mainColor;
+      ctx.fillText(summaryLine, logW / 2, summaryY, logW - 36);
+    }
+    ctx.font = `400 ${7 * Math.min(1.3, fontScale)}px ${DISPLAY_FONT}`;
+    ctx.fillStyle = subColor;
+    const brandMaxY = aspect.id === "9:16" ? 478 : logH - 10;
+    ctx.fillText("LiferAtlas", logW / 2, Math.min(brandMaxY, summaryY + Math.round(12 * fontScale + 4)));
+    ctx.restore();
+  };
+
+  if (fade < 0.99) {
+    ctx.save();
+    ctx.globalAlpha = 1 - fade;
+    drawBottomHud(ctx, activeIdx, liveDistanceKm);
+    drawBottomPhoto(ctx);
+    ctx.restore();
+  }
+  drawFinaleLetterbox(ctx, fade, liveDistanceKm);
+}
+
 export async function exportRouteVideo(opts: {
   map: Leaflet.Map;
   mapStyle: MapStyleId;
@@ -323,6 +597,7 @@ export async function exportRouteVideo(opts: {
   fontScale?: number;
   fontPreset?: RouteFontPresetId;
   hudInset?: number;
+  hudPosition?: HudPosition;
   aspectRatio?: RouteAspectId;
   routePhotos?: Record<string, StoredRoutePhoto>;
   viewMode?: "2d" | "globe";
@@ -346,14 +621,11 @@ export async function exportRouteVideo(opts: {
   } = opts;
   const dotScale = Math.max(0.3, Math.min(2.5, (opts.dotScale ?? 1) * ROUTE_DOT_BASE));
   const lineScale = Math.max(0.3, Math.min(2.5, (opts.lineScale ?? 1) * ROUTE_LINE_BASE));
-  const fontScale = Math.max(0.6, Math.min(2.5, (opts.fontScale ?? 1) * ROUTE_FONT_BASE));
-  const hudInset = Math.max(0, Math.min(30, opts.hudInset ?? 16));
   const aspect = ROUTE_ASPECT_PRESETS[opts.aspectRatio ?? "9:16"] ?? ROUTE_ASPECT_PRESETS["9:16"];
   const logW = aspect.logW;
   const logH = aspect.logH;
   const fontSpec = ROUTE_FONT_PRESETS[opts.fontPreset ?? "source"] ?? ROUTE_FONT_PRESETS.source;
   const CANVAS_FONT = fontSpec.bodyFont;
-  const DISPLAY_FONT = fontSpec.displayFont;
   const isKo = lang === "ko";
   const events = story.events;
   if (!events.length) return null;
@@ -692,181 +964,20 @@ export async function exportRouteVideo(opts: {
       ctx.restore();
     };
 
-    const hudRadius = 2;
-    const strokeHudBorder = (ctx: CanvasRenderingContext2D) => {
-      ctx.strokeStyle = isDark ? "rgba(255, 255, 255, 0.28)" : "rgba(15, 23, 42, 0.2)";
-      ctx.lineWidth = 1;
-      ctx.stroke();
-    };
-
-    const drawBottomHud = (ctx: CanvasRenderingContext2D, activeIdx: number, liveDistanceKm: number) => {
-      const te = activeIdx >= 0 ? plan.timedEvents[activeIdx] : null;
-      const stats = activeIdx >= 0 ? hudSnapshots[activeIdx] : null;
-
-      // Find the most recent actual visit stop so return-home legs never display "집"
-      let displayStop = te?.ev.stop ?? null;
-      if (!displayStop && activeIdx >= 0) {
-        for (let i = activeIdx; i >= 0; i--) {
-          const s = plan.timedEvents[i].ev.stop;
-          if (s) {
-            displayStop = s;
-            break;
-          }
-        }
+    const paintOverlay = (activeIdx: number, liveDistanceKm: number, fade: number, elapsedMs: number) => {
+      const photo = sampleRoutePhoto(plan, elapsedMs, opts.photoDurationSec);
+      drawRouteOverlay(outCtx, {
+        plan, story, stats: hudSnapshots[activeIdx] ?? null, activeIdx, liveDistanceKm, fade,
+        aspect, fontPreset: opts.fontPreset ?? "source", fontScale: opts.fontScale ?? 1,
+        hudInset: opts.hudInset ?? 16, hudPosition: opts.hudPosition, mapStyle, isKo, photo,
+        photoImage: photo ? photoImageMap.get(photo.photoId) : undefined,
+      });
+      if (showStatsHud && fade < 0.99) {
+        outCtx.save();
+        outCtx.globalAlpha = 1 - fade;
+        drawStatsHud(outCtx, activeIdx);
+        outCtx.restore();
       }
-
-      const dateText = formatHudDate(te?.ev.date) || "LiferAtlas";
-      const titleText = displayStop
-        ? displayStop.countryLabel && displayStop.label !== displayStop.countryLabel
-          ? `${displayStop.countryLabel} · ${displayStop.label}`
-          : displayStop.label
-        : "";
-      const countryCc = displayStop ? (displayStop.cc || (displayStop.isKorea ? "KR" : "")) : "";
-      const countryInfo = countryCc ? stats?.countryStats?.[countryCc] : undefined;
-      const countryPrefix = displayStop ? displayStop.countryLabel || (isKo ? "한국" : "South Korea") : "";
-      const cSp = countryInfo?.species ?? (displayStop?.isOverseas ? (te?.ev.overseasTripSpecies ?? displayStop.speciesCount) : 0);
-      const cChk = countryInfo?.checklists ?? (displayStop?.isOverseas ? (te?.ev.overseasTripChecklists ?? displayStop.checklistCount) : 0);
-      const subText =
-        displayStop && (cSp > 0 || cChk > 0)
-          ? isKo
-            ? `${countryPrefix} ${cSp.toLocaleString()}종 · 체크리스트 ${cChk.toLocaleString()}개`
-            : `${countryPrefix} ${cSp.toLocaleString()} species · ${cChk.toLocaleString()} ${cChk === 1 ? "checklist" : "checklists"}`
-          : "";
-
-      const spCount = stats?.totalSpecies ?? 0;
-      const chkCount = stats?.totalChecklists ?? 0;
-      const rLine1 = isKo ? `${spCount.toLocaleString()}종` : `${spCount.toLocaleString()} species`;
-      const rLine2 = isKo
-        ? `체크리스트 ${chkCount.toLocaleString()}개`
-        : `${chkCount.toLocaleString()} ${chkCount === 1 ? "checklist" : "checklists"}`;
-      const rLine3 = `${Math.round(liveDistanceKm).toLocaleString("en-US")} km`;
-
-      const mainColor = isDark ? "#f8fafc" : "#1e293b";
-      const subColor = isDark ? "rgba(248, 250, 252, 0.78)" : "rgba(30, 41, 59, 0.76)";
-      const dividerColor = isDark ? "rgba(255, 255, 255, 0.14)" : "rgba(15, 23, 42, 0.12)";
-
-      const lFont1 = 11 * fontScale;
-      const lFont2 = 10 * fontScale;
-      const lFont3 = 8.5 * fontScale;
-      const rFont1 = 11.5 * fontScale;
-      const rFont2 = 9.5 * fontScale;
-      const brandFont = 6.8 * Math.min(1.3, fontScale);
-
-      ctx.save();
-      // Symmetric inner margin inside safe zone (Reels safe zone for 9:16; clean edge padding for other aspect ratios)
-      const bx = Math.round(aspect.deadSide + hudInset);
-      const boxW = Math.max(180, logW - bx * 2);
-      const maxRightW = Math.round(boxW * 0.56);
-
-      ctx.font = `400 ${rFont1}px ${CANVAS_FONT}`;
-      const rw1 = ctx.measureText(rLine1).width;
-      ctx.font = `400 ${rFont2}px ${CANVAS_FONT}`;
-      const rw2 = ctx.measureText(rLine2).width;
-      const rw3 = ctx.measureText(rLine3).width;
-      const rightColW = Math.min(maxRightW, Math.max(rw1, rw2, rw3, 76 * Math.min(1.3, fontScale)));
-
-      const padY = Math.round(8 * fontScale);
-      const boxH = Math.round(16 + 39 * fontScale);
-      const by = Math.round(aspect.deadTop + hudInset);
-      const dividerX = bx + boxW - rightColW - 14;
-      const leftMaxW = Math.max(60, dividerX - (bx + 11) - 10);
-
-      // Sleek LiferAtlas label sits neatly inside the top dead zone just above the safe-zone line
-      ctx.textAlign = "left";
-      ctx.textBaseline = "bottom";
-      ctx.font = `400 ${brandFont}px ${DISPLAY_FONT}`;
-      ctx.shadowColor = "rgba(0, 0, 0, 0.55)";
-      ctx.shadowBlur = 4;
-      ctx.fillStyle = isDark || mapStyle === "satellite" ? "rgba(248, 250, 252, 0.86)" : "rgba(15, 23, 42, 0.78)";
-      ctx.fillText("LiferAtlas", bx + 1, by - 4);
-      ctx.shadowColor = "transparent";
-      ctx.shadowBlur = 0;
-
-      // High-contrast crisp square eBird-style HUD card inside safe zone
-      ctx.shadowColor = isDark ? "rgba(0, 0, 0, 0.42)" : "rgba(15, 23, 42, 0.16)";
-      ctx.shadowBlur = 12;
-      ctx.shadowOffsetY = 3;
-      drawRoundedRect(ctx, bx, by, boxW, boxH, hudRadius);
-      ctx.fillStyle = isDark ? "rgba(7, 15, 28, 0.86)" : "rgba(255, 255, 255, 0.93)";
-      ctx.fill();
-      ctx.shadowColor = "transparent";
-      ctx.shadowBlur = 0;
-      ctx.shadowOffsetY = 0;
-      strokeHudBorder(ctx);
-
-      // Subtle vertical hairline divider between left & right columns
-      ctx.strokeStyle = dividerColor;
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.moveTo(dividerX, by + padY);
-      ctx.lineTo(dividerX, by + boxH - padY);
-      ctx.stroke();
-
-      const innerH = boxH - padY * 2;
-      const rowY1 = by + padY + innerH * (1 / 6);
-      const rowY2 = by + padY + innerH * (3 / 6);
-      const rowY3 = by + padY + innerH * (5 / 6);
-
-      // Left column: date + location + country cumulative species/checklists
-      ctx.textAlign = "left";
-      ctx.textBaseline = "middle";
-      if (subText) {
-        ctx.font = `400 ${lFont1}px ${CANVAS_FONT}`;
-        ctx.fillStyle = mainColor;
-        ctx.fillText(dateText, bx + 11, rowY1, leftMaxW);
-        ctx.font = `400 ${lFont2}px ${DISPLAY_FONT}`;
-        ctx.fillText(titleText, bx + 11, rowY2, leftMaxW);
-        ctx.font = `400 ${lFont3}px ${CANVAS_FONT}`;
-        ctx.fillStyle = subColor;
-        ctx.fillText(subText, bx + 11, rowY3, leftMaxW);
-      } else if (titleText) {
-        ctx.font = `400 ${lFont1}px ${CANVAS_FONT}`;
-        ctx.fillStyle = mainColor;
-        ctx.fillText(dateText, bx + 11, by + padY + innerH * 0.3, leftMaxW);
-        ctx.font = `400 ${lFont2}px ${DISPLAY_FONT}`;
-        ctx.fillText(titleText, bx + 11, by + padY + innerH * 0.72, leftMaxW);
-      } else {
-        ctx.font = `400 ${lFont1}px ${CANVAS_FONT}`;
-        ctx.fillStyle = mainColor;
-        ctx.fillText(dateText, bx + 11, by + boxH / 2, leftMaxW);
-      }
-
-      // Right column: cumulative species / checklists / distance
-      ctx.textAlign = "right";
-      ctx.font = `400 ${rFont1}px ${CANVAS_FONT}`;
-      ctx.fillStyle = mainColor;
-      ctx.fillText(rLine1, bx + boxW - 11, rowY1, maxRightW);
-      ctx.font = `400 ${rFont2}px ${CANVAS_FONT}`;
-      ctx.fillStyle = subColor;
-      ctx.fillText(rLine2, bx + boxW - 11, rowY2, maxRightW);
-      ctx.fillText(rLine3, bx + boxW - 11, rowY3, maxRightW);
-      ctx.restore();
-    };
-
-    const drawBottomPhoto = (ctx: CanvasRenderingContext2D, elapsedMs: number) => {
-      const active = sampleRoutePhoto(plan, elapsedMs, opts.photoDurationSec);
-      if (!active) return;
-      const img = photoImageMap.get(active.photoId);
-      if (!img) return;
-      const natW = Math.max(1, img.naturalWidth || img.width);
-      const natH = Math.max(1, img.naturalHeight || img.height);
-
-      const maxW = aspect.id === "16:9" ? Math.min(160, Math.round(logW * 0.26)) : Math.round(logW * 0.34);
-      const maxH = aspect.id === "16:9" ? Math.round(logH * 0.38) : Math.round(logH * 0.24);
-      const ratio = Math.min(maxW / natW, maxH / natH);
-      const drawW = Math.max(1, Math.round(natW * ratio));
-      const drawH = Math.max(1, Math.round(natH * ratio));
-      const bx = Math.round(aspect.deadSide + hudInset);
-      const by = Math.round(logH - aspect.deadBottom - hudInset - drawH);
-      ctx.save();
-      ctx.globalAlpha *= active.opacity;
-      drawRoundedRect(ctx, bx, by, drawW, drawH, hudRadius);
-      ctx.save();
-      ctx.clip();
-      ctx.drawImage(img, bx, by, drawW, drawH);
-      ctx.restore();
-      strokeHudBorder(ctx);
-      ctx.restore();
     };
 
     const drawPolarFade = (ctx: CanvasRenderingContext2D, mapTopY: number, mapBottomY: number, fadeU: number) => {
@@ -902,54 +1013,6 @@ export async function exportRouteVideo(opts: {
         ctx.fillStyle = gBot;
         ctx.fillRect(0, endY - fadeH, logW, fadeH);
       }
-      ctx.restore();
-    };
-
-    const drawFinaleLetterbox = (ctx: CanvasRenderingContext2D, fadeU: number, totalDistanceKm: number) => {
-      if (fadeU <= 0.01) return;
-      const firstDate = events[0]?.date ?? "";
-      const lastDate = events[events.length - 1]?.date ?? "";
-      const firstYear = firstDate.slice(0, 4);
-      const lastYear = lastDate.slice(0, 4);
-      const yearTitle = firstYear && lastYear && firstYear !== lastYear ? `${firstYear} – ${lastYear}` : lastYear || "LiferAtlas";
-      const finalStats = hudSnapshots[hudSnapshots.length - 1];
-      const summaryLine = finalStats
-        ? isKo
-          ? `${finalStats.totalSpecies.toLocaleString()}종  ·  체크리스트 ${finalStats.totalChecklists.toLocaleString()}개  ·  ${Math.round(totalDistanceKm).toLocaleString("en-US")} km`
-          : `${finalStats.totalSpecies.toLocaleString()} species  ·  ${finalStats.totalChecklists.toLocaleString()} ${finalStats.totalChecklists === 1 ? "checklist" : "checklists"}  ·  ${Math.round(totalDistanceKm).toLocaleString("en-US")} km`
-        : "";
-
-      const mainColor = isDark ? "#f8fafc" : "#1e293b";
-      const subColor = isDark ? "rgba(248, 250, 252, 0.76)" : "rgba(30, 41, 59, 0.74)";
-
-      ctx.save();
-      ctx.globalAlpha = fadeU;
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-
-      // Top letterbox title
-      const topY =
-        aspect.id === "9:16"
-          ? Math.round(108 + 8 * fontScale)
-          : Math.round(aspect.deadTop + 18 + 8 * fontScale);
-      ctx.font = `400 ${20 * fontScale}px ${DISPLAY_FONT}`;
-      ctx.fillStyle = mainColor;
-      ctx.fillText(yearTitle, logW / 2, topY);
-
-      // Bottom letterbox summary + LiferAtlas brand
-      const summaryY =
-        aspect.id === "9:16"
-          ? Math.round(452 - 5 * fontScale)
-          : Math.round(logH - aspect.deadBottom - 20 - 4 * fontScale);
-      if (summaryLine) {
-        ctx.font = `400 ${11 * fontScale}px ${CANVAS_FONT}`;
-        ctx.fillStyle = mainColor;
-        ctx.fillText(summaryLine, logW / 2, summaryY, logW - 36);
-      }
-      ctx.font = `400 ${7 * Math.min(1.3, fontScale)}px ${DISPLAY_FONT}`;
-      ctx.fillStyle = subColor;
-      const brandMaxY = aspect.id === "9:16" ? 478 : logH - 10;
-      ctx.fillText("LiferAtlas", logW / 2, Math.min(brandMaxY, summaryY + Math.round(12 * fontScale + 4)));
       ctx.restore();
     };
 
@@ -1202,33 +1265,13 @@ export async function exportRouteVideo(opts: {
         }
 
         outCtx.setTransform(sx, 0, 0, sy, 0, 0);
-        if (gCam.finaleFadeU < 0.99) {
-          outCtx.save();
-          outCtx.globalAlpha = 1 - gCam.finaleFadeU;
-          drawBottomHud(outCtx, frameData.lastStartedIdx, frameData.liveDistanceKm);
-          drawBottomPhoto(outCtx, elapsedMs);
-          if (showStatsHud) drawStatsHud(outCtx, frameData.lastStartedIdx);
-          outCtx.restore();
-        }
-        if (gCam.finaleFadeU > 0.01) {
-          drawFinaleLetterbox(outCtx, gCam.finaleFadeU, frameData.liveDistanceKm);
-        }
+        paintOverlay(frameData.lastStartedIdx, frameData.liveDistanceKm, gCam.finaleFadeU, elapsedMs);
         return;
       }
 
       const { lastStartedIdx, liveDistanceKm, finaleFadeU } = render2DMapContent(outCtx, cam, elapsedMs);
 
-      if (finaleFadeU < 0.99) {
-        outCtx.save();
-        outCtx.globalAlpha = 1 - finaleFadeU;
-        drawBottomHud(outCtx, lastStartedIdx, liveDistanceKm);
-        drawBottomPhoto(outCtx, elapsedMs);
-        if (showStatsHud) drawStatsHud(outCtx, lastStartedIdx);
-        outCtx.restore();
-      }
-      if (finaleFadeU > 0.01) {
-        drawFinaleLetterbox(outCtx, finaleFadeU, liveDistanceKm);
-      }
+      paintOverlay(lastStartedIdx, liveDistanceKm, finaleFadeU, elapsedMs);
     };
 
     onPhase({ phase: "record", progress: 0 });

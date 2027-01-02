@@ -1,8 +1,10 @@
+import { countUsage } from "../lib/usage";
 import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   BookOpen,
   CalendarDays,
   Check,
+  ChevronDown,
   ExternalLink,
   FileImage,
   Globe,
@@ -149,6 +151,13 @@ export function LifeListSummary({
     return { tab: "routes", country: hash?.country ?? "", year: hash?.year ?? "" };
   });
   const [tab, setTab] = useState<NavTab>(initialNav.tab);
+  const countedTab = useRef<NavTab | null>(null);
+  useEffect(() => {
+    if (countedTab.current === tab) return;
+    countedTab.current = tab;
+    countUsage(tab);
+  }, [tab]);
+
   const [appSettingsOpen, setAppSettingsOpen] = useState(false);
   const [regionModalOpen, setRegionModalOpen] = useState(false);
   const [regionQuery, setRegionQuery] = useState("");
@@ -840,6 +849,7 @@ export function LifeListSummary({
           >
             <RegionGlobeIcon />
             <span>{activeCountryLabel}</span>
+            {tab === "routes" && <ChevronDown size={13} style={{ flexShrink: 0 }} aria-hidden="true" />}
           </button>
         )}
         {yearOptions.length > 0 && (
@@ -857,6 +867,7 @@ export function LifeListSummary({
               {activeYearCompactLabel}
             </span>
             <span className="year-label-short">{activeYearCompactLabel}</span>
+            {tab === "routes" && <ChevronDown size={13} style={{ flexShrink: 0 }} aria-hidden="true" />}
           </button>
         )}
         {tab !== "routes" && (
@@ -1300,7 +1311,7 @@ export function LifeListSummary({
           aria-label={L("전역 설정", "Settings")}
           title={L("전역 설정", "Settings")}
           aria-expanded={appSettingsOpen}
-          onClick={() => setAppSettingsOpen(true)}
+          onClick={() => { countUsage("settings"); setAppSettingsOpen(true); }}
         >
           <Settings size={16} />
           <span>{L("설정", "Settings")}</span>
@@ -1625,6 +1636,10 @@ export function LifeListSummary({
         </div>}
 
         <div className="app-settings-credits">
+          <p>{L(
+            "탭 진입과 경로 영상 저장 버튼 클릭 횟수를 날짜·접속 국가별로 집계합니다. 통계에는 사용자 식별자, IP 주소, 탐조 기록이나 사진을 저장하지 않습니다.",
+            "We count tab visits and route video save clicks by day and country. These totals contain no user IDs, IP addresses, birding records or photos."
+          )}</p>
           <p>
             {isKo ? "스티커: " : "Stickers: "}
             <a href="https://birdalbum.com/" target="_blank" rel="noopener noreferrer">

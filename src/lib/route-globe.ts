@@ -489,13 +489,18 @@ export class GlobeTileStore {
     };
   }
 
-  private composeDetail(mapStyle: MapStyleId, win: ReturnType<GlobeTileStore["computeDetailWindow"]>): boolean {
-    // 2048x2048 power-of-two WebGL texture: full 256px/tile resolution across 5x8 portrait grid!
-    const wPx = 2048;
-    const hPx = 2048;
+  private composeDetail(
+    mapStyle: MapStyleId,
+    win: ReturnType<GlobeTileStore["computeDetailWindow"]>,
+    size = 2048,
+  ): boolean {
+    // Power-of-two textures allow mipmaps on WebGL 1. Only moving previews
+    // request the smaller patch; a paused preview and the encoder use 2048.
+    const wPx = size;
+    const hPx = size;
     let drawn = 0;
-    this.detailCanvas.width = wPx;
-    this.detailCanvas.height = hPx;
+    if (this.detailCanvas.width !== wPx) this.detailCanvas.width = wPx;
+    if (this.detailCanvas.height !== hPx) this.detailCanvas.height = hPx;
     const ctx = this.detailCanvas.getContext("2d");
     if (!ctx) return false;
     ctx.clearRect(0, 0, wPx, hPx);
@@ -532,9 +537,9 @@ export class GlobeTileStore {
       return layerDrawn;
     };
 
-    for (const parentZ of [4, 5, 6, 7, 8, 9, 10, 11]) {
-      if (parentZ >= win.detailZ) break;
-      drawn += drawLayerAtZoom(parentZ);
+    // Fully cached opaque tiles already cover the patch.
+    if (this.countCachedTargetTiles(mapStyle, win) < win.gridX * win.gridY) {
+      for (let z = 4; z < win.detailZ; z++) drawn += drawLayerAtZoom(z);
     }
 
     const tilePxX = wPx / win.gridX;
@@ -554,7 +559,7 @@ export class GlobeTileStore {
     }
     if (drawn > 0) {
       this.detailPatch = {
-        key: `${win.key}|t${targetDrawn}|a${drawn}`,
+        key: `${win.key}|t${targetDrawn}|a${drawn}|s${size}`,
         winKey: win.key,
         targetCount: targetDrawn,
         canvas: this.detailCanvas,
@@ -597,14 +602,14 @@ export class GlobeTileStore {
     const cachedCount = this.countCachedTargetTiles(mapStyle, win);
 
     if (cachedCount === fullCount) {
-      if (!this.detailPatch || this.detailPatch.winKey !== win.key || this.detailPatch.targetCount !== cachedCount) {
+      if (!this.detailPatch || this.detailCanvas.width !== 2048 || this.detailPatch.winKey !== win.key || this.detailPatch.targetCount !== cachedCount) {
         this.composeDetail(mapStyle, win);
       }
       return this.detailPatch;
     }
 
     // Immediately composite whatever coarser/partial tiles we already have so the screen never stays on z=3
-    if (!this.detailPatch || this.detailPatch.winKey !== win.key || this.detailPatch.targetCount !== cachedCount) {
+    if (!this.detailPatch || this.detailCanvas.width !== 2048 || this.detailPatch.winKey !== win.key || this.detailPatch.targetCount !== cachedCount) {
       this.composeDetail(mapStyle, win);
     }
 
@@ -647,15 +652,17 @@ export class GlobeTileStore {
     camLon: number,
     zoom: number,
     capZ = 12,
+    movingPreview = false,
   ): DetailPatch | null {
     if (zoom < 1.9) return null;
     const win = this.computeDetailWindow(mapStyle, camLat, camLon, zoom, capZ, this.preloadedHdOffset);
     const cachedCount = this.countCachedTargetTiles(mapStyle, win);
-    if (this.detailPatch && this.detailPatch.winKey === win.key && this.detailPatch.targetCount === cachedCount) {
+    const size = movingPreview ? 1024 : 2048;
+    if (this.detailPatch && this.detailCanvas.width === size && this.detailPatch.winKey === win.key && this.detailPatch.targetCount === cachedCount) {
       return this.detailPatch;
     }
     // Only return a patch if it actually covers the requested window (never return stale patch from another region!)
-    const ok = this.composeDetail(mapStyle, win);
+    const ok = this.composeDetail(mapStyle, win, size);
     return ok ? this.detailPatch : null;
   }
 
@@ -970,6 +977,7 @@ export class GlobeRenderer {
   private quadBuf: WebGLBuffer | null = null;
   private baseTex: WebGLTexture | null = null;
   private detailTex: WebGLTexture | null = null;
+  private lastSphereKey = "";
   private uploadedBaseVersion = "";
   private uploadedDetailKey = "";
   private uniforms: Record<string, WebGLUniformLocation | null> = {};
@@ -1166,7 +1174,14 @@ export class GlobeRenderer {
       gl.uniform1f(this.uniforms.uTanY, basis.tanY);
       gl.uniform1f(this.uniforms.uIsDark, opts.isDark ? 1 : 0);
 
-      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      // preserveDrawingBuffer keeps the previous sphere intact while only
+      // the route layers move. Invalidate on camera, image or size changes.
+      const sphereKey = [safeW, safeH, opts.camLat, opts.camLon, opts.camD, opts.isDark,
+        this.uploadedBaseVersion, detailValid ? this.uploadedDetailKey : ""].join(":");
+      if (sphereKey !== this.lastSphereKey) {
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+        this.lastSphereKey = sphereKey;
+      }
       outCtx.save();
       outCtx.setTransform(1, 0, 0, 1, 0, 0);
       outCtx.drawImage(this.glCanvas, 0, 0, safeW, safeH);

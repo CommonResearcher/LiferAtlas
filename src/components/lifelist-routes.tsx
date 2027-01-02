@@ -1,14 +1,17 @@
+import { countUsage } from "../lib/usage";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import Leaflet from "leaflet";
 import "leaflet/dist/leaflet.css";
 import {
   BedDouble,
   Crosshair,
+  ChevronDown,
   Eye,
   EyeOff,
   Film,
   Focus,
   Frame,
+  Move,
   Globe,
   Image as ImageIcon,
   ImageOff,
@@ -64,7 +67,9 @@ import {
   prewarmLeafletTilesForPlan,
   ROUTE_ASPECT_PRESETS,
   ROUTE_DOT_BASE,
-  ROUTE_FONT_BASE,
+  drawRouteOverlay,
+  routeHudBounds,
+  type HudPosition,
   ROUTE_FONT_PRESETS,
   ROUTE_LINE_BASE,
   type RouteAspectId,
@@ -162,7 +167,7 @@ export default function LifeListRoutes({
   const [pickTarget, setPickTarget] = useState<PickTarget | null>(null);
   const [insertDraft, setInsertDraft] = useState<InsertDraft | null>(null);
   const [routePhotos, setRoutePhotos] = useState<Record<string, StoredRoutePhoto>>({});
-  const [showHomeMenu, setShowHomeMenu] = useState(false);
+  const [homeMenu, setHomeMenu] = useState<"actions" | "records" | null>(null);
   const [showSettingsMenu, setShowSettingsMenu] = useState(false);
   const homeMenuRef = useRef<HTMLDivElement>(null);
   const settingsMenuRef = useRef<HTMLDivElement>(null);
@@ -184,10 +189,16 @@ export default function LifeListRoutes({
     Math.round(loadNumberPref("routes.photoDurationSec", 2, 1, 5)),
   );
   const [fontScale, setFontScale] = useState(() => loadNumberPref("routes.fontScale.v2", 1, 0.7, 1.8));
-  const effectiveDotScale = dotScale * ROUTE_DOT_BASE;
-  const effectiveLineScale = lineScale * ROUTE_LINE_BASE;
-  const effectiveFontScale = fontScale * ROUTE_FONT_BASE;
+  const baseDotScale = Math.max(0.3, Math.min(2.5, dotScale * ROUTE_DOT_BASE));
+  const baseLineScale = Math.max(0.3, Math.min(2.5, lineScale * ROUTE_LINE_BASE));
+
   const [hudInset, setHudInset] = useState(() => Math.round(loadNumberPref("routes.hudInset", 16, 0, 30)));
+  const [hudPosition, setHudPosition] = useState<HudPosition | undefined>(() =>
+    loadPref<HudPosition | undefined>("routes.reelsHud", undefined,
+      (v): v is HudPosition => !!v && typeof v === "object" && "x" in v && "y" in v &&
+        Number.isFinite(v.x) && Number.isFinite(v.y)),
+  );
+  useEffect(() => { savePref("routes.reelsHud", hudPosition ?? null); }, [hudPosition]);
   const [fontPreset, setFontPreset] = useState<RouteFontPresetId>(() =>
     loadPref(
       "routes.fontPreset",
@@ -232,7 +243,22 @@ export default function LifeListRoutes({
     moved: boolean;
   } | null>(null);
 
-  const panelRef = useRef<HTMLDivElement>(null);
+  const previewRef = useRef<HTMLDivElement>(null);
+  const stageRef = useRef<HTMLDivElement>(null);
+  const overlayRef = useRef<HTMLCanvasElement>(null);
+  const [frameWidth, setFrameWidth] = useState(0);
+  const [controlsVisible, setControlsVisible] = useState(false);
+  const hideControls = useRef<number | undefined>(undefined);
+  const revealControls = () => {
+    if (!fullscreen) return;
+    setControlsVisible(true);
+    window.clearTimeout(hideControls.current);
+    hideControls.current = window.setTimeout(() => setControlsVisible(false), 2500);
+  };
+  useEffect(() => {
+    setControlsVisible(false);
+    return () => window.clearTimeout(hideControls.current);
+  }, [fullscreen]);
   const mapHostRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<Leaflet.Map | null>(null);
   const tileRef = useRef<Leaflet.TileLayer | null>(null);
@@ -342,6 +368,15 @@ export default function LifeListRoutes({
   );
 
   const aspectSpec = ROUTE_ASPECT_PRESETS[aspectRatio];
+  const hudBox = routeHudBounds(aspectSpec, hudInset, fontScale, hudPosition);
+  const moveHud = (x: number, y: number) => {
+    const next = routeHudBounds(aspectSpec, hudInset, fontScale, { x, y });
+    setHudPosition({ x: next.x, y: next.y });
+  };
+  const hudDrag = useRef<{ pointer: number; dx: number; dy: number } | null>(null);
+  const previewScale = (frameWidth || aspectSpec.logW) / aspectSpec.logW;
+  const effectiveDotScale = baseDotScale * previewScale;
+  const effectiveLineScale = baseLineScale * previewScale;
 
   const generated = useMemo(
     () => buildRouteStory(filteredChecklists, appliedEdits, lang, detailMode),
@@ -407,21 +442,19 @@ export default function LifeListRoutes({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [playing, playbackPlan]);
 
-  // Follow dynamic camera while playing or scrubbing (in globe mode, pre-position Leaflet at finale overview so 2D tiles load before the dissolve!)
+  // The globe only reveals Leaflet during the final dissolve. Prepare that
+  // single end frame once instead of animating two independent maps.
+  const inPlayback = playMs !== null;
+  const leafletMs = viewMode === "globe" && inPlayback ? playbackPlan?.totalMs ?? null : playMs;
   useEffect(() => {
-    if (playMs === null || !playbackPlan) return;
+    if (leafletMs === null || !playbackPlan) return;
     const m = mapRef.current;
     if (!m) return;
-    if (viewMode === "globe") {
-      const ov = playbackPlan.overview;
-      const hostW = mapHostRef.current?.clientWidth || aspectSpec.logW;
-      const zoomAdjust = Math.log2(Math.max(0.5, hostW / aspectSpec.logW));
-      m.setView([ov.lat, ov.pacLon], ov.zoom + zoomAdjust, { animate: false });
-      return;
-    }
-    const cam = sampleCamera(playbackPlan, playMs);
-    m.setView([cam.lat, cam.pacLon], cam.zoom, { animate: false });
-  }, [playMs, playbackPlan, viewMode]);
+    const cam = viewMode === "globe" ? playbackPlan.overview : sampleCamera(playbackPlan, leafletMs);
+    const zoom = cam.zoom + Math.log2(previewScale);
+    if (m.getZoom() === zoom && m.getCenter().equals([cam.lat, cam.pacLon])) return;
+    m.setView([cam.lat, cam.pacLon], zoom, { animate: false });
+  }, [leafletMs, playbackPlan, viewMode, previewScale]);
 
   const activeUpToIdx = useMemo(() => {
     if (!generated || !generated.events.length) return -1;
@@ -457,11 +490,7 @@ export default function LifeListRoutes({
     return total;
   }, [generated, playMs, playbackPlan, hudStats.totalDistanceKm, story.stats.totalDistanceKm]);
 
-  const activeEvent = useMemo(() => {
-    if (!generated || !generated.events.length || activeUpToIdx < 0) return null;
-    return generated.events[activeUpToIdx];
-  }, [generated, activeUpToIdx]);
-
+  const displayedKm = Math.round(liveDistanceKm);
   const photo = playbackPlan && playMs !== null
     ? sampleRoutePhoto(playbackPlan, playMs, photoDurationSec)
     : null;
@@ -485,24 +514,38 @@ export default function LifeListRoutes({
     return false;
   }, [viewMode, globeFinaleMapBlend, finaleFadeU, playMs, generated]);
 
-  const finaleTitle = useMemo(() => {
-    const src = generated ?? story;
-    const first = src.events[0]?.date ?? "";
-    const last = src.events[src.events.length - 1]?.date ?? "";
-    const fy = first.slice(0, 4);
-    const ly = last.slice(0, 4);
-    return fy && ly && fy !== ly ? `${fy} – ${ly}` : ly || "LiferAtlas";
-  }, [generated, story]);
+  const photoUrl = photo ? routePhotos[photo.photoId]?.dataUrl : undefined;
+  const [loadedPhoto, setLoadedPhoto] = useState<HTMLImageElement>();
+  useEffect(() => {
+    if (!photoUrl) { setLoadedPhoto(undefined); return; }
+    const image = new Image();
+    image.onload = () => setLoadedPhoto(image);
+    image.src = photoUrl;
+    return () => { image.onload = null; };
+  }, [photoUrl]);
 
-  // Most recent actual visit stop (ignores return-home legs so "집" never appears in top-left HUD)
-  const activeDisplayStop = useMemo(() => {
-    if (!generated || !generated.events.length || activeUpToIdx < 0) return null;
-    for (let i = activeUpToIdx; i >= 0; i--) {
-      const s = generated.events[i].stop;
-      if (s) return s;
-    }
-    return null;
-  }, [generated, activeUpToIdx]);
+  const [fontRevision, setFontRevision] = useState(0);
+  useEffect(() => {
+    const redraw = () => setFontRevision(v => v + 1);
+    document.fonts?.addEventListener("loadingdone", redraw);
+    return () => document.fonts?.removeEventListener("loadingdone", redraw);
+  }, []);
+  useLayoutEffect(() => {
+    const canvas = overlayRef.current;
+    const ctx = canvas?.getContext("2d");
+    if (!canvas || !ctx) return;
+    ctx.resetTransform();
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    if (!playbackPlan || !generated) return;
+    ctx.setTransform(canvas.width / aspectSpec.logW, 0, 0, canvas.height / aspectSpec.logH, 0, 0);
+    drawRouteOverlay(ctx, {
+      plan: playbackPlan, story: generated, stats: activeUpToIdx < 0 ? null : hudStats,
+      activeIdx: activeUpToIdx, liveDistanceKm: displayedKm, fade: finaleFadeU, aspect: aspectSpec,
+      fontPreset, fontScale, hudInset, hudPosition, mapStyle, isKo, photo,
+      photoImage: loadedPhoto?.src === photoUrl ? loadedPhoto : undefined,
+    });
+  }, [playbackPlan, generated, activeUpToIdx, hudStats, displayedKm, finaleFadeU, aspectSpec,
+      fontPreset, fontScale, hudInset, hudPosition, mapStyle, isKo, photo, loadedPhoto, photoUrl, fontRevision]);
 
   const krHomeCandidates = useMemo(() => {
     const seen = new Map<string, ChecklistVisit>();
@@ -541,13 +584,17 @@ export default function LifeListRoutes({
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        if (fullscreen) {
+          if (!document.fullscreenElement) setFullscreen(false);
+          return;
+        }
         if (styleModalOpen || videoModalOpen) return;
         if (showSettingsMenu) {
           setShowSettingsMenu(false);
           return;
         }
-        if (showHomeMenu) {
-          setShowHomeMenu(false);
+        if (homeMenu) {
+          setHomeMenu(homeMenu === "records" ? "actions" : null);
           return;
         }
         if (pickTarget) {
@@ -558,22 +605,21 @@ export default function LifeListRoutes({
           setRangeStopIds([]);
           return;
         }
-        if (fullscreen && !document.fullscreenElement) setFullscreen(false);
       }
     };
     const onPointerDown = (e: MouseEvent) => {
       const target = e.target as Node | null;
       if (!target) return;
-      if (showHomeMenu && homeMenuRef.current && !homeMenuRef.current.contains(target)) {
-        setShowHomeMenu(false);
+      if (homeMenu && homeMenuRef.current && !homeMenuRef.current.contains(target)) {
+        setHomeMenu(null);
       }
       if (showSettingsMenu && settingsMenuRef.current && !settingsMenuRef.current.contains(target)) {
         setShowSettingsMenu(false);
       }
     };
     const syncNative = () => {
-      if (!document.fullscreenElement && panelRef.current?.dataset.nativeFs === "1") {
-        delete panelRef.current.dataset.nativeFs;
+      if (!document.fullscreenElement && previewRef.current?.dataset.nativeFs === "1") {
+        delete previewRef.current.dataset.nativeFs;
         setFullscreen(false);
       }
     };
@@ -585,11 +631,13 @@ export default function LifeListRoutes({
       document.removeEventListener("mousedown", onPointerDown);
       document.removeEventListener("fullscreenchange", syncNative);
     };
-  }, [fullscreen, pickTarget, rangeStopIds.length, showHomeMenu, showSettingsMenu, styleModalOpen, videoModalOpen]);
+  }, [fullscreen, pickTarget, rangeStopIds.length, homeMenu, showSettingsMenu, styleModalOpen, videoModalOpen]);
 
   useEffect(() => {
-    const el = panelRef.current;
+    const el = previewRef.current;
     if (fullscreen) {
+      const stage = stageRef.current;
+      if (stage) stage.scrollTop = 0;
       if (el?.requestFullscreen && document.fullscreenElement !== el) {
         el.requestFullscreen()
           .then(() => {
@@ -597,7 +645,7 @@ export default function LifeListRoutes({
           })
           .catch(() => {});
       }
-    } else if (document.fullscreenElement) {
+    } else if (document.fullscreenElement === el && el) {
       document.exitFullscreen().catch(() => {});
       if (el) delete el.dataset.nativeFs;
     }
@@ -673,7 +721,11 @@ export default function LifeListRoutes({
     });
 
     m.setView([36.3, 127.8], 6.5, { animate: false });
-    const ro = new ResizeObserver(() => m.invalidateSize());
+    const ro = new ResizeObserver(([entry]) => {
+      if (!entry.contentRect.width) return;
+      setFrameWidth(entry.contentRect.width);
+      m.invalidateSize({ animate: false });
+    });
     ro.observe(mapHostRef.current);
     return () => {
       ro.disconnect();
@@ -805,7 +857,9 @@ export default function LifeListRoutes({
     const ro = new ResizeObserver(() => setGlobeTick(t => t + 1));
     ro.observe(canvas);
     const onWheel = (e: WheelEvent) => {
-      if (playMs !== null) return;
+      if (inPlayback) return;
+      const stage = stageRef.current;
+      if (stage && stage.scrollHeight > stage.clientHeight && !e.ctrlKey) return;
       e.preventDefault();
       const w = Math.max(1, canvas.clientWidth);
       const h = Math.max(1, canvas.clientHeight);
@@ -820,7 +874,31 @@ export default function LifeListRoutes({
       ro.disconnect();
       canvas.removeEventListener("wheel", onWheel);
     };
-  }, [viewMode, playMs]);
+  }, [viewMode, inPlayback]);
+
+  // A tall frame must scroll even when the pointer starts on the map.
+  useLayoutEffect(() => {
+    const stage = stageRef.current;
+    const frame = overlayRef.current;
+    const map = mapRef.current;
+    if (!stage || !frame || !map) return;
+    const sync = () => {
+      const scroll = !fullscreen && stage.scrollHeight > stage.clientHeight + 1;
+      stage.toggleAttribute("data-scroll", scroll);
+      if (scroll) {
+        map.scrollWheelZoom.disable();
+        if (Leaflet.Browser.touch) map.dragging.disable();
+      } else {
+        map.scrollWheelZoom.enable();
+        map.dragging.enable();
+      }
+    };
+    const observer = new ResizeObserver(sync);
+    observer.observe(stage);
+    observer.observe(frame);
+    sync();
+    return () => observer.disconnect();
+  }, [fullscreen]);
 
   // Pre-warm globe base & initial scene detail tiles as soon as a playback plan is ready
   useEffect(() => {
@@ -863,8 +941,14 @@ export default function LifeListRoutes({
     let dots;
     let pulses;
 
+    let movingPreview = false;
     if (playMs !== null && playbackPlan) {
       const baseCam = sampleCamera(playbackPlan, playMs);
+      if (playing) {
+        const next = sampleCamera(playbackPlan, playMs + playbackPlan.sampleStepMs);
+        movingPreview = Math.abs(next.zoom - baseCam.zoom) > 0.001 ||
+          Math.abs(next.lat - baseCam.lat) + Math.abs(next.pacLon - baseCam.pacLon) > 0.001;
+      }
       const gCam = sampleGlobeCameraFromPlan(playbackPlan, playMs, cw, ch, baseCam);
       camLat = gCam.camLat;
       camLon = gCam.camLon;
@@ -891,7 +975,7 @@ export default function LifeListRoutes({
     store.ensureBaseTiles(mapStyle, bump);
     const detailPatch =
       playMs !== null
-        ? store.prepareSyncDetailForCamera(mapStyle, camLat, camLon, approxZoom, globePreloadedCapZRef.current) ??
+        ? store.prepareSyncDetailForCamera(mapStyle, camLat, camLon, approxZoom, globePreloadedCapZRef.current, movingPreview) ??
           store.ensureDetailTiles(mapStyle, camLat, camLon, approxZoom, bump)
         : store.ensureDetailTiles(mapStyle, camLat, camLon, approxZoom, bump);
 
@@ -907,13 +991,14 @@ export default function LifeListRoutes({
       dots,
       pulses,
       home: edits.home,
-      dotScale: effectiveDotScale,
-      lineScale: effectiveLineScale,
-      logicalWidth: cssW,
+      dotScale: baseDotScale,
+      lineScale: baseLineScale,
+      logicalWidth: aspectSpec.logW,
     });
   }, [
     viewMode,
     globeTick,
+    playing,
     mapStyle,
     generated,
     story,
@@ -922,9 +1007,12 @@ export default function LifeListRoutes({
     edits.home,
     selectedEventId,
     selectedNodeId,
-    effectiveDotScale,
-    effectiveLineScale,
+    baseDotScale,
+    baseLineScale,
+    aspectSpec.logW,
   ]);
+
+  const leafletUpTo = viewMode === "globe" ? generated.events.length - 1 : activeUpToIdx;
 
   // Draw dots for non-Seoul region centers + home + custom markers
   useEffect(() => {
@@ -936,7 +1024,7 @@ export default function LifeListRoutes({
     const grouped = new Map<string, { lat: number; lon: number; label: string; isOverseas: boolean; visits: number; species: number; days: number; lastNodeId: string; color?: string }>();
     const visibleStops = generated
       ? generated.events
-          .slice(0, activeUpToIdx + 1)
+          .slice(0, leafletUpTo + 1)
           .map(e => e.stop)
           .filter((s): s is NonNullable<typeof s> => Boolean(s && !s.isHomeRegion))
       : story.stops.filter(s => !s.isHomeRegion);
@@ -1040,16 +1128,28 @@ export default function LifeListRoutes({
       hm.bindTooltip(escapeHtml(edits.home.label), { direction: "top", offset: [0, -6] });
       hm.addTo(layer);
     }
-  }, [story.stops, generated, activeUpToIdx, edits.home, selectedNodeId, effectiveDotScale, isKo, handleMapClickForPick]);
+  }, [story.stops, generated, leafletUpTo, edits.home, selectedNodeId, effectiveDotScale, isKo, handleMapClickForPick]);
 
-  // Draw directional colored curved arcs (progressive draw during playback/scrubbing)
+  // Keep finished polylines on the map. Only the moving heads need new
+  // geometry each frame. Seeking backwards or entering the finale resets them.
+  const leafletFinale = !!playbackPlan && leafletMs !== null &&
+    leafletMs >= playbackPlan.introMs + playbackPlan.revealMs;
+  const completedArcs = useMemo(() => ({
+    layer: Leaflet.layerGroup(), ids: new Set<number>(), lastMs: -1,
+  }), [playbackPlan, leafletFinale, effectiveLineScale, viewMode, inPlayback]);
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    completedArcs.layer.addTo(map);
+    return () => { completedArcs.layer.remove(); };
+  }, [completedArcs]);
   useEffect(() => {
     const layer = arcLayerRef.current;
     if (!layer) return;
     layer.clearLayers();
     if (!generated || !generated.events.length) return;
 
-    const isAnimating = playMs !== null && playbackPlan !== null;
+    const isAnimating = leafletMs !== null && playbackPlan !== null;
     if (!isAnimating) {
       for (let i = 0; i < generated.events.length; i++) {
         const ev = generated.events[i];
@@ -1094,12 +1194,17 @@ export default function LifeListRoutes({
       return;
     }
 
-    const isFinale = playMs >= playbackPlan.introMs + playbackPlan.revealMs;
+    const isFinale = leafletFinale;
+    if (leafletMs < completedArcs.lastMs) {
+      completedArcs.layer.clearLayers();
+      completedArcs.ids.clear();
+    }
+    completedArcs.lastMs = leafletMs;
     for (let i = 0; i < playbackPlan.timedEvents.length; i++) {
       const te = playbackPlan.timedEvents[i];
-      if (playMs < te.startMs) continue;
-      const done = playMs >= te.endMs;
-      const rawU = done ? 1 : (playMs - te.startMs) / Math.max(1, te.endMs - te.startMs);
+      if (leafletMs < te.startMs || completedArcs.ids.has(i)) continue;
+      const done = leafletMs >= te.endMs;
+      const rawU = done ? 1 : (leafletMs - te.startMs) / Math.max(1, te.endMs - te.startMs);
       const eased = easeEventProgress(te.ev, rawU);
 
       if (te.ev.kind === "arc" && te.ev.coords.length >= 2) {
@@ -1108,6 +1213,8 @@ export default function LifeListRoutes({
           : sliceCoordsProgress(te.ev.coords, eased);
 
         if (pts.length >= 2) {
+          const target = done ? completedArcs.layer : layer;
+          if (done) completedArcs.ids.add(i);
           // Outer glow (thin halo)
           Leaflet.polyline(pts, {
             color: te.ev.color,
@@ -1116,7 +1223,7 @@ export default function LifeListRoutes({
             lineCap: "round",
             lineJoin: "round",
             interactive: false,
-          }).addTo(layer);
+          }).addTo(target);
           // Bright crisp core
           Leaflet.polyline(pts, {
             color: te.ev.color,
@@ -1125,7 +1232,7 @@ export default function LifeListRoutes({
             lineCap: "round",
             lineJoin: "round",
             interactive: false,
-          }).addTo(layer);
+          }).addTo(target);
           if (!done) {
             Leaflet.polyline(pts, {
               color: "#ffffff",
@@ -1167,7 +1274,21 @@ export default function LifeListRoutes({
         }).addTo(layer);
       }
     }
-  }, [generated, playMs, playbackPlan, selectedEventId, effectiveDotScale, effectiveLineScale, handleMapClickForPick]);
+  }, [completedArcs, leafletFinale, generated, leafletMs, playbackPlan, selectedEventId, effectiveDotScale, effectiveLineScale, handleMapClickForPick]);
+
+  const lastMobilePane = useRef<MobilePane | null>(null);
+  useEffect(() => {
+    const mobile = window.matchMedia("(width < 1000px)");
+    const sync = () => {
+      if (!mobile.matches) return;
+      if (lastMobilePane.current === mobilePane) return;
+      lastMobilePane.current = mobilePane;
+      countUsage(mobilePane === "map" ? "route_preview" : "route_editor");
+    };
+    sync();
+    mobile.addEventListener("change", sync);
+    return () => mobile.removeEventListener("change", sync);
+  }, [mobilePane]);
 
   const handleOpenPreview = () => {
     if (isDirty) {
@@ -1229,7 +1350,7 @@ export default function LifeListRoutes({
           const m = mapRef.current;
           const first = playbackPlan.samples[0];
           if (m && first) {
-            m.setView([first.lat, first.pacLon], first.zoom, { animate: false });
+            m.setView([first.lat, first.pacLon], first.zoom + Math.log2(previewScale), { animate: false });
             await new Promise(r => window.setTimeout(r, 120));
           }
         }
@@ -1250,6 +1371,7 @@ export default function LifeListRoutes({
   };
 
   const handleStartVideo = async (sec: number) => {
+    countUsage("route_save");
     const map = mapRef.current;
     const targetStory = isDirty ? story : generated;
     if (!map || !targetStory.events.length) return;
@@ -1281,6 +1403,7 @@ export default function LifeListRoutes({
         fontScale,
         fontPreset,
         hudInset,
+        hudPosition,
         aspectRatio,
         routePhotos,
         viewMode,
@@ -1608,17 +1731,12 @@ export default function LifeListRoutes({
   const missingSpeciesKeys =
     checklists.length > 0 && !checklists.some(c => Array.isArray(c.speciesKeys) && c.speciesKeys.length > 0);
   const eventCountForVideo = (isDirty ? story : generated).events.length;
-  const krHudRegions = hudStats.koreaRegions.slice(0, 10);
-  const extraKrRegions = Math.max(0, hudStats.koreaRegions.length - krHudRegions.length);
-
   return (
     <div
-      ref={panelRef}
       className="routes-panel"
       data-fullscreen={fullscreen || undefined}
       data-mobile-pane={mobilePane}
       data-picking={pickTarget ? "true" : undefined}
-      data-phone-frame="true"
       data-dark-sat={MAP_STYLES[mapStyle].isDark ? "true" : undefined}
     >
       {onUploadFile && (
@@ -1655,40 +1773,40 @@ export default function LifeListRoutes({
             <strong title={edits.home?.label}>{edits.home ? edits.home.label : L("미설정", "Not set")}</strong>
           </div>
           <div className="routes-home-actions">
-            <button
-              type="button"
-              className={pickTarget?.kind === "home" ? "routes-mini-btn is-active" : "routes-mini-btn"}
-              onClick={() => {
-                setShowHomeMenu(false);
-                handleStartPick({ kind: "home" });
-              }}
-            >
-              <Crosshair size={12} />
-              {L("지도 찍기", "Pick")}
-            </button>
-            <button
-              type="button"
-              className={showHomeMenu ? "routes-mini-btn is-active" : "routes-mini-btn"}
-              aria-expanded={showHomeMenu}
-              onClick={() => {
-                setShowSettingsMenu(false);
-                setShowHomeMenu(v => !v);
-              }}
-            >
-              {L("기록 선택", "From list")}
-            </button>
-            <button
-              type="button"
-              className="routes-mini-btn plain"
-              disabled={!edits.home}
-              style={{ visibility: edits.home ? "visible" : "hidden" }}
-              aria-label={L("시작점 초기화", "Clear start point")}
-              onClick={() => setEdits(prev => ({ ...prev, home: null }))}
-            >
-              <X size={13} />
-            </button>
+            {edits.home ? (
+              <button type="button" className="routes-mini-btn" aria-label={L("시작점 삭제", "Remove start point")}
+                onClick={() => {
+                  if (!window.confirm(L("시작점을 삭제할까요?", "Remove the start point?"))) return;
+                  setEdits(prev => ({ ...prev, home: null }));
+                }}>
+                <Trash2 size={12} />{L("삭제", "Remove")}
+              </button>
+            ) : (
+              <button type="button" aria-expanded={!!homeMenu}
+                className={homeMenu || pickTarget?.kind === "home" ? "routes-mini-btn is-active" : "routes-mini-btn"}
+                onClick={() => {
+                  setPickTarget(null);
+                  setShowSettingsMenu(false);
+                  setHomeMenu(prev => prev ? null : "actions");
+                }}>
+                {L("시작점 지정", "Set start")}<ChevronDown size={12} />
+              </button>
+            )}
           </div>
-          {showHomeMenu && (
+          {homeMenu === "actions" && (
+            <div className="routes-home-menu routes-home-options routes-popover">
+              <button type="button" onClick={() => {
+                setHomeMenu(null);
+                handleStartPick({ kind: "home" });
+              }}>
+                <Crosshair size={14} />{L("지도에서 찍기", "Pick on map")}
+              </button>
+              <button type="button" onClick={() => setHomeMenu("records")}>
+                <List size={14} />{L("기록에서 선택", "Choose from records")}
+              </button>
+            </div>
+          )}
+          {homeMenu === "records" && (
             <div className="routes-home-menu routes-popover">
               {krHomeCandidates.length === 0 ? (
                 <p>{L("위치 정보가 있는 체크리스트가 없습니다.", "No geolocated checklists found.")}</p>
@@ -1707,7 +1825,7 @@ export default function LifeListRoutes({
                         ...prev,
                         home: { label: c.loc, lat: c.lat!, lon: c.lon!, regionKey: reg.regionKey },
                       }));
-                      setShowHomeMenu(false);
+                      setHomeMenu(null);
                     }}
                   >
                     <span className="truncate">{c.loc}</span>
@@ -1719,36 +1837,8 @@ export default function LifeListRoutes({
           )}
         </div>
 
-        {/* Right cluster: Detail | Settings popover | Desktop Save */}
+        {/* Settings and desktop save */}
         <div className="routes-tb-group routes-tb-right">
-          <button
-            type="button"
-            className="routes-mini-btn"
-            aria-haspopup="dialog"
-            title={L("영상 길이 설정", "Video duration")}
-            disabled={!!videoState}
-            onClick={() => setVideoModalOpen(true)}
-          >
-            <Film size={13} />
-            {videoDurationSec}{L("초", "s")}
-          </button>
-          <div className="routes-view-toggle" role="group" aria-label={L("경로 상세도", "Route detail mode")}>
-            <button
-              type="button"
-              aria-pressed={detailMode === "detailed"}
-              onClick={() => setDetailMode("detailed")}
-            >
-              {L("상세", "Detailed")}
-            </button>
-            <button
-              type="button"
-              aria-pressed={detailMode === "summary"}
-              onClick={() => setDetailMode("summary")}
-            >
-              {L("요약", "Summary")}
-            </button>
-          </div>
-
           <div className="routes-settings-anchor" ref={settingsMenuRef}>
             <button
               type="button"
@@ -1756,7 +1846,7 @@ export default function LifeListRoutes({
               aria-expanded={showSettingsMenu}
               aria-label={L("경로 표시 설정", "Route display settings")}
               onClick={() => {
-                setShowHomeMenu(false);
+                setHomeMenu(null);
                 setShowSettingsMenu(v => !v);
               }}
             >
@@ -1776,6 +1866,43 @@ export default function LifeListRoutes({
                   >
                     <X size={13} />
                   </button>
+                </div>
+
+                <div className="routes-map-settings">
+                  <button type="button" className="routes-mini-btn" aria-haspopup="dialog"
+                    aria-label={L("지도 스타일", "Map style")}
+                    onClick={() => { setShowSettingsMenu(false); setStyleModalOpen(true); }}>
+                    <MapIcon size={14} />
+                    {L("지도", "Map")} · {isKo ? MAP_STYLES[mapStyle].labelKo : MAP_STYLES[mapStyle].labelEn}
+                  </button>
+                  <div className="routes-view-toggle" role="group" aria-label={L("지도 보기", "Map view")}>
+                    <button type="button" aria-pressed={viewMode === "2d"} onClick={() => setViewMode("2d")}>
+                      <MapIcon size={13} />2D
+                    </button>
+                    <button type="button" aria-pressed={viewMode === "globe"} onClick={() => setViewMode("globe")}>
+                      <Globe size={13} />3D
+                    </button>
+                  </div>
+                </div>
+
+                <div className="routes-map-settings">
+                  <span className="routes-font-label">{L("경로 상세도", "Route detail")}</span>
+                  <div className="routes-view-toggle" role="group" aria-label={L("경로 상세도", "Route detail mode")}>
+                    <button
+                      type="button"
+                      aria-pressed={detailMode === "detailed"}
+                      onClick={() => setDetailMode("detailed")}
+                    >
+                      {L("상세", "Detailed")}
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={detailMode === "summary"}
+                      onClick={() => setDetailMode("summary")}
+                    >
+                      {L("요약", "Summary")}
+                    </button>
+                  </div>
                 </div>
 
                 <div className="routes-style-sliders" role="group" aria-label={L("점 크기, 선 두께, 글자 크기 및 박스 여백", "Dot size, line width, font size and HUD margin")}>
@@ -1955,7 +2082,7 @@ export default function LifeListRoutes({
               onClick={() => void handleStartVideo(videoDurationSec)}
             >
               <Film size={13} />
-              {L("저장", "Save")}
+              {L("영상 저장", "Save video")}
             </button>
           )}
         </div>
@@ -1989,7 +2116,7 @@ export default function LifeListRoutes({
             onClick={() => void handleStartVideo(videoDurationSec)}
           >
             <Film size={14} />
-            {L("저장", "Save")}
+            {L("영상 저장", "Save video")}
           </button>
         )}
       </div>
@@ -2408,8 +2535,11 @@ export default function LifeListRoutes({
         </aside>
 
         {/* Right pane: Preview + Map */}
-        <div className="routes-map-pane">
-          <div className="routes-stage-wrap">
+        <div className="routes-map-pane" ref={previewRef}
+          data-controls={controlsVisible || undefined}
+          onPointerDown={revealControls} onPointerMove={e => { if (e.pointerType === "mouse") revealControls(); }}
+          onKeyDown={revealControls}>
+          <div className="routes-stage-wrap" ref={stageRef}>
             <div
               className="routes-phone-frame"
               data-aspect={aspectRatio}
@@ -2417,12 +2547,7 @@ export default function LifeListRoutes({
                 {
                   "--routes-aspect": aspectSpec.cssRatio,
                   "--routes-aspect-num": String(aspectSpec.ratioNum),
-                  "--routes-font-scale": String(effectiveFontScale),
-                  "--routes-hud-font": ROUTE_FONT_PRESETS[fontPreset].bodyFont,
-                  "--routes-hud-display-font": ROUTE_FONT_PRESETS[fontPreset].displayFont,
-                  "--routes-hud-inset-x": `${((aspectSpec.deadSide + hudInset) / aspectSpec.logW) * 100}%`,
-                  "--routes-hud-inset-y": `${((aspectSpec.deadTop + hudInset) / aspectSpec.logH) * 100}%`,
-                  "--routes-photo-bottom": `${((aspectSpec.deadBottom + hudInset) / aspectSpec.logH) * 100}%`,
+                  "--routes-log-width": aspectSpec.logW + "px",
                 } as CSSProperties
               }
             >
@@ -2471,10 +2596,13 @@ export default function LifeListRoutes({
                       drag.moved = true;
                     }
                     if (playMs !== null || !drag.moved) return;
+                    // Reserve vertical touch gestures for scrolling the preview.
+                    const scrollableTouch = e.pointerType === "touch" && stageRef.current?.hasAttribute("data-scroll");
+                    if (scrollableTouch && Math.abs(e.clientX - drag.startX) <= Math.abs(e.clientY - drag.startY)) return;
                     const cur = globeCamRef.current;
                     const degPerPx = Math.max(0.015, Math.min(0.42, (cur.camD - 1) * 0.22 + 0.015));
                     cur.lon = normalizeLon(cur.lon - dx * degPerPx);
-                    cur.lat = Math.max(-85, Math.min(85, cur.lat + dy * degPerPx));
+                    if (!scrollableTouch) cur.lat = Math.max(-85, Math.min(85, cur.lat + dy * degPerPx));
                     setGlobeTick(t => t + 1);
                   }}
                   onPointerUp={e => {
@@ -2523,70 +2651,12 @@ export default function LifeListRoutes({
                 </>
               )}
 
-              {/* Combined Reels-safe top eyebrow + HUD card (fades out into finale letterbox) */}
-              <div
-                className="routes-hud-top-wrap"
-                style={finaleFadeU > 0 ? { opacity: 1 - finaleFadeU } : undefined}
-              >
-                <div className="routes-hud-brand" aria-hidden="true">LiferAtlas</div>
-                <div
-                  className="routes-hud-bottom"
-                  aria-label={L("경로 정보 및 누적 통계", "Route info and cumulative stats")}
-                >
-                  <div className="routes-hud-bottom-left">
-                    <strong>
-                      {activeEvent?.date ? activeEvent.date.replaceAll("-", ".") : L("탐조 경로", "Birding Routes")}
-                    </strong>
-                    {activeDisplayStop ? (
-                      <span>
-                        {activeDisplayStop.countryLabel && activeDisplayStop.label !== activeDisplayStop.countryLabel
-                          ? `${activeDisplayStop.countryLabel} · ${activeDisplayStop.label}`
-                          : activeDisplayStop.label}
-                      </span>
-                    ) : null}
-                    {activeDisplayStop && (() => {
-                      const cc = activeDisplayStop.cc || (activeDisplayStop.isKorea ? "KR" : "");
-                      const cInfo = cc ? hudStats.countryStats?.[cc] : undefined;
-                      const cPrefix = activeDisplayStop.countryLabel || (isKo ? "한국" : "South Korea");
-                      const cSp = cInfo?.species ?? (activeDisplayStop.isOverseas ? (activeEvent?.overseasTripSpecies ?? activeDisplayStop.speciesCount) : 0);
-                      const cChk = cInfo?.checklists ?? (activeDisplayStop.isOverseas ? (activeEvent?.overseasTripChecklists ?? activeDisplayStop.checklistCount) : 0);
-                      if (cSp <= 0 && cChk <= 0) return null;
-                      return (
-                        <small>
-                          {isKo
-                            ? `${cPrefix} ${cSp.toLocaleString()}종 · 체크리스트 ${cChk.toLocaleString()}개`
-                            : `${cPrefix} ${cSp.toLocaleString()} species · ${cChk.toLocaleString()} ${cChk === 1 ? "checklist" : "checklists"}`}
-                        </small>
-                      );
-                    })()}
-                  </div>
-
-                  <div className="routes-hud-bottom-right">
-                    <strong>
-                      {isKo ? `${hudStats.totalSpecies.toLocaleString()}종` : `${hudStats.totalSpecies.toLocaleString()} species`}
-                    </strong>
-                    <span>
-                      {isKo
-                        ? `체크리스트 ${hudStats.totalChecklists.toLocaleString()}개`
-                        : `${hudStats.totalChecklists.toLocaleString()} ${hudStats.totalChecklists === 1 ? "checklist" : "checklists"}`}
-                    </span>
-                    <em>{Math.round(liveDistanceKm).toLocaleString("en-US")} km</em>
-                  </div>
-                </div>
-              </div>
-
-              {/* Optional bottom-left photo overlay */}
-              {photo && routePhotos[photo.photoId] && (
-                <img
-                  className="routes-hud-photo"
-                  style={{ opacity: photo.opacity * (1 - finaleFadeU) }}
-                  src={routePhotos[photo.photoId].dataUrl}
-                  alt={photo.caption || L("경로 사진", "Route photo")}
-                />
-              )}
+              <canvas ref={overlayRef} className="routes-overlay"
+                width={aspectSpec.desktopW} height={aspectSpec.desktopH}
+                aria-label={L("경로 정보와 누적 통계", "Route information and cumulative statistics")} />
 
               {/* Optional preview-only Instagram Reels safe-zone guide (9:16 only) */}
-              {reelsGuide && aspectRatio === "9:16" && (
+              {!fullscreen && reelsGuide && aspectRatio === "9:16" && (
                 <div className="routes-reels-guide" aria-hidden="true">
                   <div className="routes-reels-guide-top">
                     <span>{L("DEAD ZONE 220px (상단 UI)", "DEAD ZONE 220px")}</span>
@@ -2602,62 +2672,49 @@ export default function LifeListRoutes({
                 </div>
               )}
 
-              {/* Finale letterbox poster overlays */}
-              {finaleFadeU > 0.01 && (
-                <>
-                  <div className="routes-finale-top" style={{ opacity: finaleFadeU }}>
-                    <strong>{finaleTitle}</strong>
-                  </div>
-                  <div className="routes-finale-bottom" style={{ opacity: finaleFadeU }}>
-                    <span>
-                      {isKo
-                        ? `${hudStats.totalSpecies.toLocaleString()}종 · 체크리스트 ${hudStats.totalChecklists.toLocaleString()}개 · ${Math.round(liveDistanceKm).toLocaleString("en-US")} km`
-                        : `${hudStats.totalSpecies.toLocaleString()} species · ${hudStats.totalChecklists.toLocaleString()} ${hudStats.totalChecklists === 1 ? "checklist" : "checklists"} · ${Math.round(liveDistanceKm).toLocaleString("en-US")} km`}
-                    </span>
-                    <small>LiferAtlas</small>
-                  </div>
-                </>
-              )}
-
-              {/* Detailed country/region breakdown HUD (kept in code, hidden via SHOW_DETAILED_STATS_HUD) */}
-              {SHOW_DETAILED_STATS_HUD && (
-                <div className="routes-hud-stats" aria-label={L("누적 통계", "Cumulative stats")}>
-                  <div className="routes-hud-total">
-                    {isKo ? `총 ${hudStats.totalSpecies.toLocaleString()}종` : `Total ${hudStats.totalSpecies.toLocaleString()}`}
-                  </div>
-
-                  {(hudStats.koreaSpecies > 0 || hudStats.koreaRegions.length > 0) && (
-                    <div className="routes-hud-group">
-                      <div className="routes-hud-country is-kr">
-                        {isKo ? `한국 ${hudStats.koreaSpecies.toLocaleString()}종` : `South Korea ${hudStats.koreaSpecies.toLocaleString()}`}
-                      </div>
-                      <ul>
-                        {krHudRegions.map(r => (
-                          <li key={r.regionKey}>
-                            <span>{r.label}</span>
-                            <em>{isKo ? `${r.visits}회` : `${r.visits}×`}</em>
-                          </li>
-                        ))}
-                        {extraKrRegions > 0 && (
-                          <li className="is-more">
-                            <span>{isKo ? `외 ${extraKrRegions}곳` : `+${extraKrRegions} more`}</span>
-                          </li>
-                        )}
-                      </ul>
-                    </div>
-                  )}
-
-                  {hudStats.overseasCountries.length > 0 && (
-                    <div className="routes-hud-group">
-                      {hudStats.overseasCountries.map(c => (
-                        <div key={c.cc} className="routes-hud-country is-os">
-                          <span>{c.label}</span>
-                          <em>{isKo ? `${c.visits}회 ${c.species}종` : `${c.visits}× ${c.species}`}</em>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
+              {!fullscreen && reelsGuide && aspectRatio === "9:16" && playbackPlan && finaleFadeU < 0.99 && (
+                <button
+                  type="button"
+                  className="routes-hud-drag"
+                  aria-label={L("정보 박스 이동 · 드래그 또는 방향키", "Move info box by dragging or using arrow keys")}
+                  title={L("드래그로 이동 · 두 번 클릭해 원위치", "Drag to move · Double-click to reset")}
+                  style={{
+                    left: (100 * hudBox.x / aspectSpec.logW) + "%",
+                    top: (100 * hudBox.y / aspectSpec.logH) + "%",
+                    width: (100 * hudBox.width / aspectSpec.logW) + "%",
+                    height: (100 * hudBox.height / aspectSpec.logH) + "%",
+                  }}
+                  onPointerDown={e => {
+                    if (!e.isPrimary || e.button !== 0) return;
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    hudDrag.current = { pointer: e.pointerId, dx: e.clientX - rect.left, dy: e.clientY - rect.top };
+                    e.currentTarget.setPointerCapture(e.pointerId);
+                    setPlaying(false);
+                  }}
+                  onPointerMove={e => {
+                    const drag = hudDrag.current;
+                    const stage = stageRef.current;
+                    if (!drag || drag.pointer !== e.pointerId || !stage || !overlayRef.current) return;
+                    const viewport = stage.getBoundingClientRect();
+                    if (e.clientY < viewport.top + 30) stage.scrollTop -= 10;
+                    if (e.clientY > viewport.bottom - 30) stage.scrollTop += 10;
+                    const rect = overlayRef.current.getBoundingClientRect();
+                    moveHud((e.clientX - rect.left - drag.dx) * aspectSpec.logW / rect.width,
+                      (e.clientY - rect.top - drag.dy) * aspectSpec.logH / rect.height);
+                  }}
+                  onLostPointerCapture={() => { hudDrag.current = null; }}
+                  onDoubleClick={() => setHudPosition(undefined)}
+                  onKeyDown={e => {
+                    const step = e.shiftKey ? 10 : 1;
+                    const dx = e.key === "ArrowLeft" ? -step : e.key === "ArrowRight" ? step : 0;
+                    const dy = e.key === "ArrowUp" ? -step : e.key === "ArrowDown" ? step : 0;
+                    if (!dx && !dy) return;
+                    e.preventDefault();
+                    moveHud(hudBox.x + dx, hudBox.y + dy);
+                  }}
+                >
+                  <Move size={16} aria-hidden="true" />
+                </button>
               )}
 
               {pickTarget && (
@@ -2670,114 +2727,119 @@ export default function LifeListRoutes({
                 </div>
               )}
 
-              {/* Preview playback bar */}
-              {generated && playbackPlan && (
-                <div className="routes-player-bar">
-                  <button
-                    type="button"
-                    className="routes-play-btn"
-                    aria-label={
-                      playPrepProgress !== null
-                        ? L("지도 로딩 취소", "Cancel map preloading")
-                        : playing
-                          ? L("일시정지", "Pause")
-                          : L("재생", "Play")
-                    }
-                    title={
-                      playPrepProgress !== null
-                        ? isKo ? `지도 불러오는 중 ${playPrepProgress}%` : `Loading map ${playPrepProgress}%`
-                        : undefined
-                    }
-                    onClick={() => void handleTogglePlay()}
-                  >
-                    {playPrepProgress !== null ? (
-                      <span style={{ fontSize: "9px", fontWeight: 700, fontVariantNumeric: "tabular-nums" }}>
-                        {playPrepProgress}%
-                      </span>
-                    ) : playing ? (
-                      <Pause size={14} />
-                    ) : (
-                      <Play size={14} />
-                    )}
-                  </button>
-                  <input
-                    type="range"
-                    aria-label={L("경로 재생 위치", "Route playback position")}
-                    min={0}
-                    max={playbackPlan.totalMs}
-                    step={30}
-                    value={playMs === null ? playbackPlan.totalMs : Math.min(playbackPlan.totalMs, Math.round(playMs))}
-                    onChange={e => {
-                      setPlaying(false);
-                      setPlayMs(Number(e.target.value));
-                    }}
-                  />
-                  <button
-                    type="button"
-                    className={playMs === null ? "routes-mini-btn is-active" : "routes-mini-btn"}
-                    onClick={() => {
-                      setPlaying(false);
-                      setPlayMs(null);
-                      window.setTimeout(() => fitView(), 20);
-                    }}
-                  >
-                    {L("전체", "All")}
-                  </button>
-                </div>
-              )}
             </div>
           </div>
-
-          <div className="routes-map-controls">
-            <button
-              type="button"
-              className="tab-icon-btn"
-              title={L("지도 스타일", "Map style")}
-              aria-label={L("지도 스타일", "Map style")}
-              onClick={() => setStyleModalOpen(true)}
-            >
-              <MapIcon size={16} />
-            </button>
-            <button
-              type="button"
-              className="tab-icon-btn"
-              title={viewMode === "globe" ? L("2D 지도로 보기", "Switch to 2D map") : L("3D 지구본 보기", "Switch to 3D globe")}
-              aria-label={viewMode === "globe" ? L("2D 지도로 보기", "Switch to 2D map") : L("3D 지구본 보기", "Switch to 3D globe")}
-              aria-pressed={viewMode === "globe"}
-              onClick={() => setViewMode(v => (v === "globe" ? "2d" : "globe"))}
-            >
-              <Globe size={16} />
-            </button>
-            {aspectRatio === "9:16" && (
+          <div className="routes-preview-controls">
+            {/* Preview playback bar */}
+            {generated && playbackPlan && (
+              <div className="routes-player-bar">
+                <button
+                  type="button"
+                  className="routes-mini-btn routes-duration-btn"
+                  aria-haspopup="dialog"
+                  title={L("영상 길이 설정", "Video duration")}
+                  disabled={!!videoState}
+                  onClick={() => { setPlaying(false); setVideoModalOpen(true); }}
+                >
+                  <Film size={13} />
+                  {videoDurationSec}{L("초", "s")}
+                </button>
+                <button
+                  type="button"
+                  className="routes-play-btn"
+                  aria-label={
+                    playPrepProgress !== null
+                      ? L("지도 로딩 취소", "Cancel map preloading")
+                      : playing
+                        ? L("일시정지", "Pause")
+                        : L("재생", "Play")
+                  }
+                  title={
+                    playPrepProgress !== null
+                      ? isKo ? `지도 불러오는 중 ${playPrepProgress}%` : `Loading map ${playPrepProgress}%`
+                      : undefined
+                  }
+                  onClick={() => void handleTogglePlay()}
+                >
+                  {playPrepProgress !== null ? (
+                    <span style={{ fontSize: "9px", fontWeight: 700, fontVariantNumeric: "tabular-nums" }}>
+                      {playPrepProgress}%
+                    </span>
+                  ) : playing ? (
+                    <Pause size={14} />
+                  ) : (
+                    <Play size={14} />
+                  )}
+                </button>
+                <input
+                  type="range"
+                  aria-label={L("경로 재생 위치", "Route playback position")}
+                  min={0}
+                  max={playbackPlan.totalMs}
+                  step={30}
+                  value={playMs === null ? playbackPlan.totalMs : Math.min(playbackPlan.totalMs, Math.round(playMs))}
+                  onChange={e => {
+                    setPlaying(false);
+                    setPlayMs(Number(e.target.value));
+                  }}
+                />
+              </div>
+            )}
+            <div className="routes-map-controls">
+              {aspectRatio === "9:16" && (
+                <button
+                  type="button"
+                  className="tab-icon-btn"
+                  title={reelsGuide ? L("릴스 가이드 숨기기", "Hide Reels guide") : L("인스타 릴스 안전 영역 가이드", "Instagram Reels safe-zone guide")}
+                  aria-label={reelsGuide ? L("릴스 가이드 숨기기", "Hide Reels guide") : L("인스타 릴스 안전 영역 가이드", "Instagram Reels safe-zone guide")}
+                  aria-pressed={reelsGuide}
+                  onClick={() => {
+                    if (!reelsGuide) {
+                      setPlaying(false);
+                      if (finaleFadeU > 0) setPlayMs(null);
+                    }
+                    setReelsGuide(v => !v);
+                  }}
+                >
+                  <Frame size={16} />
+                </button>
+              )}
+              {reelsGuide && aspectRatio === "9:16" && hudPosition && (
+                <button type="button" className="tab-icon-btn"
+                  title={L("정보 박스 위치 초기화", "Reset info box position")}
+                  aria-label={L("정보 박스 위치 초기화", "Reset info box position")}
+                  onClick={() => setHudPosition(undefined)}>
+                  <RotateCcw size={16} />
+                </button>
+              )}
               <button
                 type="button"
                 className="tab-icon-btn"
-                title={reelsGuide ? L("릴스 가이드 숨기기", "Hide Reels guide") : L("인스타 릴스 안전 영역 가이드", "Instagram Reels safe-zone guide")}
-                aria-label={reelsGuide ? L("릴스 가이드 숨기기", "Hide Reels guide") : L("인스타 릴스 안전 영역 가이드", "Instagram Reels safe-zone guide")}
-                aria-pressed={reelsGuide}
-                onClick={() => setReelsGuide(v => !v)}
+                title={L("전체 경로 보기", "Show full route")}
+                aria-label={L("전체 경로 보기", "Show full route")}
+                onClick={() => {
+                  if (playPrepAbortRef.current) {
+                    playPrepAbortRef.current.cancelled = true;
+                    playPrepAbortRef.current = null;
+                    setPlayPrepProgress(null);
+                  }
+                  setPlaying(false);
+                  setPlayMs(null);
+                  requestAnimationFrame(fitView);
+                }}
               >
-                <Frame size={16} />
+                <Focus size={16} />
               </button>
-            )}
-            <button
-              type="button"
-              className="tab-icon-btn"
-              title={L("화면 맞춤", "Fit view")}
-              aria-label={L("화면 맞춤", "Fit view")}
-              onClick={fitView}
-            >
-              <Focus size={16} />
-            </button>
-            <button
-              type="button"
-              className="tab-icon-btn"
-              title={fullscreen ? L("전체 화면 닫기", "Exit fullscreen") : L("전체 화면", "Fullscreen")}
-              aria-label={fullscreen ? L("전체 화면 닫기", "Exit fullscreen") : L("전체 화면", "Fullscreen")}
-              onClick={() => setFullscreen(v => !v)}
-            >
-              {fullscreen ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
-            </button>
+              <button
+                type="button"
+                className="tab-icon-btn"
+                title={fullscreen ? L("전체 화면 닫기", "Exit fullscreen") : L("전체 화면", "Fullscreen")}
+                aria-label={fullscreen ? L("전체 화면 닫기", "Exit fullscreen") : L("전체 화면", "Fullscreen")}
+                onClick={() => setFullscreen(v => !v)}
+              >
+                {fullscreen ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
+              </button>
+            </div>
           </div>
         </div>
       </div>

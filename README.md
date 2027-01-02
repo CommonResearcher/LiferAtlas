@@ -62,3 +62,22 @@ npm run build
 관찰 횟수는 전체 eBird 관찰 기록에서 해당 종을 기록한 체크리스트 수입니다. 체크리스트 ID가 없는 기록은 행 단위로 집계합니다. 예전에 가져온 전체 기록은 ZIP 또는 CSV를 다시 불러와야 횟수가 표시됩니다.
 
 도감의 종 수와 과별 완료 집계에서는 [eBird 분류표 v2026](https://www.birds.cornell.edu/clementschecklist/introduction/updateindex/october-2025/2026-citation-checklist-downloads/)에서 `extinct`로 표시된 종을 제외합니다. 목록과 검색에는 멸종 종도 표시합니다.
+
+## 경로 미리보기와 이용 통계
+
+미리보기와 내보내기는 `drawRouteOverlay`로 같은 비율의 정보 카드, 사진, 마지막 요약을 그립니다. 화면이 낮으면 미리보기를 위아래로 스크롤할 수 있습니다. 전체화면에서는 화면을 터치하거나 마우스를 움직이면 재생과 종료 버튼이 잠시 나타납니다.
+
+Cloudflare Pages의 **liferatlas → Settings → Bindings**에서 D1 데이터베이스를 `USAGE_DB`라는 이름으로 연결하고 배포합니다. 첫 요청에 `usage_daily` 테이블을 만듭니다. 연결하지 않으면 통계 요청만 503으로 종료되고 앱은 계속 동작합니다. 운영 통계는 연결한 D1의 Console에서 아래 쿼리로 확인합니다.
+
+```sql
+SELECT day, country, event, count
+FROM usage_daily
+ORDER BY day DESC, event, count DESC;
+```
+
+- 날짜는 한국 시간, 국가는 접속 국가 코드입니다. 국가를 알 수 없으면 `XX`로 집계합니다.
+- 주 탭은 도감 `guide`, 목록 `list`, 포스터 `stickers`, 지도 `map`, 경로 `routes`, 타임라인 `timeline`입니다. 설정 열기는 `settings`입니다.
+- 모바일의 경로 미리보기 `route_preview`와 목록 편집 `route_editor`는 주 탭과 따로 셉니다. 처음 표시한 탭과 이후 탭 전환을 포함하며 새로고침도 새 진입입니다.
+- `route_save`는 경로 영상 저장 버튼을 누른 횟수입니다. 취소나 실패도 포함합니다. 고유 사용자 수 또는 저장 완료 수를 나타내지 않습니다.
+- 앱은 통계 테이블에 위 네 항목만 보관합니다. 요청 누락이나 반복 요청에 따라 집계에 오차가 있을 수 있습니다.
+- 로컬 Vite 서버에서는 Node.js 22.13 이상으로 실행하며 `.wrangler/usage-local.sqlite`에 테스트 건수만 저장합니다. 로컬 국가는 항상 `XX`입니다. `node --test test/usage.test.mjs`로 집계를 확인합니다.
