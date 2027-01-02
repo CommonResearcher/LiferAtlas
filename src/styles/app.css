@@ -7233,3 +7233,20 @@ dialog.bird-preview {
   color: white;
   background: var(--atlas-accent);
 }
+.routes-trip-group-head {
+  flex-wrap: wrap;
+}
+.routes-trip-group-meta { flex: 1 1 80px; }
+.routes-trip-group-head .routes-group-motion {
+  gap: 3px;
+  padding: 3px 6px;
+  color: var(--atlas-accent-ink);
+  font-size: .75rem;
+}
+.routes-group-motion[aria-expanded="true"] { background: var(--atlas-accent-wash); }
+.routes-group-motion[aria-expanded="true"] svg:last-child { transform: rotate(180deg); }
+.routes-trip-group-head .routes-group-motion-panel {
+  flex: 0 0 100%;
+  margin: 0;
+  box-sizing: border-box;
+}

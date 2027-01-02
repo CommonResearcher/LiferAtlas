@@ -1801,11 +1801,13 @@ export default function LifeListRoutes({
     );
   }
 
-  const setMotionIcon = (id: string, icon?: MotionIcon) => {
+  const setMotionIcon = (ids: string[], icon?: MotionIcon) => {
     setEdits(prev => {
       const motionIcons = { ...prev.motionIcons };
-      if (icon) motionIcons[id] = icon;
-      else delete motionIcons[id];
+      for (const id of ids) {
+        if (icon) motionIcons[id] = icon;
+        else delete motionIcons[id];
+      }
       return { ...prev, motionIcons };
     });
     setInsertDraft(null);
@@ -1813,6 +1815,56 @@ export default function LifeListRoutes({
   const motionLabels: Record<MotionIcon, string> = {
     plane: L("비행기", "Plane"), car: L("자동차", "Car"), train: L("기차", "Train"),
     ship: L("배", "Boat"), walk: L("도보", "Walk"), bike: L("자전거", "Bike"),
+  };
+  const renderMotionOptions = (ids: string[], current?: MotionIcon) => (
+    <>
+      <div className="routes-motion-options">
+        {(Object.keys(motionLabels) as MotionIcon[]).map(icon => (
+          <button key={icon} type="button" aria-pressed={current === icon}
+            onClick={() => setMotionIcon(ids, icon)}>
+            <svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true" fill="currentColor" fillRule="evenodd">
+              <path d={motionPaths[icon]} />
+            </svg>
+            {motionLabels[icon]}
+          </button>
+        ))}
+      </div>
+      <button type="button" className="routes-mini-btn" onClick={() => setMotionIcon(ids)}>
+        {L("기본 점으로 되돌리기", "Restore default dot")}
+      </button>
+    </>
+  );
+  const renderGroupMotion = (key: string, nodes: StoryNode[]) => {
+    // A leg belongs to the group only if its departure precedes the last stop.
+    const ids = nodes.flatMap(node => {
+      const id = node.kind === "visit" ? node.stop?.id : node.customStop?.id;
+      return id ? [id] : [];
+    }).slice(0, -1).filter(id => outgoingLegs.has(id));
+    if (!ids.length) return null;
+    const icons = new Set(ids.map(id => outgoingLegs.get(id)?.motionIcon));
+    const mixed = icons.size > 1;
+    const current = mixed ? undefined : outgoingLegs.get(ids[0])?.motionIcon;
+    const state = mixed ? L("혼합", "Mixed") : current ? motionLabels[current] : L("기본 점", "Default dot");
+    const label = L("그룹 이동 아이콘", "Group motion icon") + " · " + state;
+    const open = insertDraft?.afterStopId === key && insertDraft.stopKind === "motion";
+    return <>
+      <button type="button" className="routes-mini-btn routes-group-motion" title={label}
+        aria-label={label} aria-expanded={open}
+        onClick={() => setInsertDraft(open ? null : { afterStopId: key, stopKind: "motion", label: "" })}>
+        {mixed ? state : (
+          <svg width="17" height="17" viewBox="0 0 24 24" aria-hidden="true" fill="currentColor" fillRule="evenodd">
+            {current ? <path d={motionPaths[current]} /> : <circle cx="12" cy="12" r="5" />}
+          </svg>
+        )}
+        <ChevronDown size={13} />
+      </button>
+      {open && (
+        <div className="routes-insert-card routes-group-motion-panel">
+          <small>{L(`그룹 내 ${ids.length}개 이동 구간에 적용`, `Apply to all legs in this group (${ids.length})`)}</small>
+          {renderMotionOptions(ids, current)}
+        </div>
+      )}
+    </>;
   };
   const renderMotionRow = (id: string) => {
     const leg = outgoingLegs.get(id);
@@ -1865,20 +1917,7 @@ export default function LifeListRoutes({
         if (!leg) return <small>{L("이 위치에서 출발하는 이동 구간이 없습니다.", "No outgoing leg from this point.")}</small>;
         return <>
           <small>{leg.from.label} → {leg.to.label}</small>
-          <div className="routes-motion-options">
-            {(Object.keys(motionLabels) as MotionIcon[]).map(icon => (
-              <button key={icon} type="button" aria-pressed={leg.motionIcon === icon}
-                onClick={() => setMotionIcon(draft.afterStopId, icon)}>
-                <svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true" fill="currentColor" fillRule="evenodd">
-                  <path d={motionPaths[icon]} />
-                </svg>
-                {motionLabels[icon]}
-              </button>
-            ))}
-          </div>
-          <button type="button" className="routes-mini-btn" onClick={() => setMotionIcon(draft.afterStopId)}>
-            {L("기본 점으로 되돌리기", "Restore default dot")}
-          </button>
+          {renderMotionOptions([draft.afterStopId], leg.motionIcon)}
         </>;
       })()}
       {draft.stopKind === "home" && !edits.home && (
@@ -2476,6 +2515,7 @@ export default function LifeListRoutes({
                           {L("블록 전체 해제", "Ungroup all")}
                         </button>
                       )}
+                      {renderGroupMotion(group.key, group.nodes)}
                     </div>
                   )}
 
