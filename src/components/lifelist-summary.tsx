@@ -168,7 +168,13 @@ export function LifeListSummary({
   const [mobileApp, setMobileApp] = useState(false);
   const [query, setQuery] = useState("");
   const [country, setCountry] = useState(initialNav.country);
-  const [routeRange, setRouteRange] = useState<{ start: string; end: string } | null>(null);
+  const [routeRange, setRouteRange] = useState(() => {
+    if (fromPlanner) return null;
+    const saved = loadPref<{ start: string; end: string } | null>("routes.dateRange", null);
+    const validDate = (value: unknown) => typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value)
+      && Number.isFinite(Date.parse(value)) && new Date(value).toISOString().startsWith(value);
+    return saved && validDate(saved.start) && validDate(saved.end) && saved.start <= saved.end ? saved : null;
+  });
   const [rangeDraft, setRangeDraft] = useState({ start: "", end: "" });
   const [editingRange, setEditingRange] = useState(false);
   const [year, setYear] = useState(initialNav.year);
@@ -1618,7 +1624,11 @@ export function LifeListSummary({
                 className="primary"
                 disabled={choosingDates && (!validDates || !draftCount)}
                 onClick={() => {
-                  if (tab === "routes") setRouteRange(choosingDates ? rangeDraft : null);
+                  if (tab === "routes") {
+                    const nextRange = choosingDates ? rangeDraft : null;
+                    setRouteRange(nextRange);
+                    if (!fromPlanner) savePref("routes.dateRange", nextRange);
+                  }
                   setYearModalOpen(false);
                 }}
               >
