@@ -55,3 +55,23 @@ test("hiding a visit keeps its custom airport chain and outgoing icons without c
   }
   assert.equal(buildRouteStory(visits.slice(0,1), edits, "en").nodes.some(n => n.kind === "custom"), false);
 });
+
+test("boat legs are straight in Mercator and stay on the globe surface", async t => {
+  const server = await createServer({ configFile: false, server: { middlewareMode: true, ws: false, watch: null },
+    optimizeDeps: { noDiscovery: true } });
+  t.after(() => server.close());
+  const { buildDirectionalCurve } = await server.ssrLoadModule("/src/lib/route-engine.ts");
+  const { latToMercY } = await server.ssrLoadModule("/src/lib/route-playback.ts");
+  const { buildGlobeArc3D } = await server.ssrLoadModule("/src/lib/route-globe.ts");
+  for (const dest of [{ lat: 35, lon: 130 }, { lat: 60, lon: -150 }]) {
+    const pts = buildDirectionalCurve({ lat: 33, lon: 127 }, dest, { straight: true });
+    pts.forEach(([lat, lon], i) => {
+      const t = i / (pts.length - 1);
+      assert.ok(Math.abs(lon - (127 + (pts.at(-1)[1] - 127) * t)) < 1e-9);
+      assert.ok(Math.abs(latToMercY(lat) - ((1-t)*latToMercY(33) + t*latToMercY(dest.lat))) < 1e-9);
+    });
+    const path = buildGlobeArc3D(33, 127, dest.lat, dest.lon, true, true);
+    assert.ok(path.length > 2);
+    for (const point of path) assert.ok(Math.abs(Math.hypot(...point) - 1) < 1e-9);
+  }
+});

@@ -226,6 +226,7 @@ export function buildGlobeArc3D(
   toLat: number,
   toLon: number,
   isAir: boolean,
+  surface = false,
 ): Vec3[] {
   const a = geoToVec3(fromLat, fromLon);
   const b = geoToVec3(toLat, toLon);
@@ -237,8 +238,8 @@ export function buildGlobeArc3D(
   const rawSide = cross3(a, b);
   const side = Math.hypot(rawSide[0], rawSide[1], rawSide[2]) > 1e-6 ? norm3(rawSide) : norm3(cross3(a, [0, 1, 0]));
   const steps = clamp(Math.round(omega * 48), 24, 96);
-  const maxAlt = Math.min(0.28, Math.pow(omega, 1.15) * 0.13 + (isAir ? 0.014 : 0.0025));
-  const maxBend = Math.min(0.08, omega * 0.14);
+  const maxAlt = surface ? 0 : Math.min(0.28, Math.pow(omega, 1.15) * 0.13 + (isAir ? 0.014 : 0.0025));
+  const maxBend = surface ? 0 : Math.min(0.08, omega * 0.14);
 
   const out: Vec3[] = new Array(steps + 1);
   for (let i = 0; i <= steps; i++) {
@@ -1073,10 +1074,11 @@ export class GlobeRenderer {
 
   private getArcPoints(arc: GlobeArcItem): Vec3[] {
     // Inserting a stop can change the origin without changing the event ID.
-    const key = `${arc.fromLat},${arc.fromLon}|${arc.toLat},${arc.toLon}|${arc.isAir}`;
+    const surface = arc.motionIcon === "ship";
+    const key = `${arc.fromLat},${arc.fromLon}|${arc.toLat},${arc.toLon}|${arc.isAir}|${surface}`;
     const hit = this.arcCache.get(key);
     if (hit) return hit;
-    const pts = buildGlobeArc3D(arc.fromLat, arc.fromLon, arc.toLat, arc.toLon, arc.isAir);
+    const pts = buildGlobeArc3D(arc.fromLat, arc.fromLon, arc.toLat, arc.toLon, arc.isAir, surface);
     if (this.arcCache.size > 4000) this.arcCache.clear();
     this.arcCache.set(key, pts);
     return pts;
@@ -1512,6 +1514,7 @@ export function buildStaticGlobeFrameData(
       toLat: ev.to.lat,
       toLon: ev.to.lon,
       isAir: ev.isAir,
+      motionIcon: ev.motionIcon,
       color: ev.color,
       progress: 1,
       done: true,
