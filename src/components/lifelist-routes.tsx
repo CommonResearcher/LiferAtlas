@@ -48,6 +48,7 @@ import {
 } from "../lib/map-styles";
 import { loadNumberPref, loadPref, savePref } from "../lib/prefs";
 import {
+  beforeVisitKey,
   buildRouteStory,
   computeCumulativeHudStats,
   loadRouteEdits,
@@ -1766,6 +1767,55 @@ export default function LifeListRoutes({
     );
   }
 
+  const firstStop = story.stops[0];
+  const beforeKey = firstStop ? beforeVisitKey(firstStop.id) : undefined;
+  const renderInsertKinds = (insertDraft: InsertDraft, before: boolean) => (
+    <div className="routes-insert-kinds">
+      {(
+        [
+          ["stay", L("숙소", "Stay")],
+          ["waypoint", L("경유지", "Stop")],
+          ["home", L("시작점", "Start")],
+          ["photo", L("사진", "Photo")],
+        ] as [CustomStopKind | "photo", string][]
+      ).filter(([k]) => !before || k !== "photo").map(([k, label]) => (
+        <button
+          key={k}
+          type="button"
+          className={insertDraft.stopKind === k ? "is-active" : undefined}
+          onClick={() =>
+            setInsertDraft(d =>
+              d ? { ...d, stopKind: k, photoShow: d.photoShow ?? true } : d,
+            )
+          }
+        >
+          {label}
+        </button>
+      ))}
+    </div>
+  );
+  const renderPointFields = (insertDraft: InsertDraft) => (
+    <>
+      <input
+        type="text"
+        placeholder={insertDraft.stopKind === "stay" ? L("숙소 이름", "Stay name") : L("지점 이름", "Stop name")}
+        value={insertDraft.label}
+        onChange={e => setInsertDraft(d => (d ? { ...d, label: e.target.value } : d))}
+      />
+      <div className="routes-insert-actions">
+        <button type="button" className="primary" onClick={() => void handleConfirmInsert()}>
+          <Crosshair size={13} />
+          {insertDraft.stopKind === "home" && edits.home
+            ? L("시작점 경유 추가", "Add start point")
+            : L("지도에서 위치 찍기", "Pick on map")}
+        </button>
+        <button type="button" onClick={() => setInsertDraft(null)}>
+          {L("취소", "Cancel")}
+        </button>
+      </div>
+    </>
+  );
+
   const pickLabel = pickTarget
     ? pickTarget.kind === "home"
       ? L("시작점 위치", "Start point")
@@ -2221,10 +2271,25 @@ export default function LifeListRoutes({
 
           {/* Visit blocks grouped by trip (gaps between groups imply returning home) */}
           <div className="routes-list">
+            {beforeKey && (
+              <div className="routes-before-first">
+                <button type="button" className="routes-mini-btn plain"
+                  aria-expanded={insertDraft?.afterStopId === beforeKey}
+                  onClick={() => setInsertDraft(d => d?.afterStopId === beforeKey
+                    ? null : { afterStopId: beforeKey, stopKind: "stay", label: "" })}>
+                  <Plus size={15} />{L("첫 일정 앞에 추가", "Add before first stop")}
+                </button>
+                {insertDraft?.afterStopId === beforeKey && (
+                  <div className="routes-insert-card">
+                    {renderInsertKinds(insertDraft, true)}
+                    {renderPointFields(insertDraft)}
+                  </div>
+                )}
+              </div>
+            )}
             {tripGroups.map(group => {
               const visitCount = group.nodes.filter(n => n.kind === "visit").length;
-              const routeStopCount = group.nodes.filter(n => n.kind === "visit" || n.kind === "custom").length;
-              const isLinkedBlock = !group.isHidden && routeStopCount >= 2;
+              const isLinkedBlock = !group.isHidden && visitCount >= 2;
               const canUnblock = isLinkedBlock && group.nodes.some(n => n.kind === "visit" && n.transitionKey);
               const firstDate = group.nodes.find(n => n.stop)?.stop?.startDate ?? "";
               const lastDate = [...group.nodes].reverse().find(n => n.stop)?.stop?.endDate ?? firstDate;
@@ -2451,30 +2516,7 @@ export default function LifeListRoutes({
 
                           {isInsertOpen && insertDraft && (
                             <div className="routes-insert-card">
-                              <div className="routes-insert-kinds">
-                                {(
-                                  [
-                                    ["stay", L("숙소", "Stay")],
-                                    ["waypoint", L("경유지", "Stop")],
-                                    ["home", L("시작점", "Start")],
-                                    ["photo", L("사진", "Photo")],
-                                  ] as [CustomStopKind | "photo", string][]
-                                ).map(([k, label]) => (
-                                  <button
-                                    key={k}
-                                    type="button"
-                                    className={insertDraft.stopKind === k ? "is-active" : undefined}
-                                    onClick={() =>
-                                      setInsertDraft(d =>
-                                        d ? { ...d, stopKind: k, photoShow: d.photoShow ?? true } : d,
-                                      )
-                                    }
-                                  >
-                                    {label}
-                                  </button>
-                                ))}
-                              </div>
-
+                              {renderInsertKinds(insertDraft, false)}
                               {insertDraft.stopKind === "photo" ? (
                                 <>
                                   <label className="routes-flag-check">
@@ -2563,25 +2605,7 @@ export default function LifeListRoutes({
                                   </div>
                                 </>
                               ) : (
-                                <>
-                                  <input
-                                    type="text"
-                                    placeholder={insertDraft.stopKind === "stay" ? L("숙소 이름", "Stay name") : L("지점 이름", "Stop name")}
-                                    value={insertDraft.label}
-                                    onChange={e => setInsertDraft(d => (d ? { ...d, label: e.target.value } : d))}
-                                  />
-                                  <div className="routes-insert-actions">
-                                    <button type="button" className="primary" onClick={() => void handleConfirmInsert()}>
-                                      <Crosshair size={13} />
-                                      {insertDraft.stopKind === "home" && edits.home
-                                        ? L("시작점 경유 추가", "Add start point")
-                                        : L("지도에서 위치 찍기", "Pick on map")}
-                                    </button>
-                                    <button type="button" onClick={() => setInsertDraft(null)}>
-                                      {L("취소", "Cancel")}
-                                    </button>
-                                  </div>
-                                </>
+                                renderPointFields(insertDraft)
                               )}
                             </div>
                           )}

@@ -7198,3 +7198,10 @@ dialog.bird-preview {
   .routes-topbar { gap: 4px; padding-inline: 7px; }
   .routes-tb-right { gap: 2px; }
 }
+.routes-before-first > .routes-mini-btn {
+  width: 100%;
+  min-height: 32px;
+  color: var(--atlas-accent-ink);
+  background: var(--atlas-accent-wash);
+}
+.routes-before-first .routes-insert-card { margin-inline-start: 0; }

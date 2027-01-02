@@ -14,6 +14,9 @@ export type RoutePoint = {
 
 export type CustomStopKind = "stay" | "waypoint" | "home";
 
+// Keep the insertion tied to the visit even when a different period is selected.
+export const beforeVisitKey = (stopId: string) => `before:${stopId}`;
+
 export type CustomStop = {
   id: string;
   afterStopId: string;
@@ -698,7 +701,8 @@ export function buildRouteStory(
   const customByAfter = new Map<string, CustomStop[]>();
   for (const cs of edits.customStops) {
     const arr = customByAfter.get(cs.afterStopId) ?? [];
-    arr.push(cs);
+    if (cs.afterStopId.startsWith("before:")) arr.unshift(cs);
+    else arr.push(cs);
     customByAfter.set(cs.afterStopId, arr);
   }
   const photoCueByAfter = new Map<string, RoutePhotoCue>();
@@ -838,8 +842,45 @@ export function buildRouteStory(
     anchorIsOverseas = false;
   }
 
+  const appendCustomStops = (customs: CustomStop[], date: string) => {
+    for (const cs of customs) {
+      const csId = `custom:${cs.id}`;
+      nodes.push({
+        id: csId,
+        kind: "custom",
+        label: cs.label,
+        lat: cs.lat,
+        lon: cs.lon,
+        color: curColor,
+        tripIndex,
+        customStop: cs,
+        afterStopId: cs.afterStopId,
+      });
+      if (anchor && haversineKm(anchor.lat, anchor.lon, cs.lat, cs.lon) >= 0.2) {
+        const csRole: SceneRole =
+          cs.kind === "home" && anchorIsOverseas ? "transit-back" : anchorIsOverseas ? "overseas-local" : "korea";
+        pushArc(anchor, { lat: cs.lat, lon: cs.lon, label: cs.label }, {
+          id: `ev:cs:${cs.id}`,
+          date,
+          label: cs.label,
+          isAir: csRole === "transit-back",
+          sceneRole: csRole,
+          storyNodeId: csId,
+        });
+      }
+      anchor = { lat: cs.lat, lon: cs.lon, label: cs.label };
+      if (cs.kind === "home") {
+        anchorIsOverseas = false;
+        resetOsTrip();
+        nextTrip();
+      }
+    }
+  };
+
   for (let i = 0; i < stops.length; i++) {
     const stop = stops[i];
+    const preceding = customByAfter.get(beforeVisitKey(stop.id));
+    if (preceding) appendCustomStops(preceding, stop.startDate);
     const customs = customByAfter.get(stop.id) ?? [];
     const photoCue = photoCueByAfter.get(stop.id);
     const nextStop = stops[i + 1];
@@ -895,6 +936,13 @@ export function buildRouteStory(
     }
 
     if (stop.isHomeRegion) {
+      if (preceding && anchor && home) {
+        pushArc(anchor, home, {
+          id: `ev:pre-home:${stop.id}`, date: stop.startDate, label: home.label,
+          isAir: anchorIsOverseas, sceneRole: anchorIsOverseas ? "transit-back" : "korea",
+          storyNodeId: visitNodeId,
+        });
+      }
       // Home region: NO route line drawn, counted only in HUD statistics
       events.push({
         id: `ev:home-local:${stop.id}`,
@@ -1011,38 +1059,7 @@ export function buildRouteStory(
 
     // Handle user-inserted custom stops after this stop
     if (customs.length > 0) {
-      for (const cs of customs) {
-        const csId = `custom:${cs.id}`;
-        nodes.push({
-          id: csId,
-          kind: "custom",
-          label: cs.label,
-          lat: cs.lat,
-          lon: cs.lon,
-          color: curColor,
-          tripIndex,
-          customStop: cs,
-          afterStopId: stop.id,
-        });
-        if (anchor && haversineKm(anchor.lat, anchor.lon, cs.lat, cs.lon) >= 0.2) {
-          const csRole: SceneRole =
-            cs.kind === "home" && anchorIsOverseas ? "transit-back" : anchorIsOverseas ? "overseas-local" : "korea";
-          pushArc(anchor, { lat: cs.lat, lon: cs.lon, label: cs.label }, {
-            id: `ev:cs:${cs.id}`,
-            date: stop.endDate,
-            label: cs.label,
-            isAir: csRole === "transit-back",
-            sceneRole: csRole,
-            storyNodeId: csId,
-          });
-        }
-        anchor = { lat: cs.lat, lon: cs.lon, label: cs.label };
-        if (cs.kind === "home") {
-          anchorIsOverseas = false;
-          resetOsTrip();
-          nextTrip();
-        }
-      }
+      appendCustomStops(customs, stop.endDate);
       stampPhoto();
       continue;
     }
