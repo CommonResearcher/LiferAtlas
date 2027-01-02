@@ -7188,3 +7188,13 @@ dialog.bird-preview {
 .route-photo-thumbs button { padding: 0; min-width: 0; aspect-ratio: 1; overflow: hidden; border-radius: 3px; }
 .route-photo-thumbs button[aria-pressed="true"] { outline: 2px solid var(--atlas-accent); }
 .route-photo-thumbs img { width: 100%; height: 100%; object-fit: cover; }
+
+.routes-history { display: flex; flex: none; }
+.routes-history .routes-mini-btn { width: 32px; min-height: 32px; padding: 0; }
+.routes-history .routes-mini-btn svg { width: 17px; height: 17px; }
+.routes-history button:disabled { opacity: .32; }
+@media (max-width: 420px) {
+  .routes-home-label { display: none; }
+  .routes-topbar { gap: 4px; padding-inline: 7px; }
+  .routes-tb-right { gap: 2px; }
+}

@@ -1,5 +1,6 @@
+import { updateRouteHistory } from "../lib/route-history";
 import { countUsage } from "../lib/usage";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type CSSProperties } from "react";
 import Leaflet from "leaflet";
 import "leaflet/dist/leaflet.css";
 import {
@@ -26,6 +27,8 @@ import {
   Play,
   Plus,
   RotateCcw,
+  Undo2,
+  Redo2,
   Route as RouteIcon,
   SlidersHorizontal,
   Square,
@@ -176,7 +179,12 @@ export default function LifeListRoutes({
   onUploadFile?: (file: File) => void;
 }) {
   const { lang, isKo, L } = useLang();
-  const [edits, setEdits] = useState<RouteEdits>(() => loadRouteEdits());
+  const [history, setEdits] = useReducer(updateRouteHistory, undefined, () => ({
+    past: [], present: loadRouteEdits(), future: [],
+  }));
+  const edits = history.present;
+  const canUndo = history.past.length > 0;
+  const canRedo = history.future.length > 0;
   const [appliedEdits, setAppliedEdits] = useState<RouteEdits>(() => loadRouteEdits());
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [selectedEventId, setSelectedEventId] = useState<string | null>(null);
@@ -185,6 +193,8 @@ export default function LifeListRoutes({
   const [pickTarget, setPickTarget] = useState<PickTarget | null>(null);
   const [insertDraft, setInsertDraft] = useState<InsertDraft | null>(null);
   const [routePhotos, setRoutePhotos] = useState<Record<string, StoredRoutePhoto>>({});
+  const previousCues = useRef(edits.photoCues);
+  const photoWrites = useRef(Promise.resolve());
   const [homeMenu, setHomeMenu] = useState<"actions" | "records" | null>(null);
   const [showSettingsMenu, setShowSettingsMenu] = useState(false);
   const homeMenuRef = useRef<HTMLDivElement>(null);
@@ -294,12 +304,36 @@ export default function LifeListRoutes({
   useEffect(() => {
     let cancelled = false;
     void loadAllRoutePhotos().then(loaded => {
-      if (!cancelled) setRoutePhotos(loaded);
+      if (!cancelled) setRoutePhotos(current => ({ ...loaded, ...current }));
     });
     return () => {
       cancelled = true;
     };
   }, []);
+
+  // Keep removed images in memory for undo, but persist only the current cues.
+  useEffect(() => {
+    const ids = (cues: RouteEdits["photoCues"]) => new Set((cues ?? []).flatMap(c => c.photoId ? [c.photoId] : []));
+    const prev = ids(previousCues.current);
+    const active = ids(edits.photoCues);
+    previousCues.current = edits.photoCues;
+    for (const id of prev) {
+      if (!active.has(id)) photoWrites.current = photoWrites.current.then(() => deleteRoutePhoto(id));
+    }
+    for (const id of active) {
+      if (!prev.has(id) && routePhotos[id]) {
+        photoWrites.current = photoWrites.current.then(() => saveRoutePhoto(routePhotos[id]));
+      }
+    }
+    photoWrites.current = photoWrites.current.catch(error => console.error("Route photo storage failed", error));
+    const retained = new Set(active);
+    for (const snapshot of [...history.past, ...history.future]) {
+      for (const cue of snapshot.photoCues ?? []) if (cue.photoId) retained.add(cue.photoId);
+    }
+    if (Object.keys(routePhotos).some(id => !retained.has(id))) {
+      setRoutePhotos(current => Object.fromEntries(Object.entries(current).filter(([id]) => retained.has(id))));
+    }
+  }, [history, edits.photoCues, routePhotos]);
 
   useEffect(() => {
     savePref("routes.videoDurationSec.v2", videoDurationSec);
@@ -1305,6 +1339,33 @@ export default function LifeListRoutes({
   const pendingFocus = useRef<string | null>(null);
   useEffect(() => { pendingFocus.current = null; }, [country, year, detailMode]);
 
+  const stepHistory = useCallback((direction: "undo" | "redo") => {
+    setEdits(direction);
+    setGroupStartId(null);
+    setPickTarget(null);
+    setHomeMenu(null);
+    setInsertDraft(null);
+    setSelectedEventId(null);
+    setSelectedNodeId(null);
+    pendingFocus.current = null;
+  }, []);
+
+  useEffect(() => {
+    const onShortcut = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey || e.isComposing || e.defaultPrevented) return;
+      if (document.querySelector("dialog[open]") || fullscreen || videoState) return;
+      if (e.target instanceof HTMLElement && (e.target.isContentEditable || e.target.closest("input, textarea, select"))) return;
+      const key = e.key.toLowerCase();
+      if (key !== "z" && key !== "y") return;
+      const redo = key === "y" || e.shiftKey;
+      if (redo ? !canRedo : !canUndo) return;
+      e.preventDefault();
+      stepHistory(redo ? "redo" : "undo");
+    };
+    window.addEventListener("keydown", onShortcut);
+    return () => window.removeEventListener("keydown", onShortcut);
+  }, [canUndo, canRedo, fullscreen, videoState, stepHistory]);
+
   const handleOpenPreview = () => {
     const target = pendingFocus.current
       ? story.nodes.find(n => n.id === pendingFocus.current && n.kind !== "hidden")
@@ -1609,18 +1670,7 @@ export default function LifeListRoutes({
   };
 
   const handleDeletePhotoCue = (cue: RoutePhotoCue) => {
-    setEdits(prev => {
-      const nextCues = (prev.photoCues ?? []).filter(c => c.id !== cue.id);
-      if (cue.photoId && !nextCues.some(c => c.photoId === cue.photoId)) {
-        void deleteRoutePhoto(cue.photoId);
-        setRoutePhotos(map => {
-          const copy = { ...map };
-          delete copy[cue.photoId!];
-          return copy;
-        });
-      }
-      return { ...prev, photoCues: nextCues };
-    });
+    setEdits(prev => ({ ...prev, photoCues: (prev.photoCues ?? []).filter(c => c.id !== cue.id) }));
   };
 
   const handleConfirmInsert = async () => {
@@ -1633,7 +1683,6 @@ export default function LifeListRoutes({
           return;
         }
         const photo = insertDraft.pendingPhoto;
-        await saveRoutePhoto(photo);
         setRoutePhotos(prev => ({ ...prev, [photo.id]: photo }));
         const cue: RoutePhotoCue = {
           id: `pc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -1836,6 +1885,18 @@ export default function LifeListRoutes({
 
         {/* Settings and desktop save */}
         <div className="routes-tb-group routes-tb-right">
+          <div className="routes-history">
+            <button type="button" className="routes-mini-btn plain routes-icon-action"
+              title={L("실행 취소", "Undo")} aria-label={L("실행 취소", "Undo")}
+              disabled={!canUndo || !!videoState} onClick={() => stepHistory("undo")}>
+              <Undo2 size={16} />
+            </button>
+            <button type="button" className="routes-mini-btn plain routes-icon-action"
+              title={L("다시 실행", "Redo")} aria-label={L("다시 실행", "Redo")}
+              disabled={!canRedo || !!videoState} onClick={() => stepHistory("redo")}>
+              <Redo2 size={16} />
+            </button>
+          </div>
           <div className="routes-settings-anchor" ref={settingsMenuRef}>
             <button
               type="button"
