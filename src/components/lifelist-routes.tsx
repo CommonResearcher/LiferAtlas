@@ -2202,6 +2202,8 @@ export default function LifeListRoutes({
                       const stopIdx = isVisitNode && stop ? stopIndices.get(stop.id) : undefined;
                       const isGroupStart = startIdx !== undefined && stopIdx === startIdx;
                       const canEndGroup = startIdx !== undefined && stopIdx !== undefined && stopIdx > startIdx;
+                      const groupLabel = canEndGroup ? L("그룹 닫기", "End group")
+                        : isGroupStart ? L("시작 취소", "Cancel group start") : L("그룹 시작", "Start group");
                       const isInsertOpen = Boolean(isVisitNode && stop && insertDraft?.afterStopId === stop.id);
 
                       return (
@@ -2301,41 +2303,6 @@ export default function LifeListRoutes({
                               )}
                               {stop && stopIdx !== undefined && (
                                 <div className="routes-group-actions">
-                                  <button type="button" className={`routes-mini-btn routes-group-bracket ${isGroupStart ? "routes-group-cancel" : "routes-group-start"}`}
-                                    title={isGroupStart ? L("시작 취소", "Cancel group start") : L("그룹 시작", "Start group")}
-                                    aria-label={isGroupStart ? L("시작 취소", "Cancel group start") : L("그룹 시작", "Start group")}
-                                    aria-pressed={isGroupStart}
-                                    disabled={stopIdx === story.stops.length - 1}
-                                    onClick={() => setGroupStartId(isGroupStart ? null : stop.id)}>
-                                    [
-                                  </button>
-                                  <button type="button" className="routes-mini-btn routes-group-end routes-group-bracket"
-                                    title={L("그룹 닫기", "End group")} aria-label={L("그룹 닫기", "End group")}
-                                    disabled={!canEndGroup}
-                                    onClick={() => handleGroupSelectedRange(stopIdx)}>
-                                    ]
-                                  </button>
-                                  {startIdx === undefined && node.transitionKey && (
-                                    <button type="button" className="routes-mini-btn routes-split-after-btn"
-                                      title={L("이 일정과 다음 일정 사이에서 그룹 나누기", "Cut the group between this stop and the next")}
-                                      aria-label={L("이 일정과 다음 일정 사이에서 그룹 나누기", "Cut the group between this stop and the next")}
-                                      onClick={() => handleUnlinkTransitions([node])}>
-                                      <Scissors size={15} aria-hidden="true" />
-                                    </button>
-                                  )}
-                                </div>
-                              )}
-                              {isVisitNode && stop && (
-                                <div className="routes-item-action-stack">
-                                  <button
-                                    type="button"
-                                    className="routes-mini-btn plain routes-icon-action"
-                                    title={L("경로에서 숨기기", "Hide from route")}
-                                    aria-label={L("경로에서 숨기기", "Hide from route")}
-                                    onClick={() => handleHideStop(stop.subIds)}
-                                  >
-                                    <EyeOff size={12} />
-                                  </button>
                                   <button
                                     type="button"
                                     className={isInsertOpen ? "routes-mini-btn is-active routes-icon-action" : "routes-mini-btn plain routes-icon-action"}
@@ -2349,7 +2316,36 @@ export default function LifeListRoutes({
                                       )
                                     }
                                   >
-                                    <Plus size={12} />
+                                    <Plus size={20} />
+                                  </button>
+                                  {isLinkedBlock ? (
+                                    node.transitionKey && (
+                                      <button type="button" className="routes-mini-btn routes-split-after-btn"
+                                        title={L("이 일정과 다음 일정 사이에서 그룹 나누기", "Cut the group between this stop and the next")}
+                                        aria-label={L("이 일정과 다음 일정 사이에서 그룹 나누기", "Cut the group between this stop and the next")}
+                                        onClick={() => handleUnlinkTransitions([node])}>
+                                        <Scissors size={17} aria-hidden="true" />
+                                      </button>
+                                    )
+                                  ) : (
+                                    <button type="button"
+                                      className={`routes-mini-btn routes-group-bracket ${canEndGroup ? "routes-group-end" : isGroupStart ? "routes-group-cancel" : "routes-group-start"}`}
+                                      title={groupLabel} aria-label={groupLabel}
+                                      disabled={!canEndGroup && stopIdx === story.stops.length - 1}
+                                      onClick={() => canEndGroup ? handleGroupSelectedRange(stopIdx) : setGroupStartId(isGroupStart ? null : stop.id)}>
+                                      <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                        <path d={canEndGroup ? "M3 7v6h14V7" : "M3 13V7h14v6"} />
+                                      </svg>
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    className="routes-mini-btn plain routes-icon-action"
+                                    title={L("경로에서 숨기기", "Hide from route")}
+                                    aria-label={L("경로에서 숨기기", "Hide from route")}
+                                    onClick={() => handleHideStop(stop.subIds)}
+                                  >
+                                    <EyeOff size={18} />
                                   </button>
                                 </div>
                               )}
