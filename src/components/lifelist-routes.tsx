@@ -99,8 +99,6 @@ import {
 } from "../lib/route-playback";
 import type { VideoAbortHandle } from "../lib/video-export";
 import { RoutePhotoPicker } from "./route-photo-picker";
-import { RouteChecklists } from "./route-checklists";
-import { checklistUrl } from "./species-detail-parts";
 import { RouteShareDialog } from "./route-share-dialog";
 import { VideoDurationDialog } from "./video-duration-dialog";
 
@@ -1450,8 +1448,8 @@ export default function LifeListRoutes({
     setVideoState(null);
   };
 
-  const handleUnblockTrip = (nodesInGroup: StoryNode[]) => {
-    const keys = nodesInGroup
+  const handleUnlinkTransitions = (nodesToUnlink: StoryNode[]) => {
+    const keys = nodesToUnlink
       .filter(n => n.kind === "visit" && n.transitionKey)
       .map(n => ({ key: n.transitionKey!, isDefaultReturn: Boolean(n.isDefaultReturn) }));
     if (!keys.length) return;
@@ -1505,34 +1503,10 @@ export default function LifeListRoutes({
   }, [rangeStopIds, story.stops]);
 
   const visitsById = useMemo(() => new Map(filteredChecklists.map(c => [c.subId, c])), [filteredChecklists]);
-  const selectedChecklists = useMemo(() => {
-    if (rangeSelection?.count !== 1) return [];
-    const subIds = new Set(story.stops[rangeSelection.startIdx].subIds);
-    return [...subIds].flatMap(id => {
-      const visit = visitsById.get(id);
-      const url = checklistUrl(id);
-      if (!visit || !url) return [];
-      const when = [visit.date, visit.time].filter(Boolean).join(" ");
-      const name = [visit.loc, when, id].filter(Boolean).join(" · ");
-      return [{ url, name, hasMedia: visit.hasMedia }];
-    });
-  }, [rangeSelection, story.stops, visitsById]);
-
-  const photoStopId = rangeSelection?.count === 1 ? story.stops[rangeSelection.startIdx].id : undefined;
-  const selectedCue = edits.photoCues?.find(c => c.afterStopId === photoStopId);
-  const changeChecklistPhoto = useCallback((cue?: RoutePhotoCue, photo?: StoredRoutePhoto, removeId?: string) => {
-    if (!photoStopId) return;
-    setRoutePhotos(prev => {
-      const next = { ...prev };
-      if (photo) next[photo.id] = photo;
-      if (removeId) delete next[removeId];
-      return next;
-    });
-    setEdits(prev => {
-      const others = (prev.photoCues ?? []).filter(c => c.afterStopId !== photoStopId);
-      return { ...prev, photoCues: cue ? [...others, cue] : others };
-    });
-  }, [photoStopId]);
+  // A visit carries the outgoing transition only when it continues the same trip.
+  const splitAfter = rangeSelection?.count === 1
+    ? story.nodes.find(n => n.kind === "visit" && n.transitionKey && n.stop?.id === story.stops[rangeSelection.startIdx].id)
+    : undefined;
 
   const handleSelectRangeStop = (stopId: string) => {
     setRangeStopIds(prev => {
@@ -2204,6 +2178,12 @@ export default function LifeListRoutes({
                   : L("연결할 끝 일정을 하나 더 클릭하세요", "Click another stop to select range")}
               </span>
               <div className="routes-range-actions">
+                {splitAfter && (
+                  <button type="button" className="routes-mini-btn routes-split-after-btn"
+                    onClick={() => handleUnlinkTransitions([splitAfter])}>
+                    {L("이 일정 뒤에서 나누기", "Split after this stop")}
+                  </button>
+                )}
                 {rangeSelection.ready && (
                   <button
                     type="button"
@@ -2250,9 +2230,9 @@ export default function LifeListRoutes({
                         <button
                           type="button"
                           className="routes-mini-btn routes-unblock-btn"
-                          onClick={() => handleUnblockTrip(group.nodes)}
+                          onClick={() => handleUnlinkTransitions(group.nodes)}
                         >
-                          {L("블록 해제", "Unlink")}
+                          {L("블록 전체 해제", "Ungroup all")}
                         </button>
                       )}
                     </div>
@@ -2567,11 +2547,6 @@ export default function LifeListRoutes({
               );
             })}
           </div>
-          {photoStopId && selectedChecklists.length > 0 && (
-            <RouteChecklists key={photoStopId} stopId={photoStopId} links={selectedChecklists}
-              cue={selectedCue} photo={selectedCue?.photoId ? routePhotos[selectedCue.photoId] : undefined}
-              onChange={changeChecklistPhoto} />
-          )}
         </aside>
 
         {/* Right pane: Preview + Map */}

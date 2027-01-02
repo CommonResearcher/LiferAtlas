@@ -6731,34 +6731,6 @@ dialog.bird-preview {
   font-weight: 400;
   color: #475569;
 }
-.routes-checklists {
-  flex: none;
-  max-height: 30%;
-  overflow-y: auto;
-  padding: 8px 12px;
-  border-top: 1px solid var(--atlas-accent-border);
-  background: var(--atlas-accent-wash);
-  font-size: 0.8rem;
-}
-.routes-checklist-heading, .routes-checklist-feedback, .routes-checklist-heading label {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-}
-.routes-checklist-heading { flex-wrap: wrap; }
-.routes-checklist-heading label { cursor: pointer; }
-.routes-checklist-feedback { color: var(--atlas-muted); margin-top: 4px; }
-.routes-checklists a {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 0;
-  color: var(--atlas-accent-ink);
-  text-decoration: none;
-  overflow-wrap: anywhere;
-}
-.routes-checklist-name { text-decoration: underline; }
 .routes-media-badge {
   flex: none;
   padding: 2px 5px;
@@ -6773,7 +6745,8 @@ dialog.bird-preview {
   color: #105937;
   font-weight: 600;
 }
-.routes-checklists svg { flex: none; }
+.routes-range-bar:has(.routes-split-after-btn) { flex-wrap: wrap; }
+.routes-range-bar:has(.routes-split-after-btn) .routes-range-actions { margin-left: auto; }
 .routes-range-bar {
   flex: none;
   display: flex;
