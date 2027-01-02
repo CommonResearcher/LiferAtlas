@@ -619,8 +619,11 @@ select::picker-icon {
   }
 }
 
-.year-label-short {
-  display: none !important;
+.route-period-label time {
+  display: block;
+  font-variant-numeric: tabular-nums;
+  font-size: max(11px, 1em);
+  line-height: 1.2;
 }
 
 .toolbar-species-count {
@@ -4000,14 +4003,6 @@ dialog.bird-preview {
 
   .toolbar-filter-family {
     padding: 4px;
-  }
-
-  .year-label-full {
-    display: none !important;
-  }
-
-  .year-label-short {
-    display: block !important;
   }
 
   .toolbar-right-actions { gap: 6px; }

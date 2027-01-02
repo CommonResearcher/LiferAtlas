@@ -874,7 +874,7 @@ export function LifeListSummary({
   }, [yearModalOpen, choosingDates, validDates, selectRouteVisits, rangeDraft]);
 
   const activeYearFullLabel = range ? `${range.start} – ${range.end}` : formatYearSelection(effectiveYear, isKo);
-  const activeYearCompactLabel = range ? L("지정 기간", "Date range") : formatYearSelection(effectiveYear, isKo, { compact: true });
+  const activeYearCompactLabel = formatYearSelection(effectiveYear, isKo, { compact: true });
 
   const filterLabel = [activeCountryLabel, effectiveYear ? activeYearFullLabel : ""]
     .filter(Boolean)
@@ -903,7 +903,8 @@ export function LifeListSummary({
           <button
             type="button"
             className="toolbar-filter-btn toolbar-filter-year"
-            aria-label={tab === "routes" ? L("연도 및 기간 선택", "Select years or date range") : L("연도 선택", "Select year")}
+            aria-label={range ? L("기간 변경", "Change date range") + " " + activeYearFullLabel
+              : tab === "routes" ? L("연도 및 기간 선택", "Select years or date range") : L("연도 선택", "Select year")}
             aria-haspopup="dialog"
             aria-expanded={yearModalOpen}
             data-filtered={range || effectiveYear ? "true" : undefined}
@@ -914,10 +915,12 @@ export function LifeListSummary({
               setYearModalOpen(true);
             }}
           >
-            <span className="year-label-full">
-              {range ? activeYearFullLabel : activeYearCompactLabel}
-            </span>
-            <span className="year-label-short">{activeYearCompactLabel}</span>
+            {range ? (
+              <span className="route-period-label">
+                <time dateTime={range.start}>{range.start}</time>
+                <time dateTime={range.end}>{range.end}</time>
+              </span>
+            ) : <span>{activeYearCompactLabel}</span>}
             {tab === "routes" && <ChevronDown size={13} style={{ flexShrink: 0 }} aria-hidden="true" />}
           </button>
         )}
