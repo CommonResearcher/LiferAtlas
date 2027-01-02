@@ -33,3 +33,25 @@ test("consecutive airports keep the camera on the route across group boundaries"
     }
   }
 });
+
+test("hiding a visit keeps its custom airport chain and outgoing icons without counting the visit", async t => {
+  const server = await createServer({ configFile: false, server: { middlewareMode: true, ws: false, watch: null },
+    optimizeDeps: { noDiscovery: true } });
+  t.after(() => server.close());
+  const { buildRouteStory, defaultRouteEdits } = await server.ssrLoadModule("/src/lib/route-engine.ts");
+  const visits = ["S1", "S2"].map((subId, i) => ({ subId, loc: "Seoul", cc: "KR", sp: "KR-11",
+    lat: 37.5, lon: 127, speciesCount: 1, date: "2024-01-0" + (i + 1) }));
+  const edits = defaultRouteEdits();
+  const codes = ["ICN", "NRT", "SEA", "ANC"];
+  edits.customStops = codes.map(id => ({ id, afterStopId: "stop:S2", kind: "airport", label: id,
+    lon: airports[id][0], lat: airports[id][1] }));
+  edits.motionIcons = { ICN: "plane", NRT: "train" };
+  for (const hiddenSubIds of [["S2"], ["S1","S2"], []]) {
+    const story = buildRouteStory(visits, { ...edits, hiddenSubIds }, "en");
+    assert.deepEqual(story.nodes.filter(n => n.kind === "custom").map(n => n.label), codes);
+    assert.equal(story.stats.totalChecklists, visits.length - hiddenSubIds.length);
+    assert.deepEqual(story.events.slice(-3).map(e => [e.from.label, e.to.label, e.motionIcon]),
+      [["ICN","NRT","plane"],["NRT","SEA","train"],["SEA","ANC",undefined]]);
+  }
+  assert.equal(buildRouteStory(visits.slice(0,1), edits, "en").nodes.some(n => n.kind === "custom"), false);
+});

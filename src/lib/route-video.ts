@@ -1,3 +1,4 @@
+import { drawMotionIcon } from "./route-motion";
 import type Leaflet from "leaflet";
 import type { Lang } from "./i18n";
 import {
@@ -1141,6 +1142,10 @@ export async function exportRouteVideo(opts: {
             ctx.restore();
           } else if (!done) {
             const [hx, hy] = project(head[0], head[1]);
+            if (te.ev.motionIcon) {
+              drawMotionIcon(ctx, te.ev.motionIcon, hx, hy, te.ev.color);
+              continue;
+            }
             ctx.save();
             ctx.fillStyle = te.ev.color;
             ctx.globalAlpha = 0.24;

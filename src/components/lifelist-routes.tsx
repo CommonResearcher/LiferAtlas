@@ -1,3 +1,4 @@
+import { drawMotionIcon, motionPaths, type MotionIcon } from "../lib/route-motion";
 import { updateRouteHistory } from "../lib/route-history";
 import { countUsage } from "../lib/usage";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type CSSProperties } from "react";
@@ -123,7 +124,7 @@ type PickTarget =
 
 type InsertDraft = {
   afterStopId: string;
-  stopKind?: "search" | "airport" | "photo" | "home";
+  stopKind?: "search" | "airport" | "photo" | "home" | "motion";
   label: string;
   photoShow?: boolean;
   pendingPhoto?: StoredRoutePhoto | null;
@@ -814,7 +815,7 @@ export default function LifeListRoutes({
     const h = canvas?.clientHeight || 640;
     const src = generated ?? story;
     const hasOverseas = src.stops.some(s => s.isOverseas);
-    if (playbackPlan && hasOverseas) {
+    if (playbackPlan && (hasOverseas || src.nodes.some(n => n.kind === "custom"))) {
       const ov = playbackPlan.overview;
       return {
         lat: ov.lat,
@@ -861,6 +862,9 @@ export default function LifeListRoutes({
       if (s.isHomeRegion) continue;
       pts.push([s.lat, toPacificLon(s.lon)]);
     }
+    for (const node of src.nodes) {
+      if (node.kind === "custom") pts.push([node.lat, toPacificLon(node.lon)]);
+    }
     if (edits.home) {
       pts.push([edits.home.lat, toPacificLon(edits.home.lon)]);
     }
@@ -880,7 +884,7 @@ export default function LifeListRoutes({
     const key = `${country}|${year}|${story.stops.length}`;
     if (fitKeyRef.current === key) return;
     fitKeyRef.current = key;
-    if (story.stops.length) {
+    if (story.stops.length || story.nodes.some(n => n.kind === "custom")) {
       if (viewMode === "globe") {
         globeCamRef.current = computeGlobeOverviewCam();
         setGlobeTick(t => t + 1);
@@ -1020,6 +1024,11 @@ export default function LifeListRoutes({
       const sd = buildStaticGlobeFrameData(src.events, src.stops, selectedEventId, selectedNodeId);
       arcs = sd.arcs;
       dots = sd.dots;
+      for (const n of src.nodes) {
+        if (n.kind !== "custom") continue;
+        dots.push({ lat: n.lat, lon: n.lon, radius: n.id === selectedNodeId ? 4 : 2.6,
+          color: n.color ?? "#38bdf8", strokeColor: "#fff", strokeWidth: 1 });
+      }
       pulses = undefined;
     }
 
@@ -1297,7 +1306,18 @@ export default function LifeListRoutes({
           }
         }
 
-        if (!done) {
+        if (!done && te.ev.motionIcon) {
+          const canvas = document.createElement("canvas");
+          canvas.width = canvas.height = 64;
+          const ctx = canvas.getContext("2d");
+          if (ctx) drawMotionIcon(ctx, te.ev.motionIcon, 32, 32, te.ev.color, 2);
+          const size = 32 * previewScale;
+          canvas.style.width = canvas.style.height = size + "px";
+          Leaflet.marker(head, {
+            icon: Leaflet.divIcon({ html: canvas, className: "route-motion-marker", iconSize: [size, size] }),
+            interactive: false, keyboard: false,
+          }).addTo(layer);
+        } else if (!done) {
           Leaflet.circleMarker([head[0], head[1]], {
             radius: Math.max(0.8, (te.ev.isAir ? 5.2 : 4.6) * effectiveDotScale),
             color: "transparent",
@@ -1326,7 +1346,7 @@ export default function LifeListRoutes({
         }).addTo(layer);
       }
     }
-  }, [completedArcs, leafletFinale, generated, leafletMs, playbackPlan, selectedEventId, effectiveDotScale, effectiveLineScale, handleMapClickForPick]);
+  }, [completedArcs, previewScale, leafletFinale, generated, leafletMs, playbackPlan, selectedEventId, effectiveDotScale, effectiveLineScale, handleMapClickForPick]);
 
   const lastMobilePane = useRef<MobilePane | null>(null);
   useEffect(() => {
@@ -1540,6 +1560,8 @@ export default function LifeListRoutes({
     setGroupStartId(null);
   };
 
+  const outgoingLegs = useMemo(() => new Map(story.events.flatMap(ev =>
+    ev.departureId ? [[ev.departureId, ev] as const] : [])), [story.events]);
   const visitsById = useMemo(() => new Map(filteredChecklists.map(c => [c.subId, c])), [filteredChecklists]);
   const schedule = useMemo(() => story.nodes.flatMap(n => {
     if (n.kind === "visit" && n.stop) return [n.stop.id];
@@ -1775,6 +1797,37 @@ export default function LifeListRoutes({
     );
   }
 
+  const setMotionIcon = (id: string, icon?: MotionIcon) => {
+    setEdits(prev => {
+      const motionIcons = { ...prev.motionIcons };
+      if (icon) motionIcons[id] = icon;
+      else delete motionIcons[id];
+      return { ...prev, motionIcons };
+    });
+    setInsertDraft(null);
+  };
+  const motionLabels: Record<MotionIcon, string> = {
+    plane: L("비행기", "Plane"), car: L("자동차", "Car"), train: L("기차", "Train"),
+    ship: L("배", "Boat"), walk: L("도보", "Walk"), bike: L("자전거", "Bike"),
+  };
+  const renderMotionRow = (id: string) => {
+    const leg = outgoingLegs.get(id);
+    const icon = leg?.motionIcon;
+    if (!leg || !icon) return null;
+    const label = motionLabels[icon] + " · " + leg.from.label + " → " + leg.to.label;
+    return (
+      <button type="button" className="route-motion-row" title={label}
+        aria-expanded={insertDraft?.afterStopId === id && insertDraft.stopKind === "motion"}
+        onClick={() => setInsertDraft(d => d?.afterStopId === id && d.stopKind === "motion"
+          ? null : { afterStopId: id, stopKind: "motion", label: "" })}>
+        <svg width="17" height="17" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <path d={motionPaths[icon]} />
+        </svg>
+        <span>{label}</span>
+        <ChevronDown size={13} />
+      </button>
+    );
+  };
   const firstStop = story.stops[0];
   const beforeKey = firstStop ? beforeVisitKey(firstStop.id) : undefined;
   const renderInsertMenu = (draft: InsertDraft, stop?: VisitStop, custom?: CustomStop) => (
@@ -1790,6 +1843,7 @@ export default function LifeListRoutes({
           ["airport", L("공항 넣기", "Add airport")],
           ["home", L("시작점 넣기", "Add start point")],
           ["photo", L("사진 넣기", "Add photo")],
+          ["motion", L("이동 아이콘", "Travel icon")],
         ] as const).map(([kind, label]) => (
           <button type="button" key={kind} className={draft.stopKind === kind ? "is-active" : undefined}
             onClick={() => {
@@ -1802,6 +1856,27 @@ export default function LifeListRoutes({
           setInsertDraft(null);
         }}>{L("위치 수정", "Move pin")}</button>}
       </div>}
+      {draft.stopKind === "motion" && (() => {
+        const leg = outgoingLegs.get(draft.afterStopId);
+        if (!leg) return <small>{L("이 위치에서 출발하는 이동 구간이 없습니다.", "No outgoing leg from this point.")}</small>;
+        return <>
+          <small>{leg.from.label} → {leg.to.label}</small>
+          <div className="routes-motion-options">
+            {(Object.keys(motionLabels) as MotionIcon[]).map(icon => (
+              <button key={icon} type="button" aria-pressed={leg.motionIcon === icon}
+                onClick={() => setMotionIcon(draft.afterStopId, icon)}>
+                <svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <path d={motionPaths[icon]} />
+                </svg>
+                {motionLabels[icon]}
+              </button>
+            ))}
+          </div>
+          <button type="button" className="routes-mini-btn" onClick={() => setMotionIcon(draft.afterStopId)}>
+            {L("기본 점으로 되돌리기", "Restore default dot")}
+          </button>
+        </>;
+      })()}
       {draft.stopKind === "home" && !edits.home && (
         <small>{L("상단에서 시작점을 먼저 지정해 주세요.", "Set the start point in the toolbar first.")}</small>
       )}
@@ -2361,6 +2436,7 @@ export default function LifeListRoutes({
                     ? null : { afterStopId: beforeKey, label: "" })}>
                   <Plus size={20} />
                 </button>
+                {renderMotionRow(beforeKey)}
                 {insertDraft?.afterStopId === beforeKey && (
                   <div className="routes-insert-card">
                     {renderInsertMenu(insertDraft, firstStop)}
@@ -2585,6 +2661,7 @@ export default function LifeListRoutes({
                             </div>
                           </div>
 
+                          {insertId && renderMotionRow(insertId)}
                           {isInsertOpen && insertDraft && (
                             <div className="routes-insert-card">
                               {renderInsertMenu(insertDraft, stop ?? story.stops.find(s => s.id === insertDraft.afterStopId), node.customStop)}

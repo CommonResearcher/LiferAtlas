@@ -7201,3 +7201,27 @@ dialog.bird-preview {
 .route-photo-composition button { padding: 0; width: 44px; height: 44px; position: relative; }
 .route-photo-composition button img { width: 100%; height: 100%; object-fit: cover; }
 .route-photo-composition button svg { position: absolute; top: 0; right: 0; background: #152536cc; color: white; }
+
+.routes-motion-options {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 5px;
+}
+.routes-motion-options button { flex-direction: column; gap: 4px; padding: 7px; font-size: .75rem; }
+.routes-motion-options button[aria-pressed="true"] { color: white; background: var(--atlas-accent); }
+.route-motion-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  align-self: flex-start;
+  max-width: calc(100% - 12px);
+  margin: 4px 0 0 12px;
+  padding: 5px 9px;
+  border: 1px solid var(--atlas-accent-border);
+  background: var(--atlas-accent-wash);
+  color: var(--atlas-accent-ink);
+  font-size: .75rem;
+}
+.route-motion-row svg { flex: none; }
+.route-motion-row span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.route-motion-row[aria-expanded="true"] svg:last-child { transform: rotate(180deg); }

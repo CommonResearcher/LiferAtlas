@@ -1,3 +1,4 @@
+import { motionPaths, type MotionIcon } from "./route-motion";
 import { coordsForRegion } from "bird-taxonomy/regions";
 import type { Lang } from "./i18n";
 import type { ChecklistVisit } from "./life-list";
@@ -56,6 +57,7 @@ export type RouteEdits = {
   home: RoutePoint | null;
   startFromHome: boolean | null; // null = auto (true if first stop is KR, false if overseas like Antarctica)
   endAtHome: boolean;
+  motionIcons?: Record<string, MotionIcon>;
   transitionOverrides: Record<string, TransitionOverride>;
   customStops: CustomStop[];
   photoCues?: RoutePhotoCue[];
@@ -99,6 +101,9 @@ export function loadRouteEdits(): RouteEdits {
               : null,
           startFromHome: typeof p.startFromHome === "boolean" ? p.startFromHome : null,
           endAtHome: typeof p.endAtHome === "boolean" ? p.endAtHome : true,
+          motionIcons: p.motionIcons && typeof p.motionIcons === "object"
+            ? Object.fromEntries(Object.entries(p.motionIcons).filter(([, icon]) => Object.hasOwn(motionPaths, icon)))
+            : {},
           transitionOverrides:
             p.transitionOverrides && typeof p.transitionOverrides === "object" ? p.transitionOverrides : {},
           customStops: Array.isArray(p.customStops)
@@ -198,6 +203,8 @@ export type RouteEventKind = "arc" | "home-local" | "overseas-stay";
 export type SceneRole = "korea" | "transit-out" | "overseas-local" | "transit-back";
 
 export type RouteEvent = {
+  departureId?: string;
+  motionIcon?: MotionIcon;
   id: string;
   kind: RouteEventKind;
   sceneRole?: SceneRole;
@@ -546,93 +553,19 @@ export function buildRouteStory(
   const monthOptions = [...monthCounts.entries()].sort((a, b) => a[0].localeCompare(b[0]));
 
   const hiddenSet = new Set(edits.hiddenSubIds ?? []);
-  const activeLocalized: Localized[] = [];
-  const hiddenLocalized: Localized[] = [];
-  for (const item of localized) {
-    if (hiddenSet.has(item.visit.subId)) hiddenLocalized.push(item);
-    else activeLocalized.push(item);
-  }
-
-  // Group hidden checklists by consecutive (date, regionKey) so they stay visible for restore
-  const hiddenNodes: StoryNode[] = [];
-  let hSpecies = new Set<string>();
-  let hDates = new Set<string>();
-  const flushHidden = () => {
-    const cur = hiddenNodes[hiddenNodes.length - 1]?.stop;
-    if (!cur) return;
-    cur.speciesKeys = [...hSpecies];
-    cur.speciesCount = hSpecies.size;
-    cur.stayDays = Math.max(1, hDates.size);
-  };
-  for (const item of hiddenLocalized) {
-    const { visit, region } = item;
-    const prevNode = hiddenNodes[hiddenNodes.length - 1];
-    const prev = prevNode?.stop;
-    if (prev && prev.regionKey === region.regionKey && prev.endDate === visit.date) {
-      prev.endDate = visit.date;
-      prev.checklistCount += 1;
-      prev.subIds.push(visit.subId);
-      hDates.add(visit.date);
-      for (const k of visit.speciesKeys ?? []) hSpecies.add(k);
-    } else {
-      if (prev) flushHidden();
-      hSpecies = new Set(visit.speciesKeys ?? []);
-      hDates = new Set([visit.date]);
-      const hs: VisitStop = {
-        id: `hidden:${visit.subId}`,
-        regionKey: region.regionKey,
-        cc: region.cc,
-        countryLabel: region.countryLabel,
-        label: region.label,
-        lat: region.lat,
-        lon: region.lon,
-        isKorea: region.isKorea,
-        isHomeRegion: isHomeArea(region, item.lat, item.lon),
-        isJeju: region.isJeju,
-        isOverseas: region.isOverseas,
-        startDate: visit.date,
-        endDate: visit.date,
-        stayDays: 1,
-        checklistCount: 1,
-        speciesKeys: [],
-        speciesCount: visit.speciesCount,
-        subIds: [visit.subId],
-      };
-      hiddenNodes.push({
-        id: `node:hidden:${visit.subId}`,
-        kind: "hidden",
-        label: hs.label,
-        lat: hs.lat,
-        lon: hs.lon,
-        stop: hs,
-      });
-    }
-  }
-  flushHidden();
-
-  if (!activeLocalized.length) {
-    return {
-      stops: [],
-      nodes: hiddenNodes,
-      events: [],
-      skippedNoCoords,
-      stats: { totalSpecies: 0, totalChecklists: 0, totalDistanceKm: 0, koreaSpecies: 0, koreaRegions: [], overseasCountries: [], countryStats: {} },
-      monthOptions,
-      firstIsOverseas: false,
-    };
-  }
-
-  // Merge consecutive active checklists into VisitStops
+  // Keep hidden visits in chronological order until their attached points have
+  // been placed. Hiding a checklist must not hide custom stops at that boundary.
+  // Merge consecutive checklists into VisitStops
   // - Korea (incl. Seoul): same day + same regionKey (or detailed 2.5km/1.0km)
   // - Overseas: 1.5km (detailed) / 25km (summary) within 1 day
-  const stops: VisitStop[] = [];
+  const orderedStops: VisitStop[] = [];
   let activeSpecies = new Set<string>();
   let activeDates = new Set<string>();
   let activeLatSum = 0;
   let activeLonSum = 0;
 
   const flushStop = () => {
-    const cur = stops[stops.length - 1];
+    const cur = orderedStops[orderedStops.length - 1];
     if (!cur) return;
     cur.speciesKeys = [...activeSpecies];
     cur.speciesCount = activeSpecies.size;
@@ -645,14 +578,14 @@ export function buildRouteStory(
     }
   };
 
-  for (const item of activeLocalized) {
+  for (const item of localized) {
     const { visit, region } = item;
     const itemIsHome = isHomeArea(region, item.lat, item.lon);
-    const prev = stops[stops.length - 1];
+    const prev = orderedStops[orderedStops.length - 1];
     const visitKeys = visit.speciesKeys ?? [];
 
     let canMerge = false;
-    if (prev && prev.endDate === visit.date) {
+    if (prev && prev.endDate === visit.date && hiddenSet.has(prev.subIds[0]) === hiddenSet.has(visit.subId)) {
       const dist = haversineKm(prev.lat, prev.lon, region.lat, region.lon);
       if (itemIsHome && prev.isHomeRegion) {
         // Group same-day visits inside the user's home region cleanly into one stats-only entry
@@ -683,7 +616,7 @@ export function buildRouteStory(
       activeDates = new Set([visit.date]);
       activeLatSum = region.lat;
       activeLonSum = region.lon;
-      stops.push({
+      orderedStops.push({
         id: `stop:${visit.subId}`,
         regionKey: region.regionKey,
         cc: region.cc,
@@ -707,7 +640,8 @@ export function buildRouteStory(
   }
   flushStop();
 
-  const firstIsOverseas = stops[0].isOverseas;
+  const stops = orderedStops.filter(stop => !hiddenSet.has(stop.subIds[0]));
+  const firstIsOverseas = stops[0]?.isOverseas ?? false;
   const customByAfter = new Map<string, CustomStop[]>();
   for (const cs of edits.customStops) {
     const arr = customByAfter.get(cs.afterStopId) ?? [];
@@ -733,6 +667,7 @@ export function buildRouteStory(
     curColor = tripColor(tripIndex);
   };
 
+  let departureId = stops[0] ? beforeVisitKey(stops[0].id) : undefined;
   const pushArc = (
     from: { lat: number; lon: number; label: string },
     to: { lat: number; lon: number; label: string },
@@ -794,6 +729,8 @@ export function buildRouteStory(
     events.push({
       id: meta.id,
       kind: "arc",
+      departureId,
+      motionIcon: departureId ? edits.motionIcons?.[departureId] : undefined,
       sceneRole: meta.sceneRole,
       date: meta.date,
       endDate: meta.endDate,
@@ -920,6 +857,7 @@ export function buildRouteStory(
           isAir: false, distKm: 0, storyNodeId: csId });
       }
       if (events.length > start) events[start].activePhoto = activePhoto;
+      departureId = cs.id;
       anchor = point;
       if (cs.kind === "home") {
         anchorIsOverseas = false;
@@ -928,7 +866,35 @@ export function buildRouteStory(
     }
   };
 
-  for (let i = 0; i < stops.length; i++) {
+  // Hidden visits still have a slot between live visits, including after the last one.
+  const gaps: StoryNode[][] = Array.from({ length: stops.length + 1 }, () => []);
+  let liveIndex = 0;
+  for (const stop of orderedStops) {
+    if (!hiddenSet.has(stop.subIds[0])) {
+      liveIndex++;
+      continue;
+    }
+    gaps[liveIndex].push({
+      id: `node:hidden:${stop.subIds[0]}`, kind: "hidden", label: stop.label, lat: stop.lat, lon: stop.lon, stop,
+    });
+  }
+  const hasCustomPoints = (node: StoryNode) => node.stop?.subIds.some(id =>
+    customByAfter.has(`stop:${id}`) || customByAfter.has(beforeVisitKey(`stop:${id}`)));
+
+  for (let i = 0; i <= stops.length; i++) {
+    for (const hidden of gaps[i]) {
+      const visit = hidden.stop!;
+      for (const id of visit.subIds) {
+        const points = customByAfter.get(beforeVisitKey(`stop:${id}`));
+        if (points) appendCustomStops(points, visit.startDate);
+      }
+      nodes.push(hidden);
+      for (const id of visit.subIds) {
+        const points = customByAfter.get(`stop:${id}`);
+        if (points) appendCustomStops(points, visit.endDate);
+      }
+    }
+    if (i === stops.length) break;
     const stop = stops[i];
     const preceding = customByAfter.get(beforeVisitKey(stop.id));
     if (preceding) appendCustomStops(preceding, stop.startDate);
@@ -1083,6 +1049,7 @@ export function buildRouteStory(
       anchorIsOverseas = stop.isOverseas;
     }
 
+    departureId = stop.id;
     // Handle user-inserted custom stops after this stop
     if (customs.length > 0) {
       stampPhoto();
@@ -1090,6 +1057,10 @@ export function buildRouteStory(
       continue;
     }
 
+    if (gaps[i + 1].some(hasCustomPoints)) {
+      stampPhoto();
+      continue;
+    }
     if (!nextStop) {
       if (home && edits.endAtHome && !stop.isHomeRegion && anchor) {
         pushArc(anchor, { lat: home.lat, lon: home.lon, label: home.label }, {
@@ -1162,6 +1133,7 @@ export function buildRouteStory(
           isDefaultReturn: defaultReturn,
           afterStopId: stop.id,
         });
+        departureId = undefined;
         anchor = { lat: home.lat, lon: home.lon, label: home.label };
         anchorIsOverseas = false;
       }
@@ -1172,17 +1144,6 @@ export function buildRouteStory(
       previousPoint.isDefaultReturn = defaultReturn;
     }
     stampPhoto();
-  }
-
-  // Re-insert hidden nodes in chronological order so users can see & restore them in place
-  for (const hn of hiddenNodes) {
-    const hnDate = hn.stop?.startDate ?? "";
-    let insertIdx = nodes.findIndex(n => n.kind === "visit" && n.stop && n.stop.startDate > hnDate);
-    if (insertIdx < 0) {
-      const endIdx = nodes.findIndex(n => n.kind === "home-end");
-      insertIdx = endIdx >= 0 ? endIdx : nodes.length;
-    }
-    nodes.splice(insertIdx, 0, hn);
   }
 
   return {
