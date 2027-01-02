@@ -101,6 +101,8 @@ export type SummarySpecies = {
   countryLatestSubId?: string;
   observedMonths?: number[];
   countryObservedMonths?: number[];
+  mediaIds?: string[];
+  countryMediaIds?: string[];
   lat?: number;
   lon?: number;
   order: number;
@@ -318,6 +320,8 @@ export function LifeListSummary({
         countryLatestSubId: entry.countryLatestSubId,
         observedMonths: entry.observedMonths,
         countryObservedMonths: entry.countryObservedMonths,
+        mediaIds: entry.mediaIds,
+        countryMediaIds: entry.countryMediaIds,
         lat: entry.lat,
         lon: entry.lon,
         order: entry.order ?? idx + 1,
@@ -332,6 +336,22 @@ export function LifeListSummary({
         ? lifeList.scientific.map((sci, i) => ({ sci, name: sci, order: i + 1 }))
         : lifeList.names.map((name, i) => ({ sci: "", name, order: i + 1 }));
 
+    const mergeMediaIds = (primary?: string[], secondary?: string[]): string[] | undefined => {
+      if (!primary?.length && !secondary?.length) return undefined;
+      const seen = new Set<string>();
+      const out: string[] = [];
+      for (const list of [primary, secondary]) {
+        if (!list) continue;
+        for (const id of list) {
+          if (seen.has(id)) continue;
+          seen.add(id);
+          out.push(id);
+          if (out.length >= 12) return out;
+        }
+      }
+      return out.length ? out : undefined;
+    };
+
     const mergeSpecies = (prev: SummarySpecies, candidate: SummarySpecies): SummarySpecies => {
       const preferCandidate = Boolean(candidate.date && (!prev.date || candidate.date < prev.date));
       const base = preferCandidate ? candidate : prev;
@@ -343,6 +363,8 @@ export function LifeListSummary({
         ...(resolveObservedMonths(base) ?? []),
         ...(resolveObservedMonths(other) ?? []),
       ]);
+      const mediaIds = mergeMediaIds(base.mediaIds, other.mediaIds);
+      const countryMediaIds = mergeMediaIds(base.countryMediaIds, other.countryMediaIds);
       return {
         ...base,
         ...(useOtherLatest ? {
@@ -352,6 +374,8 @@ export function LifeListSummary({
           latestSubId: other.latestDate ? other.latestSubId : other.subId,
         } : {}),
         ...(months.size > 0 ? { observedMonths: [...months].sort((a, b) => a - b) } : {}),
+        ...(mediaIds ? { mediaIds } : {}),
+        ...(countryMediaIds ? { countryMediaIds } : {}),
       };
     };
 
@@ -384,10 +408,16 @@ export function LifeListSummary({
         latestLocId: s.countryLatestLocId,
         latestSubId: s.countryLatestSubId,
         observedMonths: s.countryObservedMonths,
+        mediaIds: mergeMediaIds(s.countryMediaIds, s.mediaIds),
       });
     }
     (lifeList.countryEntries ?? []).forEach((entry, idx) => {
-      addCountryCandidate(toSummarySpecies(entry, idx));
+      const candidate = toSummarySpecies(entry, idx);
+      const worldFallback = worldSeen.get(candidate.key)?.mediaIds;
+      addCountryCandidate({
+        ...candidate,
+        mediaIds: mergeMediaIds(candidate.mediaIds, worldFallback),
+      });
     });
 
     const countryMap = new Map<string, SummarySpecies[]>();
@@ -1004,6 +1034,7 @@ export function LifeListSummary({
             name={row.displayName}
             english={row.english || row.rawName}
             scientific={row.scientific}
+            mediaIds={row.mediaIds}
             expandPhoto={expand}
           />
           <div className="guide-observation guide-reference-details">

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Bird } from "lucide-react";
 import ebirdLogo from "../assets/brands/ebird.svg";
 import birdsOfTheWorldLogo from "../assets/brands/birds-of-the-world.svg";
@@ -432,31 +432,100 @@ export function GuideSizeScale({
   );
 }
 
-export function GuidePhoto({ name, english, scientific, expandPhoto }: {
+const failedMacaulayIds = new Set<string>();
+
+function macaulayPhotoUrls(id: string) {
+  return {
+    src: `https://cdn.download.ams.birds.cornell.edu/api/v1/asset/${id}/900`,
+    original: `https://cdn.download.ams.birds.cornell.edu/api/v1/asset/${id}/1200`,
+  };
+}
+
+export function GuidePhoto({ name, english, scientific, mediaIds, expandPhoto }: {
   name: string;
   english: string;
   scientific?: string;
+  mediaIds?: string[];
   expandPhoto: ExpandPhoto;
 }) {
   const { L } = useLang();
-  const [photo, setPhoto] = useState<Awaited<ReturnType<typeof loadBirdPhoto>>>();
+  const mediaKey = useMemo(
+    () => (mediaIds ?? []).filter(id => /^[1-9]\d*$/.test(id)).join(","),
+    [mediaIds],
+  );
+  const candidates = useMemo(
+    () => (mediaKey ? mediaKey.split(",").filter(id => !failedMacaulayIds.has(id)) : []),
+    [mediaKey],
+  );
+  const [mlIndex, setMlIndex] = useState(0);
+  const [loadedMlId, setLoadedMlId] = useState<string | null>(null);
+  const [wikiPhoto, setWikiPhoto] = useState<Awaited<ReturnType<typeof loadBirdPhoto>>>();
+
   useEffect(() => {
+    setMlIndex(0);
+    setLoadedMlId(null);
+    setWikiPhoto(undefined);
+  }, [name, english, scientific, mediaKey]);
+
+  const activeMlId = mlIndex < candidates.length ? candidates[mlIndex] : undefined;
+
+  useEffect(() => {
+    if (activeMlId) return;
     let active = true;
-    setPhoto(undefined);
+    setWikiPhoto(undefined);
     void loadBirdPhoto({ name, english, scientific }).then(result => {
-      if (active) setPhoto(result);
+      if (active) setWikiPhoto(result);
     });
     return () => { active = false; };
-  }, [name, english, scientific]);
+  }, [activeMlId, name, english, scientific]);
+
+  const activeMlPhoto = activeMlId ? macaulayPhotoUrls(activeMlId) : null;
+  const shownPhoto = activeMlPhoto ?? wikiPhoto ?? null;
+  const isChecklistPhoto = Boolean(activeMlPhoto);
+  const showSourceBadge = isChecklistPhoto ? loadedMlId === activeMlId : Boolean(wikiPhoto);
 
   return (
     <figure className="guide-reference-photo">
-      {photo ? <button type="button" aria-haspopup="dialog" aria-label={L(`${name} 사진 확대`, `Enlarge ${name} photo`)}
-        onClick={() => expandPhoto({ name, src: photo.src, original: photo.original })}>
-        <img src={photo.src} alt="" decoding="async" referrerPolicy="no-referrer" onError={() => setPhoto(null)} />
-      </button> : <span role="status">{photo === undefined
-        ? L("사진 불러오는 중…", "Loading photo…")
-        : L("사진 없음", "Photo unavailable")}</span>}
+      {shownPhoto ? (
+        <>
+          <button
+            type="button"
+            aria-haspopup="dialog"
+            aria-label={L(`${name} 사진 확대`, `Enlarge ${name} photo`)}
+            onClick={() => expandPhoto({ name, src: shownPhoto.src, original: shownPhoto.original })}
+          >
+            <img
+              key={shownPhoto.src}
+              src={shownPhoto.src}
+              alt=""
+              decoding="async"
+              referrerPolicy="no-referrer"
+              onLoad={() => {
+                if (activeMlId) setLoadedMlId(activeMlId);
+              }}
+              onError={() => {
+                if (activeMlId) {
+                  failedMacaulayIds.add(activeMlId);
+                  setMlIndex(i => i + 1);
+                } else {
+                  setWikiPhoto(null);
+                }
+              }}
+            />
+          </button>
+          {showSourceBadge && (
+            <figcaption className="guide-photo-source" data-source={isChecklistPhoto ? "checklist" : "wiki"}>
+              {isChecklistPhoto ? L("내 사진", "My photo") : L("위키백과", "Wikipedia")}
+            </figcaption>
+          )}
+        </>
+      ) : (
+        <span role="status">
+          {wikiPhoto === undefined && !activeMlId
+            ? L("사진 불러오는 중…", "Loading photo…")
+            : L("사진 없음", "Photo unavailable")}
+        </span>
+      )}
     </figure>
   );
 }

@@ -585,7 +585,13 @@ export default function LifeListGuide({ items, worldwideItems, country, mobileAp
           {record && <GuideObservationDates record={record} />}
         </div>
         <div className="guide-reference-row">
-          <GuidePhoto name={name} english={species.english} scientific={species.scientific} expandPhoto={expandPhoto} />
+          <GuidePhoto
+            name={name}
+            english={species.english}
+            scientific={species.scientific}
+            mediaIds={record?.mediaIds}
+            expandPhoto={expandPhoto}
+          />
           <div className="guide-observation guide-reference-details">
             <GuideTraits code={species.code} />
             <SpeciesBrandLinks code={species.code} mobileApp={mobileApp} />
