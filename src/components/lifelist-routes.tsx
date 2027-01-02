@@ -1,4 +1,3 @@
-import { motionHeading, drawMotionIcon, motionPaths, type MotionIcon } from "../lib/route-motion";
 import { updateRouteHistory } from "../lib/route-history";
 import { countUsage } from "../lib/usage";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type CSSProperties } from "react";
@@ -6,10 +5,11 @@ import Leaflet from "leaflet";
 import "leaflet/dist/leaflet.css";
 import {
   Crosshair,
-  ChevronDown,
+  Download,
   Eye,
   EyeOff,
   Film,
+  FolderOpen,
   Share2,
   Scissors,
   Focus,
@@ -18,15 +18,19 @@ import {
   Globe,
   Image as ImageIcon,
   ImageOff,
+  ImagePlus,
   List,
   Map as MapIcon,
   MapPin,
+  MapPinPlus,
   Maximize2,
   Minimize2,
   Pause,
+  Pencil,
   Play,
   Plus,
   RotateCcw,
+  Settings,
   Undo2,
   Redo2,
   Route as RouteIcon,
@@ -37,7 +41,7 @@ import {
   X,
 } from "lucide-react";
 import { useLang } from "../lib/i18n";
-import type { ChecklistVisit } from "../lib/life-list";
+import type { ChecklistVisit, LifeListEntry } from "../lib/life-list";
 import {
   loadRoutesMapStyle,
   MAP_STYLES,
@@ -50,6 +54,10 @@ import { loadNumberPref, loadPref, savePref } from "../lib/prefs";
 import {
   beforeVisitKey,
   insertCustomPoint,
+  photoCueIds,
+  photoCueItems,
+  ROUTE_GROUP_SPEED_MAX,
+  ROUTE_GROUP_SPEED_MIN,
   type RoutePoint,
   type VisitStop,
   buildRouteStory,
@@ -61,29 +69,48 @@ import {
   type RouteDetailMode,
   type RouteEdits,
   type RoutePhotoCue,
+  type RoutePhotoItem,
+  type RoutePhotoLayout,
   type StoryNode,
 } from "../lib/route-engine";
 import {
+  buildMediaSpeciesIndex,
+  collageDefaultCaption,
   deleteRoutePhoto,
   loadAllRoutePhotos,
+  nextAutoCaption,
   prepareRoutePhoto,
   composeRoutePhotos,
   photoParts,
+  resolveMediaSpeciesLabel,
   saveRoutePhoto,
+  type CollageTwoUpMode,
+  type SpeciesLookupFn,
   type StoredRoutePhoto,
 } from "../lib/route-photos";
+import {
+  draftFileName,
+  parseRouteDraft,
+  serializeRouteDraft,
+} from "../lib/route-draft";
 import { resolveRegionForChecklist } from "../lib/regions-kr";
 import {
   exportRouteVideo,
   prewarmLeafletTilesForPlan,
   ROUTE_ASPECT_PRESETS,
   ROUTE_DOT_BASE,
+  computeRouteSafeFrame,
   drawRouteOverlay,
   routeHudBounds,
-  routePhotoBounds,
+  routePhotoAreaBounds,
+  routeWidescreenPhotoBoxes,
   type HudPosition,
   ROUTE_FONT_PRESETS,
+  ROUTE_HUD_WIDTH_MAX,
+  ROUTE_HUD_WIDTH_MIN,
   ROUTE_LINE_BASE,
+  ROUTE_PHOTO_SCALE_MAX,
+  ROUTE_PHOTO_SCALE_MIN,
   type RouteAspectId,
   type RouteFontPresetId,
 } from "../lib/route-video";
@@ -107,7 +134,7 @@ import {
   sampleCamera,
   sliceCoordsProgress,
 } from "../lib/route-playback";
-import type { VideoAbortHandle } from "../lib/video-export";
+import { triggerBlobDownload, type VideoAbortHandle } from "../lib/video-export";
 import { RoutePlaceSearch } from "./route-place-search";
 import { RoutePhotoPicker } from "./route-photo-picker";
 import { RouteShareDialog } from "./route-share-dialog";
@@ -116,17 +143,40 @@ import { VideoDurationDialog } from "./video-duration-dialog";
 // Detailed country/region breakdown HUD is kept in code and hidden so the 9:16 map stays clean and wide.
 const SHOW_DETAILED_STATS_HUD = false;
 const ROUTE_DURATION_PRESETS = [10, 15, 20, 30, 45, 60];
+const ROUTE_GROUP_COLOR_PRESETS = [
+  "#38bdf8",
+  "#fb7185",
+  "#f59e0b",
+  "#34d399",
+  "#a78bfa",
+  "#22d3ee",
+  "#f97316",
+  "#facc15",
+] as const;
+const ROUTE_GROUP_SPEED_PRESETS = [25, 50, 100, 200, 300, 500] as const;
 
 type PickTarget =
   | { kind: "home" }
   | { kind: "new-stop"; afterStopId: string; stopKind: CustomStopKind; label: string }
   | { kind: "edit-stop"; stopId: string; label: string };
 
+const MAX_SINGLE_PHOTOS = 4;
+
+type SinglePhotoDraftItem = {
+  photo: StoredRoutePhoto;
+  caption: string;
+};
+
 type InsertDraft = {
   afterStopId: string;
-  stopKind?: "search" | "airport" | "photo" | "home" | "motion";
+  editingStopId?: string;
+  stopKind?: "airport" | "photo" | "home";
   label: string;
+  autoCaption?: string;
   photoShow?: boolean;
+  photoLayout?: RoutePhotoLayout;
+  collageTwoUp?: CollageTwoUpMode;
+  singleItems?: SinglePhotoDraftItem[];
   pendingPhoto?: StoredRoutePhoto | null;
   photoBusy?: boolean;
   photoRequest?: symbol;
@@ -145,34 +195,64 @@ function escapeHtml(value: string): string {
     .replaceAll("'", "&#39;");
 }
 
-function makeCustomMarkerIcon(kind: CustomStopKind) {
-  const cls = kind === "stay" ? "is-stay" : kind === "home" ? "is-home" : "";
-  const glyph = kind === "airport" ? "✈" : kind === "stay" ? "숙" : kind === "home" ? "시" : "경";
-  return Leaflet.divIcon({
-    className: "routes-map-icon",
-    html: `<span class="routes-marker-custom ${cls}">${glyph}</span>`,
-    iconSize: [20, 20],
-    iconAnchor: [10, 10],
-  });
-}
-
 function formatDateRange(start: string, end: string): string {
   return start === end ? start : `${start} ~ ${end}`;
 }
 
-function useOverlayPosition(key: string) {
-  const [position, setPosition] = useState<HudPosition | undefined>(() =>
-    loadPref<HudPosition | undefined>(key, undefined,
-      (v): v is HudPosition => !!v && typeof v === "object" && "x" in v && "y" in v &&
-        Number.isFinite(v.x) && Number.isFinite(v.y)),
+const ASPECT_IDS = Object.keys(ROUTE_ASPECT_PRESETS) as RouteAspectId[];
+
+function isValidHudPosition(v: unknown): v is HudPosition {
+  return !!v && typeof v === "object" && "x" in v && "y" in v && Number.isFinite(v.x) && Number.isFinite(v.y);
+}
+
+function overlayPosKey(aspect: RouteAspectId, legacyKey: string, prefix: string): string {
+  return aspect === "9:16" ? legacyKey : `${prefix}.${aspect}`;
+}
+
+function useOverlayPosition(aspect: RouteAspectId, legacyKey: string, prefix: string) {
+  const [positions, setPositions] = useState<Partial<Record<RouteAspectId, HudPosition>>>(() => {
+    const map: Partial<Record<RouteAspectId, HudPosition>> = {};
+    for (const id of ASPECT_IDS) {
+      const loaded = loadPref<HudPosition | undefined>(
+        overlayPosKey(id, legacyKey, prefix),
+        undefined,
+        isValidHudPosition,
+      );
+      if (loaded) map[id] = loaded;
+    }
+    return map;
+  });
+
+  const setForAspect = useCallback(
+    (targetAspect: RouteAspectId, value: HudPosition | undefined) => {
+      savePref(overlayPosKey(targetAspect, legacyKey, prefix), value ?? null);
+      setPositions(prev => {
+        if (value === undefined) {
+          if (!(targetAspect in prev)) return prev;
+          const next = { ...prev };
+          delete next[targetAspect];
+          return next;
+        }
+        return { ...prev, [targetAspect]: value };
+      });
+    },
+    [legacyKey, prefix],
   );
-  useEffect(() => { savePref(key, position ?? null); }, [key, position]);
-  return [position, setPosition] as const;
+
+  const setCurrent = useCallback(
+    (value: HudPosition | undefined) => setForAspect(aspect, value),
+    [aspect, setForAspect],
+  );
+
+  return [positions[aspect], setCurrent, setForAspect] as const;
 }
 
 export default function LifeListRoutes({
   checklists,
   filteredChecklists,
+  entries,
+  countryEntries,
+  dictionary,
   isFullExport,
   country,
   year,
@@ -180,6 +260,9 @@ export default function LifeListRoutes({
 }: {
   checklists?: ChecklistVisit[];
   filteredChecklists: ChecklistVisit[];
+  entries?: LifeListEntry[];
+  countryEntries?: LifeListEntry[];
+  dictionary?: { lookup: SpeciesLookupFn };
   isFullExport: boolean;
   country: string;
   year: string;
@@ -195,17 +278,31 @@ export default function LifeListRoutes({
   const [appliedEdits, setAppliedEdits] = useState<RouteEdits>(() => loadRouteEdits());
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [selectedEventId, setSelectedEventId] = useState<string | null>(null);
-  const [groupStartId, setGroupStartId] = useState<string | null>(null);
+  const [editingBlockKey, setEditingBlockKey] = useState<string | null>(null);
+  const [speedEditorBlockKey, setSpeedEditorBlockKey] = useState<string | null>(null);
+  const [pendingHide, setPendingHide] = useState<{ label: string; subIds?: string[]; customStopId?: string } | null>(null);
+  const [pendingUnblock, setPendingUnblock] = useState<{ count: number; nodes: StoryNode[] } | null>(null);
+  const [pendingMerge, setPendingMerge] = useState<{ firstNodes: StoryNode[]; secondNodes: StoryNode[]; count: number } | null>(null);
+  const [pendingPhotoSavePrompt, setPendingPhotoSavePrompt] = useState(false);
+  const hideDialogRef = useRef<HTMLDialogElement>(null);
+  const unblockDialogRef = useRef<HTMLDialogElement>(null);
+  const mergeDialogRef = useRef<HTMLDialogElement>(null);
+  const photoSaveDialogRef = useRef<HTMLDialogElement>(null);
   const [scrollNodeId, setScrollNodeId] = useState<{ id: string; seq: number } | null>(null);
   const [pickTarget, setPickTarget] = useState<PickTarget | null>(null);
+  const [beforeFirstOpen, setBeforeFirstOpen] = useState(false);
   const [insertDraft, setInsertDraft] = useState<InsertDraft | null>(null);
   const [routePhotos, setRoutePhotos] = useState<Record<string, StoredRoutePhoto>>({});
   const previousCues = useRef(edits.photoCues);
   const photoWrites = useRef(Promise.resolve());
   const [homeMenu, setHomeMenu] = useState<"actions" | "records" | null>(null);
   const [showSettingsMenu, setShowSettingsMenu] = useState(false);
+  const [draftNotice, setDraftNotice] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
+  const [lazyLookup, setLazyLookup] = useState<SpeciesLookupFn | undefined>(() => dictionary?.lookup);
   const homeMenuRef = useRef<HTMLDivElement>(null);
   const settingsMenuRef = useRef<HTMLDivElement>(null);
+  const draftInputRef = useRef<HTMLInputElement>(null);
+  const taxonomyPromiseRef = useRef<Promise<SpeciesLookupFn | undefined> | null>(null);
   const [mobilePane, setMobilePane] = useState<MobilePane>(() => window.innerWidth < 1000 ? "map" : "list");
   const [mapStyle, setMapStyle] = useState<MapStyleId>(loadRoutesMapStyle);
   const [styleModalOpen, setStyleModalOpen] = useState(false);
@@ -224,25 +321,44 @@ export default function LifeListRoutes({
   const [photoDurationSec, setPhotoDurationSec] = useState(() =>
     Math.round(loadNumberPref("routes.photoDurationSec", 2, 1, 5)),
   );
+  const [photoScale, setPhotoScale] = useState(() =>
+    loadNumberPref("routes.photoScale", 1, ROUTE_PHOTO_SCALE_MIN, ROUTE_PHOTO_SCALE_MAX),
+  );
+  const [hudWidthScale, setHudWidthScale] = useState(() =>
+    loadNumberPref("routes.hudWidthScale", 1, ROUTE_HUD_WIDTH_MIN, ROUTE_HUD_WIDTH_MAX),
+  );
   const [fontScale, setFontScale] = useState(() => loadNumberPref("routes.fontScale.v2", 1, 0.7, 1.8));
   const baseDotScale = Math.max(0.3, Math.min(2.5, dotScale * ROUTE_DOT_BASE));
   const baseLineScale = Math.max(0.3, Math.min(2.5, lineScale * ROUTE_LINE_BASE));
 
   const [hudInset, setHudInset] = useState(() => Math.round(loadNumberPref("routes.hudInset", 16, 0, 30)));
-  const [hudPosition, setHudPosition] = useOverlayPosition("routes.reelsHud");
-  const [photoPosition, setPhotoPosition] = useOverlayPosition("routes.reelsPhoto");
-  const [fontPreset, setFontPreset] = useState<RouteFontPresetId>(() =>
-    loadPref(
-      "routes.fontPreset",
-      "source",
-      (v): v is RouteFontPresetId => typeof v === "string" && v in ROUTE_FONT_PRESETS,
-    ),
-  );
   const [aspectRatio, setAspectRatio] = useState<RouteAspectId>(() =>
     loadPref(
       "routes.aspectRatio",
       "9:16",
       (v): v is RouteAspectId => typeof v === "string" && v in ROUTE_ASPECT_PRESETS,
+    ),
+  );
+  const [hudPosition, setHudPosition, setHudPositionForAspect] = useOverlayPosition(
+    aspectRatio,
+    "routes.reelsHud",
+    "routes.hudPos",
+  );
+  const [photoPosition, setPhotoPosition, setPhotoPositionForAspect] = useOverlayPosition(
+    aspectRatio,
+    "routes.reelsPhoto",
+    "routes.photoPos",
+  );
+  const [photoLeftPosition, setPhotoLeftPosition, setPhotoLeftPositionForAspect] = useOverlayPosition(
+    aspectRatio,
+    "routes.reelsPhotoLeft",
+    "routes.photoLeftPos",
+  );
+  const [fontPreset, setFontPreset] = useState<RouteFontPresetId>(() =>
+    loadPref(
+      "routes.fontPreset",
+      "source",
+      (v): v is RouteFontPresetId => typeof v === "string" && v in ROUTE_FONT_PRESETS,
     ),
   );
   const [viewMode, setViewMode] = useState<"2d" | "globe">(() =>
@@ -304,6 +420,43 @@ export default function LifeListRoutes({
   const pickTargetRef = useRef<PickTarget | null>(null);
   pickTargetRef.current = pickTarget;
 
+  const activeLookup = dictionary?.lookup ?? lazyLookup;
+  const ensureTaxonomyLookup = useCallback(async (): Promise<SpeciesLookupFn | undefined> => {
+    if (dictionary?.lookup) return dictionary.lookup;
+    if (lazyLookup) return lazyLookup;
+    if (!taxonomyPromiseRef.current) {
+      taxonomyPromiseRef.current = import("bird-taxonomy/lookup")
+        .then(mod => {
+          setLazyLookup(() => mod.lookup);
+          return mod.lookup;
+        })
+        .catch(() => undefined);
+    }
+    return taxonomyPromiseRef.current;
+  }, [dictionary?.lookup, lazyLookup]);
+
+  useEffect(() => {
+    if (insertDraft?.stopKind === "photo" && !activeLookup) {
+      void ensureTaxonomyLookup();
+    }
+  }, [insertDraft?.stopKind, activeLookup, ensureTaxonomyLookup]);
+
+  useEffect(() => {
+    if (!draftNotice) return;
+    const timer = window.setTimeout(() => setDraftNotice(null), 4000);
+    return () => window.clearTimeout(timer);
+  }, [draftNotice]);
+
+  const mediaSpeciesIndex = useMemo(
+    () => buildMediaSpeciesIndex(checklists, entries, countryEntries),
+    [checklists, entries, countryEntries],
+  );
+
+  const getPhotoLabel = useCallback(
+    (mediaId: string) => resolveMediaSpeciesLabel(mediaSpeciesIndex.get(mediaId), lang, activeLookup) || undefined,
+    [mediaSpeciesIndex, lang, activeLookup],
+  );
+
   useEffect(() => {
     saveRouteEdits(edits);
   }, [edits]);
@@ -320,7 +473,7 @@ export default function LifeListRoutes({
 
   // Keep removed images in memory for undo, but persist only the current cues.
   useEffect(() => {
-    const ids = (cues: RouteEdits["photoCues"]) => new Set((cues ?? []).flatMap(c => c.photoId ? [c.photoId] : []));
+    const ids = (cues: RouteEdits["photoCues"]) => new Set((cues ?? []).flatMap(cue => photoCueIds(cue)));
     const prev = ids(previousCues.current);
     const active = ids(edits.photoCues);
     previousCues.current = edits.photoCues;
@@ -335,7 +488,9 @@ export default function LifeListRoutes({
     photoWrites.current = photoWrites.current.catch(error => console.error("Route photo storage failed", error));
     const retained = new Set(active);
     for (const snapshot of [...history.past, ...history.future]) {
-      for (const cue of snapshot.photoCues ?? []) if (cue.photoId) retained.add(cue.photoId);
+      for (const cue of snapshot.photoCues ?? []) {
+        for (const id of photoCueIds(cue)) retained.add(id);
+      }
     }
     if (Object.keys(routePhotos).some(id => !retained.has(id))) {
       setRoutePhotos(current => Object.fromEntries(Object.entries(current).filter(([id]) => retained.has(id))));
@@ -357,6 +512,14 @@ export default function LifeListRoutes({
   useEffect(() => {
     savePref("routes.fontScale.v2", fontScale);
   }, [fontScale]);
+
+  useEffect(() => {
+    savePref("routes.photoScale", photoScale);
+  }, [photoScale]);
+
+  useEffect(() => {
+    savePref("routes.hudWidthScale", hudWidthScale);
+  }, [hudWidthScale]);
 
   useEffect(() => {
     savePref("routes.hudInset", hudInset);
@@ -415,12 +578,23 @@ export default function LifeListRoutes({
   );
 
   const aspectSpec = ROUTE_ASPECT_PRESETS[aspectRatio];
-  const hudBox = routeHudBounds(aspectSpec, hudInset, fontScale, hudPosition);
+  const hudBox = routeHudBounds(aspectSpec, hudInset, fontScale, hudPosition, hudWidthScale);
   const moveHud = (x: number, y: number) => {
-    const next = routeHudBounds(aspectSpec, hudInset, fontScale, { x, y });
+    const next = routeHudBounds(aspectSpec, hudInset, fontScale, { x, y }, hudWidthScale);
     setHudPosition({ x: next.x, y: next.y });
   };
   const hudDrag = useRef<{ pointer: number; dx: number; dy: number } | null>(null);
+  const hudResize = useRef<{
+    pointer: number;
+    side: "left" | "right";
+    startClientX: number;
+    startWidth: number;
+    startX: number;
+    startY: number;
+    baseWidth: number;
+    hadPosition: boolean;
+  } | null>(null);
+  const photoResize = useRef<{ pointer: number; startX: number; startY: number; startScale: number; boxW: number; boxH: number } | null>(null);
   const previewScale = (frameWidth || aspectSpec.logW) / aspectSpec.logW;
   const effectiveDotScale = baseDotScale * previewScale;
   const effectiveLineScale = baseLineScale * previewScale;
@@ -443,12 +617,30 @@ export default function LifeListRoutes({
     }
   }, [edits, isDirty, mobilePane]);
 
+  const routeSafeFrame = useMemo(
+    () =>
+      computeRouteSafeFrame({
+        aspect: aspectSpec,
+        hudInset,
+        fontScale,
+        fontPreset,
+        hudPosition,
+        hudWidthScale,
+        photoPosition,
+        photoLeftPosition,
+        photoScale,
+        story: generated,
+        routePhotos,
+      }),
+    [aspectSpec, hudInset, fontScale, fontPreset, hudPosition, hudWidthScale, photoPosition, photoLeftPosition, photoScale, generated, routePhotos],
+  );
+
   const playbackPlan = useMemo(
     () =>
       generated.events.length
-        ? buildPlaybackPlan(generated, edits.home, videoDurationSec, aspectSpec.logW, aspectSpec.logH, detailMode)
+        ? buildPlaybackPlan(generated, edits.home, videoDurationSec, aspectSpec.logW, aspectSpec.logH, detailMode, routeSafeFrame)
         : null,
-    [generated, edits.home, videoDurationSec, aspectSpec.logW, aspectSpec.logH, detailMode],
+    [generated, edits.home, videoDurationSec, aspectSpec.logW, aspectSpec.logH, detailMode, routeSafeFrame],
   );
 
   // Reset playback when generated events change
@@ -463,11 +655,12 @@ export default function LifeListRoutes({
     setPlayMs(null);
   }, [generated]);
 
-  // Continuous requestAnimationFrame playback loop
+  // Continuous requestAnimationFrame playback loop (capped ~40fps to avoid excessive 120Hz ProMotion churn)
   useEffect(() => {
     if (!playing || !playbackPlan) return;
     playStartWallRef.current = performance.now();
     playStartOffsetRef.current = playMs !== null && playMs < playbackPlan.totalMs ? playMs : 0;
+    let lastEmit = 0;
 
     const tick = (now: number) => {
       const nextMs = playStartOffsetRef.current + (now - playStartWallRef.current);
@@ -476,7 +669,10 @@ export default function LifeListRoutes({
         setPlaying(false);
         return;
       }
-      setPlayMs(nextMs);
+      if (lastEmit === 0 || now - lastEmit >= 24) {
+        lastEmit = now;
+        setPlayMs(nextMs);
+      }
       playRafRef.current = window.requestAnimationFrame(tick);
     };
     playRafRef.current = window.requestAnimationFrame(tick);
@@ -561,21 +757,99 @@ export default function LifeListRoutes({
     return false;
   }, [viewMode, globeFinaleMapBlend, finaleFadeU, playMs, generated]);
 
-  const photoUrl = photo ? routePhotos[photo.photoId]?.dataUrl : undefined;
-  const [loadedPhoto, setLoadedPhoto] = useState<HTMLImageElement>();
-  const photoImage = loadedPhoto?.src === photoUrl ? loadedPhoto : undefined;
-  const photoBox = routePhotoBounds(aspectSpec, hudInset, photoImage, photoPosition);
+  const activePhotoCueId = photo?.cueId ?? null;
+  const activePhotoId = photo?.photoId ?? "";
+  const activePhotoCaption = photo?.caption;
+  const activePhotoRawItems = photo?.items;
+  const activePhotoItems = useMemo(
+    () =>
+      activePhotoCueId
+        ? activePhotoRawItems?.length
+          ? activePhotoRawItems
+          : activePhotoId
+            ? [{ photoId: activePhotoId, caption: activePhotoCaption }]
+            : []
+        : [],
+    [activePhotoCueId, activePhotoId, activePhotoCaption, activePhotoRawItems],
+  );
+  const activePhotoSources = useMemo(() => {
+    const sources: { id: string; url: string }[] = [];
+    const seen = new Set<string>();
+    for (const item of activePhotoItems) {
+      const stored = routePhotos[item.photoId];
+      if (stored?.dataUrl && !seen.has(item.photoId)) {
+        seen.add(item.photoId);
+        sources.push({ id: item.photoId, url: stored.dataUrl });
+      }
+      if (aspectRatio === "16:9" && activePhotoItems.length === 1 && stored?.parts && stored.parts.length >= 2) {
+        for (const part of stored.parts) {
+          if (part.id && part.dataUrl && !seen.has(part.id)) {
+            seen.add(part.id);
+            sources.push({ id: part.id, url: part.dataUrl });
+          }
+        }
+      }
+    }
+    return sources;
+  }, [activePhotoItems, routePhotos, aspectRatio]);
+  const [loadedPhotoImages, setLoadedPhotoImages] = useState<Record<string, HTMLImageElement>>({});
+  useEffect(() => {
+    if (!activePhotoSources.length) return;
+    let cancelled = false;
+    const loaders: HTMLImageElement[] = [];
+    for (const { id, url } of activePhotoSources) {
+      if (loadedPhotoImages[id]?.src === url) continue;
+      const image = new Image();
+      loaders.push(image);
+      image.onload = () => {
+        if (cancelled) return;
+        setLoadedPhotoImages(current => (current[id]?.src === url ? current : { ...current, [id]: image }));
+      };
+      image.src = url;
+    }
+    return () => {
+      cancelled = true;
+      for (const img of loaders) img.onload = null;
+    };
+  }, [activePhotoSources, loadedPhotoImages]);
+
+  const activePhotoImages = useMemo(() => {
+    const map: Record<string, HTMLImageElement> = {};
+    for (const { id, url } of activePhotoSources) {
+      const img = loadedPhotoImages[id];
+      if (img && img.src === url) map[id] = img;
+    }
+    return map;
+  }, [activePhotoSources, loadedPhotoImages]);
+  const activeCollagePartIds = useMemo(() => {
+    const map: Record<string, string[]> = {};
+    if (aspectRatio !== "16:9" || activePhotoItems.length !== 1) return map;
+    const id = activePhotoItems[0].photoId;
+    const parts = routePhotos[id]?.parts;
+    if (parts && parts.length >= 2) {
+      map[id] = parts.map(p => p.id);
+    }
+    return map;
+  }, [aspectRatio, activePhotoItems, routePhotos]);
+  const hasActivePhotoImage = Object.keys(activePhotoImages).length > 0;
+  const isWidescreen = aspectRatio === "16:9";
+  const widescreenBoxes = isWidescreen
+    ? routeWidescreenPhotoBoxes(aspectSpec, hudInset, photoPosition, photoLeftPosition, photoScale)
+    : null;
+  const photoBox = widescreenBoxes
+    ? widescreenBoxes.right
+    : routePhotoAreaBounds(aspectSpec, hudInset, photoPosition, photoScale);
+  const photoLeftBox = widescreenBoxes?.left ?? null;
   const movePhoto = (x: number, y: number) => {
-    const next = routePhotoBounds(aspectSpec, hudInset, photoImage, { x, y });
+    const next = isWidescreen
+      ? routeWidescreenPhotoBoxes(aspectSpec, hudInset, { x, y }, photoLeftPosition, photoScale).right
+      : routePhotoAreaBounds(aspectSpec, hudInset, { x, y }, photoScale);
     setPhotoPosition({ x: next.x, y: next.y });
   };
-  useEffect(() => {
-    if (!photoUrl) { setLoadedPhoto(undefined); return; }
-    const image = new Image();
-    image.onload = () => setLoadedPhoto(image);
-    image.src = photoUrl;
-    return () => { image.onload = null; };
-  }, [photoUrl]);
+  const movePhotoLeft = (x: number, y: number) => {
+    const next = routeWidescreenPhotoBoxes(aspectSpec, hudInset, photoPosition, { x, y }, photoScale).left;
+    setPhotoLeftPosition({ x: next.x, y: next.y });
+  };
 
   const [fontRevision, setFontRevision] = useState(0);
   useEffect(() => {
@@ -594,11 +868,12 @@ export default function LifeListRoutes({
     drawRouteOverlay(ctx, {
       plan: playbackPlan, story: generated, stats: activeUpToIdx < 0 ? null : hudStats,
       activeIdx: activeUpToIdx, liveDistanceKm: displayedKm, fade: finaleFadeU, aspect: aspectSpec,
-      fontPreset, fontScale, hudInset, hudPosition, photoPosition, mapStyle, isKo, photo,
-      photoImage,
+      fontPreset, fontScale, hudInset, hudPosition, hudWidthScale, photoPosition, photoLeftPosition, photoScale, mapStyle, isKo, photo,
+      photoImages: activePhotoImages,
+      collagePartIds: activeCollagePartIds,
     });
   }, [playbackPlan, generated, activeUpToIdx, hudStats, displayedKm, finaleFadeU, aspectSpec,
-      fontPreset, fontScale, hudInset, hudPosition, photoPosition, mapStyle, isKo, photo, photoImage, fontRevision]);
+      fontPreset, fontScale, hudInset, hudPosition, hudWidthScale, photoPosition, photoLeftPosition, photoScale, mapStyle, isKo, photo, activePhotoImages, activeCollagePartIds, fontRevision]);
 
   const krHomeCandidates = useMemo(() => {
     const seen = new Map<string, ChecklistVisit>();
@@ -627,6 +902,73 @@ export default function LifeListRoutes({
     return () => window.clearTimeout(timer);
   }, [scrollNodeId]);
 
+  const isPhotoDraftDirty = useMemo(() => {
+    if (!insertDraft || insertDraft.stopKind !== "photo") return false;
+    if (!insertDraft.editingCueId) {
+      return (insertDraft.singleItems?.length ?? 0) > 0 || Boolean(insertDraft.pendingPhoto);
+    }
+    const orig = edits.photoCues?.find(c => c.id === insertDraft.editingCueId);
+    if (!orig) return true;
+    const origPrimary = orig.photoId ? routePhotos[orig.photoId] : undefined;
+    const origLayout: RoutePhotoLayout =
+      orig.layout ?? (origPrimary?.parts && origPrimary.parts.length >= 2 ? "collage" : "single");
+    const curLayout: RoutePhotoLayout = insertDraft.photoLayout ?? "single";
+    if (origLayout !== curLayout) return true;
+    if (curLayout === "single") {
+      const origItems = photoCueItems(orig);
+      const curItems = insertDraft.singleItems ?? [];
+      if (origItems.length !== curItems.length) return true;
+      for (let i = 0; i < origItems.length; i++) {
+        if (origItems[i].photoId !== curItems[i].photo.id) return true;
+        if ((origItems[i].caption ?? "").trim() !== curItems[i].caption.trim()) return true;
+      }
+      return false;
+    }
+    if (insertDraft.pendingPhoto?.id !== orig.photoId) return true;
+    if (insertDraft.label.trim() !== (orig.caption ?? "").trim()) return true;
+    return false;
+  }, [insertDraft, edits.photoCues, routePhotos]);
+
+  const canSavePhotoDraft = Boolean(
+    insertDraft &&
+      insertDraft.stopKind === "photo" &&
+      !insertDraft.photoBusy &&
+      ((insertDraft.photoLayout ?? "single") === "single"
+        ? (insertDraft.singleItems?.length ?? 0) > 0
+        : Boolean(insertDraft.pendingPhoto)),
+  );
+
+  useEffect(() => {
+    if (!editingBlockKey || speedEditorBlockKey !== editingBlockKey) {
+      setSpeedEditorBlockKey(null);
+    }
+  }, [editingBlockKey, speedEditorBlockKey]);
+
+  useEffect(() => {
+    const el = photoSaveDialogRef.current;
+    if (!el) return;
+    if (pendingPhotoSavePrompt && !el.open) el.showModal();
+    else if (!pendingPhotoSavePrompt && el.open) el.close();
+  }, [pendingPhotoSavePrompt]);
+
+  useEffect(() => {
+    if (!isPhotoDraftDirty || pendingPhotoSavePrompt) return;
+    const guardOutside = (e: Event) => {
+      const target = e.target;
+      if (!(target instanceof Element)) return;
+      if (target.closest(".routes-insert-card.is-photo-card, dialog")) return;
+      e.preventDefault();
+      e.stopPropagation();
+      setPendingPhotoSavePrompt(true);
+    };
+    document.addEventListener("mousedown", guardOutside, true);
+    document.addEventListener("click", guardOutside, true);
+    return () => {
+      document.removeEventListener("mousedown", guardOutside, true);
+      document.removeEventListener("click", guardOutside, true);
+    };
+  }, [isPhotoDraftDirty, pendingPhotoSavePrompt]);
+
   useEffect(() => {
     const el = styleDialogRef.current;
     if (!el) return;
@@ -635,13 +977,39 @@ export default function LifeListRoutes({
   }, [styleModalOpen]);
 
   useEffect(() => {
+    const el = hideDialogRef.current;
+    if (!el) return;
+    if (pendingHide && !el.open) el.showModal();
+    else if (!pendingHide && el.open) el.close();
+  }, [pendingHide]);
+
+  useEffect(() => {
+    const el = unblockDialogRef.current;
+    if (!el) return;
+    if (pendingUnblock && !el.open) el.showModal();
+    else if (!pendingUnblock && el.open) el.close();
+  }, [pendingUnblock]);
+
+  useEffect(() => {
+    const el = mergeDialogRef.current;
+    if (!el) return;
+    if (pendingMerge && !el.open) el.showModal();
+    else if (!pendingMerge && el.open) el.close();
+  }, [pendingMerge]);
+
+  useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         if (fullscreen) {
           if (!document.fullscreenElement) setFullscreen(false);
           return;
         }
-        if (styleModalOpen || videoModalOpen || shareFile) return;
+        if (styleModalOpen || videoModalOpen || shareFile || pendingHide || pendingUnblock || pendingMerge || pendingPhotoSavePrompt) return;
+        if (insertDraft?.stopKind === "photo") {
+          if (isPhotoDraftDirty) setPendingPhotoSavePrompt(true);
+          else setInsertDraft(null);
+          return;
+        }
         if (showSettingsMenu) {
           setShowSettingsMenu(false);
           return;
@@ -654,8 +1022,12 @@ export default function LifeListRoutes({
           setPickTarget(null);
           return;
         }
-        if (groupStartId) {
-          setGroupStartId(null);
+        if (editingBlockKey) {
+          setEditingBlockKey(null);
+          return;
+        }
+        if (beforeFirstOpen) {
+          setBeforeFirstOpen(false);
           return;
         }
       }
@@ -668,6 +1040,9 @@ export default function LifeListRoutes({
       }
       if (showSettingsMenu && settingsMenuRef.current && !settingsMenuRef.current.contains(target)) {
         setShowSettingsMenu(false);
+      }
+      if (editingBlockKey && !(target instanceof Element && target.closest(".routes-trip-group-bar, .routes-trip-group-tools, .routes-split-preview"))) {
+        setEditingBlockKey(null);
       }
     };
     const syncNative = () => {
@@ -684,7 +1059,7 @@ export default function LifeListRoutes({
       document.removeEventListener("mousedown", onPointerDown);
       document.removeEventListener("fullscreenchange", syncNative);
     };
-  }, [fullscreen, pickTarget, groupStartId, homeMenu, showSettingsMenu, styleModalOpen, videoModalOpen, shareFile]);
+  }, [fullscreen, pickTarget, editingBlockKey, pendingHide, pendingUnblock, pendingPhotoSavePrompt, insertDraft, isPhotoDraftDirty, beforeFirstOpen, homeMenu, showSettingsMenu, styleModalOpen, videoModalOpen, shareFile]);
 
   useEffect(() => {
     const el = previewRef.current;
@@ -708,7 +1083,7 @@ export default function LifeListRoutes({
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
-      mapRef.current?.invalidateSize();
+      mapRef.current?.invalidateSize({ animate: false });
       if (viewMode === "globe") setGlobeTick(t => t + 1);
     }, 80);
     return () => window.clearTimeout(timer);
@@ -756,6 +1131,7 @@ export default function LifeListRoutes({
       attributionControl: false,
       zoomControl: false,
       worldCopyJump: false,
+      preferCanvas: true,
       minZoom: 0.8,
       zoomSnap: 0,
       zoomDelta: 1,
@@ -774,10 +1150,20 @@ export default function LifeListRoutes({
     });
 
     m.setView([36.3, 127.8], 6.5, { animate: false });
+    let wasEmpty = mapHostRef.current.clientWidth < 16 || mapHostRef.current.clientHeight < 16;
     const ro = new ResizeObserver(([entry]) => {
-      if (!entry.contentRect.width) return;
-      setFrameWidth(entry.contentRect.width);
+      const w = entry.contentRect.width;
+      const h = entry.contentRect.height;
+      if (w < 16 || h < 16) {
+        wasEmpty = true;
+        return;
+      }
+      setFrameWidth(w);
       m.invalidateSize({ animate: false });
+      if (wasEmpty) {
+        wasEmpty = false;
+        fitKeyRef.current = "";
+      }
     });
     ro.observe(mapHostRef.current);
     return () => {
@@ -811,16 +1197,17 @@ export default function LifeListRoutes({
 
   const computeGlobeOverviewCam = useCallback(() => {
     const canvas = globeCanvasRef.current;
-    const w = canvas?.clientWidth || 360;
-    const h = canvas?.clientHeight || 640;
+    const w = canvas?.clientWidth || aspectSpec.logW;
+    const h = canvas?.clientHeight || aspectSpec.logH;
     const src = generated ?? story;
     const hasOverseas = src.stops.some(s => s.isOverseas);
-    if (playbackPlan && (hasOverseas || src.nodes.some(n => n.kind === "custom"))) {
-      const ov = playbackPlan.overview;
+    if (playbackPlan && (src.stops.length > 0 || src.nodes.some(n => n.kind === "custom"))) {
+      const ov = playbackPlan.staticOverview;
+      const capZoom = hasOverseas ? Math.min(ov.zoom, 2.2) : Math.min(ov.zoom, 6.2);
       return {
         lat: ov.lat,
         lon: normalizeLon(ov.pacLon),
-        camD: zoomToGlobeDistance(Math.min(ov.zoom, 2.2), ov.lat, w, h),
+        camD: zoomToGlobeDistance(capZoom, ov.lat, w, h),
       };
     }
     if (hasOverseas) {
@@ -846,16 +1233,21 @@ export default function LifeListRoutes({
     const baseLat = edits.home?.lat ?? 36.3;
     const baseLon = edits.home?.lon ?? 127.8;
     return { lat: baseLat, lon: baseLon, camD: zoomToGlobeDistance(4.2, baseLat, w, h) };
-  }, [generated, story, playbackPlan, edits.home]);
+  }, [generated, story, playbackPlan, edits.home, aspectSpec.logW, aspectSpec.logH]);
 
-  const fitView = useCallback(() => {
+  const fitView = useCallback((): boolean => {
     if (viewMode === "globe") {
+      const canvas = globeCanvasRef.current;
+      if (!canvas || canvas.clientWidth < 16 || canvas.clientHeight < 16) return false;
       globeCamRef.current = computeGlobeOverviewCam();
       setGlobeTick(t => t + 1);
-      return;
+      return true;
     }
     const m = mapRef.current;
-    if (!m) return;
+    if (!m) return false;
+    m.invalidateSize({ animate: false });
+    const size = m.getSize();
+    if (size.x < 16 || size.y < 16) return false;
     const pts: [number, number][] = [];
     const src = generated ?? story;
     for (const s of src.stops) {
@@ -865,34 +1257,49 @@ export default function LifeListRoutes({
     for (const node of src.nodes) {
       if (node.kind === "custom") pts.push([node.lat, toPacificLon(node.lon)]);
     }
+    for (const ev of src.events) {
+      if (ev.kind === "arc") {
+        for (const pt of ev.coords) pts.push(pt);
+      }
+    }
     if (edits.home) {
       pts.push([edits.home.lat, toPacificLon(edits.home.lon)]);
     }
     if (!pts.length && edits.home) {
       m.setView([edits.home.lat, toPacificLon(edits.home.lon)], 10, { animate: false });
-      return;
+      return true;
     }
-    if (!pts.length) return;
+    if (!pts.length) return true;
     const bounds = Leaflet.latLngBounds(pts.map(p => Leaflet.latLng(p[0], p[1])));
     if (bounds.isValid()) {
-      m.fitBounds(bounds, { padding: [36, 48], maxZoom: 10, animate: false });
+      const padL = Math.round(routeSafeFrame.left * previewScale);
+      const padT = Math.round(routeSafeFrame.top * previewScale);
+      const padR = Math.round((aspectSpec.logW - routeSafeFrame.right) * previewScale);
+      const padB = Math.round((aspectSpec.logH - routeSafeFrame.bottom) * previewScale);
+      const useSafePad =
+        size.x - padL - padR >= 48 && size.y - padT - padB >= 48;
+      m.fitBounds(bounds, {
+        ...(useSafePad
+          ? { paddingTopLeft: [padL, padT], paddingBottomRight: [padR, padB] }
+          : { padding: [36, 48] }),
+        maxZoom: 10,
+        animate: false,
+      });
     }
-  }, [viewMode, computeGlobeOverviewCam, generated, story, edits.home]);
+    return true;
+  }, [viewMode, computeGlobeOverviewCam, generated, story, edits.home, routeSafeFrame, previewScale, aspectSpec.logW, aspectSpec.logH]);
 
   const fitKeyRef = useRef("");
   useEffect(() => {
-    const key = `${country}|${year}|${story.stops.length}`;
+    if (playMs !== null) return;
+    const key = `${viewMode}|${mobilePane}|${aspectRatio}|${country}|${year}|${story.stops.length}|${routeSafeFrame.left},${routeSafeFrame.top},${routeSafeFrame.right},${routeSafeFrame.bottom}`;
     if (fitKeyRef.current === key) return;
-    fitKeyRef.current = key;
     if (story.stops.length || story.nodes.some(n => n.kind === "custom")) {
-      if (viewMode === "globe") {
-        globeCamRef.current = computeGlobeOverviewCam();
-        setGlobeTick(t => t + 1);
-      } else {
-        fitView();
+      if (fitView()) {
+        fitKeyRef.current = key;
       }
     }
-  }, [country, year, story.stops.length, viewMode, computeGlobeOverviewCam, fitView]);
+  }, [country, year, story.stops.length, viewMode, mobilePane, aspectRatio, frameWidth, fitView, routeSafeFrame, playMs]);
 
   const globeModeFitRef = useRef(false);
   useEffect(() => {
@@ -915,7 +1322,7 @@ export default function LifeListRoutes({
     const onWheel = (e: WheelEvent) => {
       if (inPlayback) return;
       const stage = stageRef.current;
-      if (stage && stage.scrollHeight > stage.clientHeight && !e.ctrlKey) return;
+      if (stage && stage.scrollHeight > stage.clientHeight && !e.ctrlKey && !pickTarget) return;
       e.preventDefault();
       const w = Math.max(1, canvas.clientWidth);
       const h = Math.max(1, canvas.clientHeight);
@@ -930,16 +1337,16 @@ export default function LifeListRoutes({
       ro.disconnect();
       canvas.removeEventListener("wheel", onWheel);
     };
-  }, [viewMode, inPlayback]);
+  }, [viewMode, inPlayback, pickTarget]);
 
-  // A tall frame must scroll even when the pointer starts on the map.
+  // A tall frame must scroll even when the pointer starts on the map (unless picking a waypoint).
   useLayoutEffect(() => {
     const stage = stageRef.current;
     const frame = overlayRef.current;
     const map = mapRef.current;
     if (!stage || !frame || !map) return;
     const sync = () => {
-      const scroll = !fullscreen && stage.scrollHeight > stage.clientHeight + 1;
+      const scroll = !fullscreen && !pickTarget && stage.scrollHeight > stage.clientHeight + 1;
       stage.toggleAttribute("data-scroll", scroll);
       if (scroll) {
         map.scrollWheelZoom.disable();
@@ -954,7 +1361,7 @@ export default function LifeListRoutes({
     observer.observe(frame);
     sync();
     return () => observer.disconnect();
-  }, [fullscreen]);
+  }, [fullscreen, pickTarget]);
 
   // Pre-warm globe base & initial scene detail tiles as soon as a playback plan is ready
   useEffect(() => {
@@ -973,12 +1380,15 @@ export default function LifeListRoutes({
   useEffect(() => {
     if (viewMode !== "globe") return;
     const canvas = globeCanvasRef.current;
+    if (!canvas) return;
+    if (canvas.clientWidth < 16 || canvas.clientHeight < 16) return;
+    if (!globeStoreRef.current) globeStoreRef.current = new GlobeTileStore();
+    if (!globeRendererRef.current) globeRendererRef.current = new GlobeRenderer();
     const renderer = globeRendererRef.current;
     const store = globeStoreRef.current;
-    if (!canvas || !renderer || !store) return;
 
-    const cssW = Math.max(1, canvas.clientWidth);
-    const cssH = Math.max(1, canvas.clientHeight);
+    const cssW = canvas.clientWidth;
+    const cssH = canvas.clientHeight;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const cw = Math.round(cssW * dpr);
     const ch = Math.round(cssH * dpr);
@@ -1150,11 +1560,15 @@ export default function LifeListRoutes({
     if (generated) {
       for (const n of generated.nodes) {
         if (n.kind === "custom" && n.customStop) {
-          const cm = Leaflet.marker([n.lat, toPacificLon(n.lon)], {
-            icon: makeCustomMarkerIcon(n.customStop.kind),
-            zIndexOffset: 460,
+          const isSel = selectedNodeId === n.id;
+          const cm = Leaflet.circleMarker([n.lat, toPacificLon(n.lon)], {
+            radius: Math.max(0.8, (isSel ? 4.2 : 2.6) * effectiveDotScale),
+            color: isSel ? "#ffffff" : "rgba(255,255,255,0.78)",
+            weight: isSel ? 1.8 : 0.9,
+            fillColor: isSel ? "#fbbf24" : n.color ?? "#38bdf8",
+            fillOpacity: 0.95,
           });
-          cm.bindTooltip(escapeHtml(n.label), { direction: "top", offset: [0, -10] });
+          cm.bindTooltip(escapeHtml(n.label), { direction: "top", offset: [0, -6] });
           cm.on("click", e => {
             if (pickTargetRef.current) {
               handleMapClickForPick(e.latlng.lat, e.latlng.lng);
@@ -1306,22 +1720,7 @@ export default function LifeListRoutes({
           }
         }
 
-        if (!done && te.ev.motionIcon) {
-          const canvas = document.createElement("canvas");
-          canvas.width = canvas.height = 64;
-          const ctx = canvas.getContext("2d");
-          const heading = motionHeading(te.ev.coords, eased, point => {
-            const projected = Leaflet.CRS.EPSG3857.latLngToPoint(Leaflet.latLng(point), 10);
-            return [projected.x, projected.y];
-          });
-          if (ctx) drawMotionIcon(ctx, te.ev.motionIcon, 32, 32, heading, 2);
-          const size = 32 * previewScale;
-          canvas.style.width = canvas.style.height = size + "px";
-          Leaflet.marker(head, {
-            icon: Leaflet.divIcon({ html: canvas, className: "route-motion-marker", iconSize: [size, size] }),
-            interactive: false, keyboard: false,
-          }).addTo(layer);
-        } else if (!done) {
+        if (!done) {
           Leaflet.circleMarker([head[0], head[1]], {
             radius: Math.max(0.8, (te.ev.isAir ? 5.2 : 4.6) * effectiveDotScale),
             color: "transparent",
@@ -1371,7 +1770,7 @@ export default function LifeListRoutes({
 
   const stepHistory = useCallback((direction: "undo" | "redo") => {
     setEdits(direction);
-    setGroupStartId(null);
+    setEditingBlockKey(null);
     setPickTarget(null);
     setHomeMenu(null);
     setInsertDraft(null);
@@ -1426,7 +1825,7 @@ export default function LifeListRoutes({
     }
 
     const startFromZero = playMs === null || playMs >= playbackPlan.totalMs;
-    const planKey = `${mapStyle}|${viewMode}|${detailMode}|${aspectRatio}|${videoDurationSec}|${playbackPlan.timedEvents.length}|${playbackPlan.overview.lat.toFixed(2)}|${playbackPlan.overview.pacLon.toFixed(2)}`;
+    const planKey = `${mapStyle}|${viewMode}|${detailMode}|${aspectRatio}|${previewScale.toFixed(2)}|${playbackPlan.timedEvents.length}|${playbackPlan.overview.lat.toFixed(2)}|${playbackPlan.overview.pacLon.toFixed(2)}`;
 
     if (playPreloadedKeyRef.current !== planKey) {
       const abort: VideoAbortHandle = { cancelled: false };
@@ -1456,6 +1855,7 @@ export default function LifeListRoutes({
             isTouchMobile,
             aspectSpec.logW,
             aspectSpec.logH,
+            previewScale,
           );
           if (abort.cancelled) return;
           const m = mapRef.current;
@@ -1515,7 +1915,10 @@ export default function LifeListRoutes({
         fontPreset,
         hudInset,
         hudPosition,
+        hudWidthScale,
         photoPosition,
+        photoLeftPosition,
+        photoScale,
         aspectRatio,
         routePhotos,
         viewMode,
@@ -1552,20 +1955,86 @@ export default function LifeListRoutes({
     const keys = nodesToUnlink
       .filter(n => (n.kind === "visit" || n.kind === "custom") && n.transitionKey)
       .map(n => ({ key: n.transitionKey!, isDefaultReturn: Boolean(n.isDefaultReturn) }));
-    if (!keys.length) return;
+    const memberIds =
+      nodesToUnlink.length > 1
+        ? nodesToUnlink
+            .map(n =>
+              n.kind === "visit"
+                ? n.stop?.id
+                : n.kind === "custom"
+                  ? n.customStop?.id
+                  : n.kind === "hidden"
+                    ? (n.stop?.id ?? n.customStop?.id)
+                    : undefined,
+            )
+            .filter((id): id is string => Boolean(id))
+        : [];
+    if (!keys.length && memberIds.length < 2) return;
     setEdits(prev => {
       const next = { ...prev.transitionOverrides };
       for (const { key, isDefaultReturn } of keys) {
         if (isDefaultReturn) delete next[key];
         else next[key] = "home";
       }
+      // Also break any links involving hidden stops when ungrouping an entire block
+      for (let i = 0; i < memberIds.length - 1; i++) {
+        const pairKey = `${memberIds[i]}->${memberIds[i + 1]}`;
+        if (!keys.some(k => k.key === pairKey)) {
+          next[pairKey] = "home";
+        }
+      }
       return { ...prev, transitionOverrides: next };
     });
-    setGroupStartId(null);
+    setEditingBlockKey(null);
   };
 
-  const outgoingLegs = useMemo(() => new Map(story.events.flatMap(ev =>
-    ev.departureId ? [[ev.departureId, ev] as const] : [])), [story.events]);
+  const handleSetGroupColor = (groupNodes: StoryNode[], color: string) => {
+    const memberIds = groupNodes
+      .map(n =>
+        n.kind === "visit"
+          ? n.stop?.id
+          : n.kind === "custom"
+            ? n.customStop?.id
+            : n.kind === "hidden"
+              ? (n.stop?.id ?? n.customStop?.id)
+              : undefined,
+      )
+      .filter((id): id is string => Boolean(id));
+    if (!memberIds.length) return;
+    setEdits(prev => {
+      const nextColors = { ...(prev.groupColors ?? {}) };
+      for (const id of memberIds) delete nextColors[id];
+      nextColors[memberIds[0]] = color.toLowerCase();
+      return { ...prev, groupColors: nextColors };
+    });
+  };
+
+  const handleSetGroupSpeed = (groupNodes: StoryNode[], speed: number) => {
+    const memberIds = groupNodes
+      .map(n =>
+        n.kind === "visit"
+          ? n.stop?.id
+          : n.kind === "custom"
+            ? n.customStop?.id
+            : n.kind === "hidden"
+              ? (n.stop?.id ?? n.customStop?.id)
+              : undefined,
+      )
+      .filter((id): id is string => Boolean(id));
+    if (!memberIds.length) return;
+    const clamped =
+      Math.round(Math.max(ROUTE_GROUP_SPEED_MIN, Math.min(ROUTE_GROUP_SPEED_MAX, speed)) * 100) / 100;
+    setEdits(prev => {
+      const nextSpeeds = { ...(prev.groupSpeeds ?? {}) };
+      for (const id of memberIds) delete nextSpeeds[id];
+      if (Math.abs(clamped - 1) >= 0.005) nextSpeeds[memberIds[0]] = clamped;
+      return {
+        ...prev,
+        ...(Object.keys(nextSpeeds).length ? { groupSpeeds: nextSpeeds } : { groupSpeeds: undefined }),
+      };
+    });
+  };
+
   const visitsById = useMemo(() => new Map(filteredChecklists.map(c => [c.subId, c])), [filteredChecklists]);
   const schedule = useMemo(() => story.nodes.flatMap(n => {
     if (n.kind === "visit" && n.stop) return [n.stop.id];
@@ -1573,11 +2042,10 @@ export default function LifeListRoutes({
     return [];
   }), [story.nodes]);
   const stopIndices = useMemo(() => new Map(schedule.map((id, i) => [id, i])), [schedule]);
-  const startIdx = groupStartId ? stopIndices.get(groupStartId) : undefined;
-  useEffect(() => { setGroupStartId(null); }, [country, year, detailMode]);
   useEffect(() => {
-    if (startIdx === undefined || startIdx >= schedule.length - 1) setGroupStartId(null);
-  }, [startIdx, schedule.length]);
+    setEditingBlockKey(null);
+    setBeforeFirstOpen(false);
+  }, [country, year, detailMode]);
 
   const focusSchedule = (node: StoryNode) => {
     if (playPrepAbortRef.current) {
@@ -1608,22 +2076,39 @@ export default function LifeListRoutes({
     });
   };
 
-  const handleGroupSelectedRange = (endIdx: number) => {
-    if (startIdx === undefined || endIdx <= startIdx) return;
+  const getMergeRange = (firstNodes: StoryNode[], secondNodes: StoryNode[]) => {
+    const indicesOf = (nodes: StoryNode[]) =>
+      nodes
+        .map(n => (n.kind === "visit" ? n.stop?.id : n.kind === "custom" ? n.customStop?.id : undefined))
+        .map(id => (id ? stopIndices.get(id) : undefined))
+        .filter((idx): idx is number => idx !== undefined);
+    const allIndices = [...indicesOf(firstNodes), ...indicesOf(secondNodes)];
+    if (allIndices.length < 2) return null;
+    const minIdx = Math.min(...allIndices);
+    const maxIdx = Math.max(...allIndices);
+    if (maxIdx <= minIdx) return null;
+    return { minIdx, maxIdx, count: maxIdx - minIdx + 1 };
+  };
+
+  const handleMergeGroups = (firstNodes: StoryNode[], secondNodes: StoryNode[]) => {
+    const range = getMergeRange(firstNodes, secondNodes);
+    if (!range) return;
     setEdits(prev => {
       const next = { ...prev.transitionOverrides };
-      for (let i = startIdx; i < endIdx; i++) {
+      for (let i = range.minIdx; i < range.maxIdx; i++) {
         next[`${schedule[i]}->${schedule[i + 1]}`] = "stay";
       }
       return { ...prev, transitionOverrides: next };
     });
-    setGroupStartId(null);
+    setEditingBlockKey(null);
   };
 
   const tripGroups = useMemo(() => {
     type TripGroup = {
       key: string;
+      tripIndex?: number;
       color?: string;
+      speed?: number;
       isHidden?: boolean;
       nodes: StoryNode[];
     };
@@ -1633,18 +2118,19 @@ export default function LifeListRoutes({
       if (node.kind === "home-start" || node.kind === "home-return" || node.kind === "home-end") {
         continue;
       }
-      if (node.kind === "hidden") {
+      if (node.kind === "hidden" && node.tripIndex === undefined) {
         groups.push({ key: node.id, isHidden: true, nodes: [node] });
         continue;
       }
       const prev = groups[groups.length - 1];
-      const prevTrip = prev && !prev.isHidden ? prev.nodes[0]?.tripIndex : undefined;
-      if (prev && !prev.isHidden && prevTrip !== undefined && prevTrip === node.tripIndex) {
+      if (prev && !prev.isHidden && prev.tripIndex !== undefined && prev.tripIndex === node.tripIndex) {
         prev.nodes.push(node);
       } else {
         groups.push({
           key: `trip:${node.tripIndex ?? node.id}:${node.id}`,
+          tripIndex: node.tripIndex,
           color: node.color,
+          speed: node.speed,
           nodes: [node],
         });
       }
@@ -1661,6 +2147,14 @@ export default function LifeListRoutes({
     });
   };
 
+  const handleHideCustomStop = (stopId: string) => {
+    setInsertDraft(d => (d?.afterStopId === stopId || d?.editingStopId === stopId ? null : d));
+    setEdits(prev => ({
+      ...prev,
+      customStops: prev.customStops.map(s => (s.id === stopId ? { ...s, hidden: true } : s)),
+    }));
+  };
+
   const handleRestoreStop = (subIds: string[]) => {
     if (!subIds.length) return;
     const target = new Set(subIds);
@@ -1670,27 +2164,194 @@ export default function LifeListRoutes({
     }));
   };
 
+  const handleRestoreCustomStop = (stopId: string) => {
+    setEdits(prev => ({
+      ...prev,
+      customStops: prev.customStops.map(s => {
+        if (s.id !== stopId) return s;
+        const { hidden: _hidden, ...rest } = s;
+        return rest;
+      }),
+    }));
+  };
+
+  const handleDeleteCustomStop = (stopId: string) => {
+    setInsertDraft(d => (d?.afterStopId === stopId || d?.editingStopId === stopId ? null : d));
+    setEdits(prev => ({
+      ...prev,
+      customStops: prev.customStops.filter(s => s.id !== stopId),
+      photoCues: prev.photoCues?.filter(c => c.afterStopId !== stopId),
+    }));
+  };
+
   const handleStartPick = (target: PickTarget) => {
     setPickTarget(target);
     if (window.innerWidth < 1000) setMobilePane("map");
   };
 
   const editPhoto = (cue: RoutePhotoCue) => {
-    setInsertDraft(current => current?.editingCueId === cue.id ? null : {
-      afterStopId: cue.afterStopId, editingCueId: cue.id, stopKind: "photo",
-      label: cue.caption ?? "", photoShow: cue.mode === "show",
-      pendingPhoto: cue.photoId ? routePhotos[cue.photoId] : undefined,
+    setInsertDraft(current => {
+      if (current?.editingCueId === cue.id) return null;
+      const storedPrimary = cue.photoId ? routePhotos[cue.photoId] : undefined;
+      const isCollage =
+        cue.layout === "collage" ||
+        (!cue.layout && Boolean(storedPrimary?.parts && storedPrimary.parts.length >= 2));
+      if (isCollage) {
+        return {
+          afterStopId: cue.afterStopId,
+          editingCueId: cue.id,
+          stopKind: "photo",
+          photoLayout: "collage",
+          collageTwoUp: storedPrimary?.collageTwoUp,
+          label: cue.caption ?? "",
+          photoShow: cue.mode === "show",
+          pendingPhoto: storedPrimary,
+        };
+      }
+      const singleItems: SinglePhotoDraftItem[] = photoCueItems(cue)
+        .map(item => {
+          const photo = routePhotos[item.photoId];
+          return photo ? { photo, caption: item.caption ?? "" } : null;
+        })
+        .filter((item): item is SinglePhotoDraftItem => item !== null)
+        .slice(0, MAX_SINGLE_PHOTOS);
+      return {
+        afterStopId: cue.afterStopId,
+        editingCueId: cue.id,
+        stopKind: "photo",
+        photoLayout: "single",
+        label: "",
+        photoShow: cue.mode === "show",
+        singleItems,
+      };
     });
   };
 
-  const updatePhotos = async (change: File[] | { mediaId: string } | { remove: string }) => {
+  const fallbackHotspotForTarget = (afterStopId: string): string | undefined => {
+    const targetId = afterStopId.replace(/^before:/, "");
+    const stop = story.stops.find(s => s.id === targetId);
+    if (stop) {
+      for (const subId of stop.subIds) {
+        const firstVisit = visitsById.get(subId);
+        if (firstVisit?.loc) return firstVisit.loc;
+      }
+      return stop.label;
+    }
+    const custom = edits.customStops.find(c => c.id === targetId);
+    return custom?.label;
+  };
+
+  const switchPhotoLayout = async (nextLayout: RoutePhotoLayout) => {
     if (!insertDraft || insertDraft.photoBusy) return;
+    const currentLayout = insertDraft.photoLayout ?? "single";
+    if (currentLayout === nextLayout) return;
     const request = Symbol();
     setInsertDraft(d => d && { ...d, photoBusy: true, photoRequest: request, photoError: undefined });
     try {
+      if (nextLayout === "collage") {
+        const parts = (insertDraft.singleItems ?? []).map(item => item.photo);
+        const composed = await composeRoutePhotos(parts, insertDraft.collageTwoUp);
+        const hotspotDefault = collageDefaultCaption(parts);
+        setInsertDraft(d => {
+          if (d?.photoRequest !== request) return d;
+          const captionState = nextAutoCaption(d.label, d.autoCaption, hotspotDefault);
+          return {
+            ...d,
+            photoLayout: "collage",
+            collageTwoUp: composed?.collageTwoUp,
+            pendingPhoto: composed,
+            singleItems: undefined,
+            label: captionState.label,
+            autoCaption: captionState.autoCaption,
+            photoBusy: false,
+          };
+        });
+      } else {
+        const parts = photoParts(insertDraft.pendingPhoto).slice(0, MAX_SINGLE_PHOTOS);
+        const lookupFn = parts.some(p => p.mediaId && mediaSpeciesIndex.has(p.mediaId))
+          ? await ensureTaxonomyLookup()
+          : activeLookup;
+        const singleItems: SinglePhotoDraftItem[] = parts.map(photo => ({
+          photo,
+          caption: photo.mediaId
+            ? resolveMediaSpeciesLabel(mediaSpeciesIndex.get(photo.mediaId), lang, lookupFn)
+            : "",
+        }));
+        setInsertDraft(d => {
+          if (d?.photoRequest !== request) return d;
+          return {
+            ...d,
+            photoLayout: "single",
+            singleItems,
+            pendingPhoto: null,
+            label: "",
+            autoCaption: undefined,
+            photoBusy: false,
+          };
+        });
+      }
+    } catch {
+      setInsertDraft(d => d?.photoRequest === request ? { ...d, photoBusy: false } : d);
+    }
+  };
+
+  const updatePhotos = async (
+    change: File[] | { mediaId: string; hotspot?: string } | { remove: string },
+    fallbackHotspot?: string,
+  ) => {
+    if (!insertDraft || insertDraft.photoBusy) return;
+    const layout = insertDraft.photoLayout ?? "single";
+    const defaultHotspot = fallbackHotspot || fallbackHotspotForTarget(insertDraft.afterStopId);
+    const request = Symbol();
+    setInsertDraft(d => d && { ...d, photoBusy: true, photoRequest: request, photoError: undefined });
+    try {
+      if (layout === "single") {
+        let items = [...(insertDraft.singleItems ?? [])];
+        if (Array.isArray(change)) {
+          const remaining = Math.max(0, MAX_SINGLE_PHOTOS - items.length);
+          for (const file of change.slice(0, remaining)) {
+            const prepared = await prepareRoutePhoto(file);
+            items.push({
+              photo: defaultHotspot ? { ...prepared, hotspot: defaultHotspot } : prepared,
+              caption: "",
+            });
+          }
+        } else if ("remove" in change) {
+          items = items.filter(item => item.photo.id !== change.remove);
+        } else if (items.some(item => item.photo.mediaId === change.mediaId)) {
+          items = items.filter(item => item.photo.mediaId !== change.mediaId);
+        } else if (items.length < MAX_SINGLE_PHOTOS) {
+          const response = await fetch(`/api/route-photo?id=${encodeURIComponent(change.mediaId)}`, {
+            credentials: "omit", referrerPolicy: "no-referrer",
+          });
+          if (!response.ok) throw new Error("Photo unavailable");
+          const prepared = await prepareRoutePhoto(await response.blob());
+          const hotspot = change.hotspot || defaultHotspot;
+          const photo: StoredRoutePhoto = {
+            ...prepared,
+            mediaId: change.mediaId,
+            ...(hotspot ? { hotspot } : {}),
+          };
+          const ref = mediaSpeciesIndex.get(change.mediaId);
+          let speciesCaption = "";
+          if (ref) {
+            const lookupFn = await ensureTaxonomyLookup();
+            speciesCaption = resolveMediaSpeciesLabel(ref, lang, lookupFn);
+          }
+          items.push({ photo, caption: speciesCaption });
+        }
+        setInsertDraft(d =>
+          d?.photoRequest === request ? { ...d, singleItems: items, photoBusy: false } : d,
+        );
+        return;
+      }
+
       let parts = [...photoParts(insertDraft.pendingPhoto)];
       if (Array.isArray(change)) {
-        for (const file of change) parts.push(await prepareRoutePhoto(file));
+        for (const file of change) {
+          const prepared = await prepareRoutePhoto(file);
+          parts.push(defaultHotspot ? { ...prepared, hotspot: defaultHotspot } : prepared);
+        }
       } else if ("remove" in change) {
         parts = parts.filter(p => p.id !== change.remove);
       } else if (parts.some(p => p.mediaId === change.mediaId)) {
@@ -1700,10 +2361,27 @@ export default function LifeListRoutes({
           credentials: "omit", referrerPolicy: "no-referrer",
         });
         if (!response.ok) throw new Error("Photo unavailable");
-        parts.push({ ...await prepareRoutePhoto(await response.blob()), mediaId: change.mediaId });
+        const hotspot = change.hotspot || defaultHotspot;
+        parts.push({
+          ...await prepareRoutePhoto(await response.blob()),
+          mediaId: change.mediaId,
+          ...(hotspot ? { hotspot } : {}),
+        });
       }
-      const prepared = await composeRoutePhotos(parts);
-      setInsertDraft(d => d?.photoRequest === request ? { ...d, pendingPhoto: prepared, photoBusy: false } : d);
+      const prepared = await composeRoutePhotos(parts, insertDraft.collageTwoUp);
+      const hotspotDefault = collageDefaultCaption(parts);
+      setInsertDraft(d => {
+        if (d?.photoRequest !== request) return d;
+        const captionState = nextAutoCaption(d.label, d.autoCaption, hotspotDefault);
+        return {
+          ...d,
+          pendingPhoto: prepared,
+          collageTwoUp: prepared?.collageTwoUp,
+          photoBusy: false,
+          label: captionState.label,
+          autoCaption: captionState.autoCaption,
+        };
+      });
     } catch {
       const photoError = L("사진을 불러오지 못했습니다. 다시 시도하거나 기기에서 선택해 주세요.",
         "Could not load the photo. Try again or choose a file from your device.");
@@ -1711,19 +2389,146 @@ export default function LifeListRoutes({
     }
   };
 
-  const handleDeletePhotoCue = (cue: RoutePhotoCue) => {
+  const toggleCollageTwoUp = async () => {
+    if (!insertDraft || insertDraft.photoBusy) return;
+    const parts = photoParts(insertDraft.pendingPhoto);
+    if (parts.length !== 2) return;
+    const current: CollageTwoUpMode =
+      insertDraft.collageTwoUp ??
+      insertDraft.pendingPhoto?.collageTwoUp ??
+      (parts.every(p => p.width > p.height) ? "rows" : "cols");
+    const next: CollageTwoUpMode = current === "rows" ? "cols" : "rows";
+    const request = Symbol();
+    setInsertDraft(d => d && { ...d, photoBusy: true, photoRequest: request });
+    try {
+      const prepared = await composeRoutePhotos(parts, next);
+      setInsertDraft(d =>
+        d?.photoRequest === request
+          ? { ...d, pendingPhoto: prepared, collageTwoUp: next, photoBusy: false }
+          : d,
+      );
+    } catch {
+      setInsertDraft(d => (d?.photoRequest === request ? { ...d, photoBusy: false } : d));
+    }
+  };
+
+  const handleDeletePhotoCueById = (cueId: string) => {
     setInsertDraft(null);
-    setEdits(prev => ({ ...prev, photoCues: (prev.photoCues ?? []).filter(c => c.id !== cue.id) }));
+    setPendingPhotoSavePrompt(false);
+    setEdits(prev => ({ ...prev, photoCues: (prev.photoCues ?? []).filter(c => c.id !== cueId) }));
   };
 
   const addPoint = (point: RoutePoint, kind: CustomStopKind) => {
     if (!insertDraft) return;
+    if (insertDraft.editingStopId) {
+      const editId = insertDraft.editingStopId;
+      setEdits(prev => ({
+        ...prev,
+        customStops: prev.customStops.map(s =>
+          s.id === editId ? { ...s, label: point.label, lat: point.lat, lon: point.lon } : s,
+        ),
+      }));
+      setInsertDraft(null);
+      return;
+    }
     const stop: CustomStop = {
       id: `cs-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       afterStopId: insertDraft.afterStopId, kind, label: point.label, lat: point.lat, lon: point.lon,
     };
     setEdits(prev => ({ ...prev, customStops: insertCustomPoint(prev.customStops, stop) }));
     setInsertDraft(null);
+    setBeforeFirstOpen(false);
+  };
+
+  const handleSaveDraft = () => {
+    setShowSettingsMenu(false);
+    try {
+      const labelTag = [country || (isKo ? "전세계" : "World"), year.replaceAll(",", "-") || ""].filter(Boolean).join("-");
+      const json = serializeRouteDraft(edits, routePhotos, {
+        mapStyle,
+        viewMode,
+        detailMode,
+        dotScale,
+        lineScale,
+        fontScale,
+        hudInset,
+        fontPreset,
+        aspectRatio,
+        videoDurationSec,
+        photoDurationSec,
+        photoScale,
+        hudWidthScale,
+        hudPosition: hudPosition ?? null,
+        photoPosition: photoPosition ?? null,
+        photoLeftPosition: photoLeftPosition ?? null,
+      });
+      const blob = new Blob([json], { type: "application/json;charset=utf-8" });
+      triggerBlobDownload(URL.createObjectURL(blob), draftFileName(labelTag, isKo));
+      setDraftNotice({
+        kind: "ok",
+        text: L("편집 내용을 임시 파일로 저장했습니다.", "Saved edits to a draft file."),
+      });
+    } catch {
+      setDraftNotice({
+        kind: "error",
+        text: L("임시 파일 저장에 실패했습니다.", "Could not save the draft file."),
+      });
+    }
+  };
+
+  const handleLoadDraft = async (file: File) => {
+    setShowSettingsMenu(false);
+    try {
+      const draft = parseRouteDraft(await file.text());
+      const importedPhotos = Object.values(draft.photos);
+      if (importedPhotos.length) {
+        setRoutePhotos(current => ({ ...current, ...draft.photos }));
+        photoWrites.current = photoWrites.current
+          .then(() => Promise.all(importedPhotos.map(p => saveRoutePhoto(p))).then(() => {}))
+          .catch(error => console.error("Route draft photo save failed", error));
+      }
+      setEdits(() => draft.edits);
+      if (draft.settings) {
+        const s = draft.settings;
+        if (s.mapStyle) {
+          setMapStyle(s.mapStyle);
+          savePref(ROUTES_MAP_STYLE_KEY, s.mapStyle);
+        }
+        if (s.viewMode) setViewMode(s.viewMode);
+        if (s.detailMode) setDetailMode(s.detailMode);
+        if (s.dotScale !== undefined) setDotScale(s.dotScale);
+        if (s.lineScale !== undefined) setLineScale(s.lineScale);
+        if (s.fontScale !== undefined) setFontScale(s.fontScale);
+        if (s.hudInset !== undefined) setHudInset(s.hudInset);
+        if (s.fontPreset) setFontPreset(s.fontPreset);
+        if (s.aspectRatio) setAspectRatio(s.aspectRatio);
+        if (s.videoDurationSec !== undefined) setVideoDurationSec(s.videoDurationSec);
+        if (s.photoDurationSec !== undefined) {
+          setPhotoDurationSec(s.photoDurationSec);
+          savePref("routes.photoDurationSec", s.photoDurationSec);
+        }
+        if (s.photoScale !== undefined) setPhotoScale(s.photoScale);
+        if (s.hudWidthScale !== undefined) setHudWidthScale(s.hudWidthScale);
+        const targetAspect = s.aspectRatio ?? aspectRatio;
+        if (s.hudPosition !== undefined) setHudPositionForAspect(targetAspect, s.hudPosition ?? undefined);
+        if (s.photoPosition !== undefined) setPhotoPositionForAspect(targetAspect, s.photoPosition ?? undefined);
+        if (s.photoLeftPosition !== undefined) setPhotoLeftPositionForAspect(targetAspect, s.photoLeftPosition ?? undefined);
+      }
+      setInsertDraft(null);
+      setPickTarget(null);
+      setEditingBlockKey(null);
+      setPlaying(false);
+      setPlayMs(null);
+      setDraftNotice({
+        kind: "ok",
+        text: L("임시 파일에서 편집 내용을 불러왔습니다.", "Loaded edits from the draft file."),
+      });
+    } catch {
+      setDraftNotice({
+        kind: "error",
+        text: L("올바른 LiferAtlas 경로 편집 파일(.json)이 아닙니다.", "Not a valid LiferAtlas route draft file (.json)."),
+      });
+    }
   };
 
   const handleConfirmPhoto = () => {
@@ -1731,24 +2536,56 @@ export default function LifeListRoutes({
     if (insertDraft.stopKind === "photo") {
       const photoTarget = insertDraft.afterStopId.replace(/^before:/, "");
       const show = insertDraft.photoShow !== false;
+      const layout = insertDraft.photoLayout ?? "single";
       if (show) {
-        if (!insertDraft.pendingPhoto) {
-          photoInputRef.current?.click();
-          return;
+        if (layout === "single") {
+          const singleItems = insertDraft.singleItems ?? [];
+          if (!singleItems.length) {
+            photoInputRef.current?.click();
+            return;
+          }
+          setRoutePhotos(prev => {
+            const next = { ...prev };
+            for (const item of singleItems) next[item.photo.id] = item.photo;
+            return next;
+          });
+          const items: RoutePhotoItem[] = singleItems.map(item => ({
+            photoId: item.photo.id,
+            ...(item.caption.trim() ? { caption: item.caption.trim() } : {}),
+          }));
+          const cue: RoutePhotoCue = {
+            id: `pc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            afterStopId: photoTarget,
+            mode: "show",
+            layout: "single",
+            photoId: items[0].photoId,
+            ...(items[0].caption ? { caption: items[0].caption } : {}),
+            items,
+          };
+          setEdits(prev => ({
+            ...prev,
+            photoCues: [...(prev.photoCues ?? []).filter(c => c.afterStopId !== photoTarget), cue],
+          }));
+        } else {
+          if (!insertDraft.pendingPhoto) {
+            photoInputRef.current?.click();
+            return;
+          }
+          const photo = insertDraft.pendingPhoto;
+          setRoutePhotos(prev => ({ ...prev, [photo.id]: photo }));
+          const cue: RoutePhotoCue = {
+            id: `pc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            afterStopId: photoTarget,
+            mode: "show",
+            layout: "collage",
+            photoId: photo.id,
+            caption: insertDraft.label.trim() || undefined,
+          };
+          setEdits(prev => ({
+            ...prev,
+            photoCues: [...(prev.photoCues ?? []).filter(c => c.afterStopId !== photoTarget), cue],
+          }));
         }
-        const photo = insertDraft.pendingPhoto;
-        setRoutePhotos(prev => ({ ...prev, [photo.id]: photo }));
-        const cue: RoutePhotoCue = {
-          id: `pc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          afterStopId: photoTarget,
-          mode: "show",
-          photoId: photo.id,
-          caption: insertDraft.label.trim() || undefined,
-        };
-        setEdits(prev => ({
-          ...prev,
-          photoCues: [...(prev.photoCues ?? []).filter(c => c.afterStopId !== photoTarget), cue],
-        }));
       } else {
         const cue: RoutePhotoCue = {
           id: `pc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -1761,6 +2598,7 @@ export default function LifeListRoutes({
         }));
       }
       setInsertDraft(null);
+      setBeforeFirstOpen(false);
       return;
     }
   };
@@ -1801,105 +2639,19 @@ export default function LifeListRoutes({
     );
   }
 
-  const setMotionIcon = (ids: string[], icon?: MotionIcon) => {
-    setEdits(prev => {
-      const motionIcons = { ...prev.motionIcons };
-      for (const id of ids) {
-        if (icon) motionIcons[id] = icon;
-        else delete motionIcons[id];
-      }
-      return { ...prev, motionIcons };
-    });
-    setInsertDraft(null);
-  };
-  const motionLabels: Record<MotionIcon, string> = {
-    plane: L("비행기", "Plane"), car: L("자동차", "Car"), train: L("기차", "Train"),
-    ship: L("배", "Boat"), walk: L("도보", "Walk"), bike: L("자전거", "Bike"),
-  };
-  const renderMotionOptions = (ids: string[], current?: MotionIcon) => (
-    <>
-      <div className="routes-motion-options">
-        {(Object.keys(motionLabels) as MotionIcon[]).map(icon => (
-          <button key={icon} type="button" aria-pressed={current === icon}
-            onClick={() => setMotionIcon(ids, icon)}>
-            <svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true" fill="currentColor" fillRule="evenodd">
-              <path d={motionPaths[icon]} />
-            </svg>
-            {motionLabels[icon]}
-          </button>
-        ))}
-      </div>
-      <button type="button" className="routes-mini-btn" onClick={() => setMotionIcon(ids)}>
-        {L("기본 점으로 되돌리기", "Restore default dot")}
-      </button>
-    </>
-  );
-  const renderGroupMotion = (key: string, nodes: StoryNode[]) => {
-    // A leg belongs to the group only if its departure precedes the last stop.
-    const ids = nodes.flatMap(node => {
-      const id = node.kind === "visit" ? node.stop?.id : node.customStop?.id;
-      return id ? [id] : [];
-    }).slice(0, -1).filter(id => outgoingLegs.has(id));
-    if (!ids.length) return null;
-    const icons = new Set(ids.map(id => outgoingLegs.get(id)?.motionIcon));
-    const mixed = icons.size > 1;
-    const current = mixed ? undefined : outgoingLegs.get(ids[0])?.motionIcon;
-    const state = mixed ? L("혼합", "Mixed") : current ? motionLabels[current] : L("기본 점", "Default dot");
-    const label = L("그룹 이동 아이콘", "Group motion icon") + " · " + state;
-    const open = insertDraft?.afterStopId === key && insertDraft.stopKind === "motion";
-    return <>
-      <button type="button" className="routes-mini-btn routes-group-motion" title={label}
-        aria-label={label} aria-expanded={open}
-        onClick={() => setInsertDraft(open ? null : { afterStopId: key, stopKind: "motion", label: "" })}>
-        {mixed ? state : (
-          <svg width="17" height="17" viewBox="0 0 24 24" aria-hidden="true" fill="currentColor" fillRule="evenodd">
-            {current ? <path d={motionPaths[current]} /> : <circle cx="12" cy="12" r="5" />}
-          </svg>
-        )}
-        <ChevronDown size={13} />
-      </button>
-      {open && (
-        <div className="routes-insert-card routes-group-motion-panel">
-          <small>{L(`그룹 내 ${ids.length}개 이동 구간에 적용`, `Apply to all legs in this group (${ids.length})`)}</small>
-          {renderMotionOptions(ids, current)}
-        </div>
-      )}
-    </>;
-  };
-  const renderMotionRow = (id: string) => {
-    const leg = outgoingLegs.get(id);
-    const icon = leg?.motionIcon;
-    if (!leg || !icon) return null;
-    const label = motionLabels[icon] + " · " + leg.from.label + " → " + leg.to.label;
-    return (
-      <div className="route-motion-anchor">
-        <button type="button" className="route-motion-row" title={label} aria-label={label}
-          aria-expanded={insertDraft?.afterStopId === id && insertDraft.stopKind === "motion"}
-          onClick={() => setInsertDraft(d => d?.afterStopId === id && d.stopKind === "motion"
-            ? null : { afterStopId: id, stopKind: "motion", label: "" })}>
-          <svg width="17" height="17" viewBox="0 0 24 24" aria-hidden="true" fill="currentColor" fillRule="evenodd">
-            <path d={motionPaths[icon]} />
-          </svg>
-        </button>
-      </div>
-    );
-  };
   const firstStop = story.stops[0];
   const beforeKey = firstStop ? beforeVisitKey(firstStop.id) : undefined;
   const renderInsertMenu = (draft: InsertDraft, stop?: VisitStop, custom?: CustomStop) => (
     <>
-      {!draft.editingCueId && <div className="routes-insert-kinds">
+      {!draft.editingCueId && !draft.editingStopId && draft.stopKind !== "photo" && <div className="routes-insert-kinds">
         <button type="button" onClick={() => {
           handleStartPick({ kind: "new-stop", afterStopId: draft.afterStopId, stopKind: "waypoint",
             label: L("경유지", "Waypoint") });
           setInsertDraft(null);
-        }}>{L("직접 찍기", "Pick on map")}</button>
+        }}>{L("지도에서 고르기", "Pick on map")}</button>
         {([
-          ["search", L("검색해서 넣기", "Search places")],
-          ["airport", L("공항 넣기", "Add airport")],
-          ["home", L("시작점 넣기", "Add start point")],
-          ["photo", L("사진 넣기", "Add photo")],
-          ["motion", L("이동 아이콘", "Travel icon")],
+          ["airport", L("공항 추가", "Add airport")],
+          ["home", L("시작점 추가", "Add start point")],
         ] as const).map(([kind, label]) => (
           <button type="button" key={kind} className={draft.stopKind === kind ? "is-active" : undefined}
             onClick={() => {
@@ -1907,96 +2659,200 @@ export default function LifeListRoutes({
               else setInsertDraft({ ...draft, stopKind: kind });
             }}>{label}</button>
         ))}
-        {custom && <button type="button" onClick={() => {
-          handleStartPick({ kind: "edit-stop", stopId: custom.id, label: custom.label });
-          setInsertDraft(null);
-        }}>{L("위치 수정", "Move pin")}</button>}
       </div>}
-      {draft.stopKind === "motion" && (() => {
-        const leg = outgoingLegs.get(draft.afterStopId);
-        if (!leg) return <small>{L("이 위치에서 출발하는 이동 구간이 없습니다.", "No outgoing leg from this point.")}</small>;
-        return <>
-          <small>{leg.from.label} → {leg.to.label}</small>
-          {renderMotionOptions([draft.afterStopId], leg.motionIcon)}
-        </>;
-      })()}
       {draft.stopKind === "home" && !edits.home && (
         <small>{L("상단에서 시작점을 먼저 지정해 주세요.", "Set the start point in the toolbar first.")}</small>
       )}
-      {(draft.stopKind === "search" || draft.stopKind === "airport") && (
-        <RoutePlaceSearch key={draft.stopKind} airport={draft.stopKind === "airport"} visits={checklists}
-          onPick={place => addPoint(place, draft.stopKind === "airport" ? "airport" : "waypoint")} />
+      {draft.stopKind === "airport" && (
+        <RoutePlaceSearch key="airport" airport visits={checklists}
+          onPick={place => addPoint(place, "airport")} />
       )}
       {draft.stopKind === "photo" && draft.afterStopId === beforeKey && (
         <small>{L("첫 일정 도착 시 표시됩니다.", "Shown on arrival at the first stop.")}</small>
       )}
       {draft.stopKind === "photo" && (
         <>
-          <label className="routes-flag-check">
-            <input
-              type="checkbox"
-              checked={draft.photoShow !== false}
-              onChange={e =>
-                setInsertDraft(d => (d ? { ...d, photoShow: e.target.checked } : d))
-              }
-            />
-            <span>
-              {L(
-                `사진 표시 (도착 후 ${photoDurationSec}초, 해제 시 도착부터 숨김)`,
-                `Show for ${photoDurationSec}s on arrival (uncheck to hide on arrival)`,
-              )}
-            </span>
-          </label>
+          {draft.photoShow !== false && (() => {
+            const photoLayout = draft.photoLayout ?? "single";
+            const singleItems = draft.singleItems ?? [];
+            const selectedMediaIds =
+              photoLayout === "single"
+                ? singleItems.flatMap(item => (item.photo.mediaId ? [item.photo.mediaId] : []))
+                : photoParts(draft.pendingPhoto).flatMap(p => (p.mediaId ? [p.mediaId] : []));
+            const singleLimitReached = photoLayout === "single" && singleItems.length >= MAX_SINGLE_PHOTOS;
+            const stopVisits = stop ? [...new Set(stop.subIds)].flatMap(id => visitsById.get(id) ?? []) : [];
+            const stopHotspot = stopVisits[0]?.loc || stop?.label || custom?.label;
 
-          {draft.photoShow !== false && (
-            <>
-              {stop && <RoutePhotoPicker
-                visits={[...new Set(stop.subIds)].flatMap(id => visitsById.get(id) ?? [])}
-                busy={draft.photoBusy}
-                selected={photoParts(draft.pendingPhoto).flatMap(p => p.mediaId ? [p.mediaId] : [])}
-                onPick={mediaId => void updatePhotos({ mediaId })}
-              />}
-              {draft.photoError && <small role="alert">{draft.photoError}</small>}
-              {draft.pendingPhoto && (
-                <div className="route-photo-composition">
-                  <img className="routes-photo-draft-preview" src={draft.pendingPhoto.dataUrl}
-                    alt={L("사진 미리보기", "Photo preview")} />
-                  <div>
-                    {photoParts(draft.pendingPhoto).map((part,i) => (
-                      <button type="button" key={part.id} disabled={draft.photoBusy}
-                        aria-label={isKo ? `사진 ${i+1} 제외` : `Remove photo ${i+1}`}
-                        onClick={() => void updatePhotos({ remove: part.id })}>
-                        <img src={part.dataUrl} alt="" /><X size={13} />
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-              <div className="routes-photo-picker-row">
-                <button
-                  type="button"
-                  className="routes-mini-btn"
-                  disabled={draft.photoBusy}
-                  onClick={() => photoInputRef.current?.click()}
+            return (
+              <>
+                <div
+                  className="routes-view-toggle routes-photo-mode-toggle"
+                  role="group"
+                  aria-label={L("사진 구성 방식", "Photo layout mode")}
                 >
-                  <ImageIcon size={13} />
-                  {draft.photoBusy
-                    ? L("불러오는 중...", "Loading...")
-                    : draft.pendingPhoto
-                      ? L("사진 더 선택", "Add more photos")
-                      : L("기기에서 선택", "Choose from device")}
-                </button>
-              </div>
-              <input
-                type="text"
-                placeholder={L("사진 캡션 (선택)", "Caption (optional)")}
-                value={draft.label}
-                onChange={e =>
-                  setInsertDraft(d => (d ? { ...d, label: e.target.value } : d))
-                }
-              />
-            </>
-          )}
+                  <button
+                    type="button"
+                    disabled={draft.photoBusy}
+                    aria-pressed={photoLayout === "single"}
+                    onClick={() => void switchPhotoLayout("single")}
+                  >
+                    {L("단일 사진 (최대 4장)", "Individual (up to 4)")}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={draft.photoBusy}
+                    aria-pressed={photoLayout === "collage"}
+                    onClick={() => void switchPhotoLayout("collage")}
+                  >
+                    {L("콜라주 만들기", "Collage")}
+                  </button>
+                </div>
+
+                {stop && (
+                  <RoutePhotoPicker
+                    visits={stopVisits}
+                    busy={draft.photoBusy}
+                    selected={selectedMediaIds}
+                    limitReached={singleLimitReached}
+                    getPhotoLabel={getPhotoLabel}
+                    onPick={(mediaId, hotspot) => void updatePhotos({ mediaId, hotspot }, stopHotspot)}
+                  />
+                )}
+                {draft.photoError && <small role="alert">{draft.photoError}</small>}
+
+                {photoLayout === "single" ? (
+                  <>
+                    {singleItems.length > 0 && (
+                      <div className="route-photo-single-list">
+                        {singleItems.map((item, i) => (
+                          <div className="route-photo-single-row" key={item.photo.id}>
+                            <img
+                              className={item.photo.width / Math.max(1, item.photo.height) < 4 / 3 - 0.02 ? "is-portrait" : undefined}
+                              src={item.photo.dataUrl}
+                              alt={item.caption || L("사진 미리보기", "Photo preview")}
+                            />
+                            <input
+                              type="text"
+                              placeholder={L("사진 캡션 (선택)", "Caption (optional)")}
+                              value={item.caption}
+                              onChange={e => {
+                                const val = e.target.value;
+                                setInsertDraft(d =>
+                                  d
+                                    ? {
+                                        ...d,
+                                        singleItems: (d.singleItems ?? []).map(entry =>
+                                          entry.photo.id === item.photo.id ? { ...entry, caption: val } : entry,
+                                        ),
+                                      }
+                                    : d,
+                                );
+                              }}
+                            />
+                            <button
+                              type="button"
+                              className="routes-mini-btn plain"
+                              disabled={draft.photoBusy}
+                              aria-label={isKo ? `사진 ${i + 1} 제외` : `Remove photo ${i + 1}`}
+                              onClick={() => void updatePhotos({ remove: item.photo.id })}
+                            >
+                              <X size={14} />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    <div className="routes-photo-picker-row">
+                      <button
+                        type="button"
+                        className="routes-mini-btn"
+                        disabled={draft.photoBusy || singleLimitReached}
+                        onClick={() => photoInputRef.current?.click()}
+                      >
+                        <ImageIcon size={13} />
+                        {draft.photoBusy
+                          ? L("불러오는 중...", "Loading...")
+                          : singleItems.length > 0
+                            ? L(`사진 추가 (${singleItems.length}/${MAX_SINGLE_PHOTOS})`, `Add photo (${singleItems.length}/${MAX_SINGLE_PHOTOS})`)
+                            : L("기기에서 사진 선택", "Choose photo from device")}
+                      </button>
+                    </div>
+                    {singleLimitReached && (
+                      <small>
+                        {L(
+                          "단일 사진은 최대 4장까지 넣을 수 있습니다. 더 여러 장은 '콜라주 만들기'를 선택해 주세요.",
+                          "Up to 4 individual photos. Switch to Collage to add more.",
+                        )}
+                      </small>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    {draft.pendingPhoto && (
+                      <div className="route-photo-composition">
+                        <img
+                          className="routes-photo-draft-preview"
+                          src={draft.pendingPhoto.dataUrl}
+                          alt={L("콜라주 미리보기", "Collage preview")}
+                        />
+                        <div>
+                          {photoParts(draft.pendingPhoto).map((part, i) => (
+                            <button
+                              type="button"
+                              key={part.id}
+                              disabled={draft.photoBusy}
+                              aria-label={isKo ? `사진 ${i + 1} 제외` : `Remove photo ${i + 1}`}
+                              onClick={() => void updatePhotos({ remove: part.id })}
+                            >
+                              <img
+                                className={part.width / Math.max(1, part.height) < 4 / 3 - 0.02 ? "is-portrait" : undefined}
+                                src={part.dataUrl}
+                                alt=""
+                              />
+                              <X size={13} />
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                    <div className="routes-photo-picker-row">
+                      {photoParts(draft.pendingPhoto).length === 2 && (
+                        <button
+                          type="button"
+                          className="routes-mini-btn"
+                          disabled={draft.photoBusy}
+                          onClick={() => void toggleCollageTwoUp()}
+                        >
+                          {L("배치 변경", "Switch layout")}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="routes-mini-btn"
+                        disabled={draft.photoBusy}
+                        onClick={() => photoInputRef.current?.click()}
+                      >
+                        <ImageIcon size={13} />
+                        {draft.photoBusy
+                          ? L("불러오는 중...", "Loading...")
+                          : draft.pendingPhoto
+                            ? L("사진 추가", "Add photo")
+                            : L("기기에서 사진 선택", "Choose photo from device")}
+                      </button>
+                    </div>
+                    <input
+                      type="text"
+                      placeholder={L("콜라주 이름 / 캡션 (선택)", "Collage caption (optional)")}
+                      value={draft.label}
+                      onChange={e =>
+                        setInsertDraft(d => (d ? { ...d, label: e.target.value } : d))
+                      }
+                    />
+                  </>
+                )}
+              </>
+            );
+          })()}
 
           <div className="routes-insert-actions">
             <button
@@ -2004,7 +2860,10 @@ export default function LifeListRoutes({
               className="primary"
               disabled={
                 draft.photoBusy ||
-                (draft.photoShow !== false && !draft.pendingPhoto)
+                (draft.photoShow !== false &&
+                  ((draft.photoLayout ?? "single") === "single"
+                    ? !(draft.singleItems?.length)
+                    : !draft.pendingPhoto))
               }
               onClick={handleConfirmPhoto}
             >
@@ -2014,14 +2873,18 @@ export default function LifeListRoutes({
                   {L("사진 숨김 적용", "Hide photo here")}
                 </>
               ) : (
-                <>
-                  <ImageIcon size={13} />
-                  {draft.editingCueId ? L("수정 완료", "Save changes") : L("사진 추가", "Add photo")}
-                </>
+                L("저장", "Save")
               )}
             </button>
-            <button type="button" onClick={() => setInsertDraft(null)}>
-              {L("취소", "Cancel")}
+            <button
+              type="button"
+              className="routes-insert-delete-btn"
+              onClick={() => {
+                if (draft.editingCueId) handleDeletePhotoCueById(draft.editingCueId);
+                else setInsertDraft(null);
+              }}
+            >
+              {L("삭제", "Delete")}
             </button>
           </div>
         </>
@@ -2040,6 +2903,592 @@ export default function LifeListRoutes({
   const missingSpeciesKeys =
     checklists.length > 0 && !checklists.some(c => Array.isArray(c.speciesKeys) && c.speciesKeys.length > 0);
   const eventCountForVideo = (isDirty ? story : generated).events.length;
+
+  // Memoize the schedule editor pane so 40fps playback ticks (playMs) never reconcile the schedule list DOM.
+  const editorPane = useMemo(() => {
+    const photoCueByStopId = new Map((edits.photoCues ?? []).map(c => [c.afterStopId, c]));
+    const beforePhotoCue = firstStop ? photoCueByStopId.get(firstStop.id) : undefined;
+    const beforeHasPhoto = Boolean(beforePhotoCue && beforePhotoCue.mode === "show");
+    const isBeforePhotoOpen = Boolean(
+      (beforePhotoCue && insertDraft?.editingCueId === beforePhotoCue.id) ||
+        (beforeKey && !insertDraft?.editingCueId && insertDraft?.afterStopId === beforeKey && insertDraft.stopKind === "photo"),
+    );
+    const isBeforeLocationOpen = Boolean(beforeKey && !insertDraft?.editingCueId && insertDraft?.afterStopId === beforeKey && insertDraft.stopKind !== "photo");
+    const isBeforeExpanded = beforeFirstOpen || isBeforePhotoOpen || isBeforeLocationOpen;
+    return (
+      <aside className="routes-editor" aria-label={L("경로 편집", "Route editor")}>
+        {missingSpeciesKeys && (
+          <div className="routes-reupload-bar">
+            <div className="routes-reupload-note" role="note">
+              <span>
+                {L(
+                  "종 수 집계를 위해 eBird ZIP/CSV 파일을 한 번 다시 올려 주세요.",
+                  "Please re-upload your eBird ZIP/CSV once to enable species counting.",
+                )}
+              </span>
+              {onUploadFile && (
+                <button
+                  type="button"
+                  className="routes-mini-btn"
+                  onClick={() => filePickerRef.current?.click()}
+                >
+                  <Upload size={11} />
+                  {L("다시 올리기", "Re-upload")}
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Visit blocks grouped by trip (gaps between groups imply returning home) */}
+        <div className="routes-list">
+          {beforeKey && (
+            <div className="routes-before-first">
+              {isBeforeExpanded ? (
+                <div
+                  className="routes-item routes-before-first-expanded"
+                  onClick={() => {
+                    if (isBeforePhotoOpen || isBeforeLocationOpen) setInsertDraft(null);
+                    setBeforeFirstOpen(false);
+                  }}
+                >
+                  <div className="routes-item-body">
+                    <div className="routes-item-title">
+                      <strong className="routes-before-first-placeholder">{L("첫 일정 앞", "Before first stop")}</strong>
+                    </div>
+                  </div>
+                  <div className="routes-item-actions" onClick={e => e.stopPropagation()}>
+                    <div className="routes-group-actions">
+                      <button
+                        type="button"
+                        aria-expanded={isBeforePhotoOpen}
+                        aria-pressed={beforeHasPhoto}
+                        className={isBeforePhotoOpen || beforeHasPhoto ? "routes-mini-btn is-active routes-icon-action routes-action-photo" : "routes-mini-btn plain routes-icon-action routes-action-photo"}
+                        title={beforeHasPhoto ? L("사진 편집", "Edit photo") : L("사진 추가", "Add photo")}
+                        aria-label={beforeHasPhoto ? L("사진 편집", "Edit photo") : L("사진 추가", "Add photo")}
+                        onClick={() => {
+                          if (beforePhotoCue) editPhoto(beforePhotoCue);
+                          else setInsertDraft(isBeforePhotoOpen ? null : { afterStopId: beforeKey, stopKind: "photo", label: "" });
+                        }}
+                      >
+                        <ImagePlus size={14} />
+                      </button>
+                      <button
+                        type="button"
+                        aria-expanded={isBeforeLocationOpen}
+                        className={isBeforeLocationOpen ? "routes-mini-btn is-active routes-icon-action routes-action-location" : "routes-mini-btn plain routes-icon-action routes-action-location"}
+                        title={L("위치 추가", "Add location")}
+                        aria-label={L("위치 추가", "Add location")}
+                        onClick={() => setInsertDraft(isBeforeLocationOpen ? null : { afterStopId: beforeKey, label: "" })}
+                      >
+                        <MapPinPlus size={14} />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  className="routes-item routes-empty-insert"
+                  aria-label={L("첫 일정 앞에 추가", "Add before first stop")}
+                  aria-expanded={false}
+                  onClick={() => setBeforeFirstOpen(true)}
+                >
+                  <Plus size={16} aria-hidden="true" />
+                </button>
+              )}
+              {insertDraft?.afterStopId === beforeKey && !insertDraft.editingCueId && (
+                <div className={insertDraft.stopKind === "photo" ? "routes-insert-card is-photo-card" : "routes-insert-card"}>
+                  {renderInsertMenu(insertDraft, firstStop)}
+                </div>
+              )}
+            </div>
+          )}
+          {tripGroups.map(group => {
+            const visitCount = group.nodes.filter(n => n.kind === "visit" || n.kind === "custom" || n.kind === "hidden").length;
+            const hasTripBar = !group.isHidden && visitCount >= 1;
+            const isLinkedBlock = !group.isHidden && visitCount >= 2;
+            const canUnblock =
+              isLinkedBlock &&
+              (group.nodes.some(n => (n.kind === "visit" || n.kind === "custom") && n.transitionKey) ||
+                group.nodes.some(n => n.kind === "hidden"));
+            const isBlockEditing = hasTripBar && editingBlockKey === group.key;
+            const isSpeedOpen = isBlockEditing && speedEditorBlockKey === group.key;
+            const groupSpeedPct = Math.round((group.speed ?? 1) * 100);
+            const selectedEditingGroup = editingBlockKey ? tripGroups.find(g => g.key === editingBlockKey) : undefined;
+            const isMergeTarget = Boolean(selectedEditingGroup && selectedEditingGroup.key !== group.key && hasTripBar);
+            const barColor =
+              !isLinkedBlock && group.nodes[0]?.stop?.isHomeRegion
+                ? "#94a3b8"
+                : group.color;
+
+            return (
+              <div
+                key={group.key}
+                className={`routes-trip-group${hasTripBar ? " has-bar" : ""}${isLinkedBlock ? " is-linked" : ""}`}
+                style={hasTripBar && barColor ? ({ "--trip-color": barColor } as CSSProperties) : undefined}
+              >
+                {hasTripBar && (
+                  <button
+                    type="button"
+                    className={`routes-trip-group-bar${isBlockEditing ? " is-active" : ""}${isMergeTarget ? " is-merge-target" : ""}`}
+                    aria-pressed={isBlockEditing}
+                    title={
+                      isBlockEditing
+                        ? L("편집 닫기", "Close options")
+                        : isMergeTarget
+                          ? L("이 일정까지 그룹으로 묶기", "Merge group up to here")
+                          : isLinkedBlock
+                            ? L("그룹 편집 (묶기 · 나누기 · 색상 · 해제)", "Edit group (merge, split, color, ungroup)")
+                            : L("일정 선 선택 (다른 선 클릭 시 그룹화 · 색상 변경)", "Select bar (click another bar to group, or change color)")
+                    }
+                    aria-label={
+                      isBlockEditing
+                        ? L("편집 닫기", "Close options")
+                        : isMergeTarget
+                          ? L("이 일정까지 그룹으로 묶기", "Merge group up to here")
+                          : isLinkedBlock
+                            ? L("그룹 편집 (묶기 · 나누기 · 색상 · 해제)", "Edit group (merge, split, color, ungroup)")
+                            : L("일정 선 선택 (다른 선 클릭 시 그룹화 · 색상 변경)", "Select bar (click another bar to group, or change color)")
+                    }
+                    onClick={() => {
+                      if (isBlockEditing) {
+                        setEditingBlockKey(null);
+                      } else if (selectedEditingGroup) {
+                        const range = getMergeRange(selectedEditingGroup.nodes, group.nodes);
+                        if (range) {
+                          setPendingMerge({
+                            firstNodes: selectedEditingGroup.nodes,
+                            secondNodes: group.nodes,
+                            count: range.count,
+                          });
+                        } else {
+                          setEditingBlockKey(group.key);
+                        }
+                      } else {
+                        setEditingBlockKey(group.key);
+                      }
+                    }}
+                  />
+                )}
+                {isBlockEditing && (
+                  <div className="routes-trip-group-tools" role="toolbar" aria-label={L("그룹 편집 옵션", "Group options")}>
+                    <div className="routes-trip-group-tools-row">
+                      <div className="routes-group-color-swatches" role="group" aria-label={L("그룹 색상 변경", "Change group color")}>
+                        {ROUTE_GROUP_COLOR_PRESETS.map(hex => {
+                          const isSelectedColor = group.color?.toLowerCase() === hex;
+                          return (
+                            <button
+                              key={hex}
+                              type="button"
+                              className={isSelectedColor ? "routes-color-swatch is-selected" : "routes-color-swatch"}
+                              style={{ background: hex }}
+                              aria-label={L("그룹 색상 선택", "Select group color") + " " + hex}
+                              aria-pressed={isSelectedColor}
+                              onClick={() => handleSetGroupColor(group.nodes, hex)}
+                            />
+                          );
+                        })}
+                        <label className="routes-color-custom" title={L("직접 색상 선택", "Pick custom color")}>
+                          <input
+                            type="color"
+                            value={group.color && /^#[0-9a-f]{6}$/i.test(group.color) ? group.color : "#38bdf8"}
+                            aria-label={L("직접 색상 선택", "Pick custom color")}
+                            onChange={e => handleSetGroupColor(group.nodes, e.target.value)}
+                          />
+                          <span>+</span>
+                        </label>
+                      </div>
+                      <div className="routes-trip-group-tools-right">
+                        <button
+                          type="button"
+                          className={
+                            isSpeedOpen || groupSpeedPct !== 100
+                              ? "routes-mini-btn is-active routes-group-speed-btn"
+                              : "routes-mini-btn routes-group-speed-btn"
+                          }
+                          aria-expanded={isSpeedOpen}
+                          title={L("그룹 이동 속도 설정", "Group playback speed")}
+                          aria-label={L("그룹 이동 속도 설정", "Group playback speed")}
+                          onClick={() => setSpeedEditorBlockKey(isSpeedOpen ? null : group.key)}
+                        >
+                          <Settings size={12} aria-hidden="true" />
+                          {groupSpeedPct !== 100 && <span>{groupSpeedPct}%</span>}
+                        </button>
+                        {canUnblock && (
+                          <button
+                            type="button"
+                            className="routes-mini-btn routes-group-ungroup-btn"
+                            onClick={() => {
+                              setEditingBlockKey(null);
+                              setPendingUnblock({ count: visitCount, nodes: group.nodes });
+                            }}
+                          >
+                            {L("그룹 해제", "Ungroup")}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    {isSpeedOpen && (
+                      <div className="routes-group-speed-panel" role="group" aria-label={L("그룹 이동 속도", "Group travel speed")}>
+                        <div className="routes-group-speed-head">
+                          <span>{L("이동 속도", "Travel speed")}</span>
+                          <button
+                            type="button"
+                            className={groupSpeedPct !== 100 ? "routes-slider-val is-modified" : "routes-slider-val"}
+                            disabled={groupSpeedPct === 100}
+                            title={L("100%로 되돌리기", "Reset to 100%")}
+                            onClick={() => handleSetGroupSpeed(group.nodes, 1)}
+                          >
+                            {groupSpeedPct}%
+                            {groupSpeedPct !== 100 && <RotateCcw size={10} aria-hidden="true" />}
+                          </button>
+                        </div>
+                        <input
+                          type="range"
+                          className="routes-slider-input"
+                          min={10}
+                          max={500}
+                          step={10}
+                          value={groupSpeedPct}
+                          aria-label={L("그룹 이동 속도 (%)", "Group travel speed (%)")}
+                          onChange={e => handleSetGroupSpeed(group.nodes, Number(e.target.value) / 100)}
+                        />
+                        <div className="routes-group-speed-presets">
+                          {ROUTE_GROUP_SPEED_PRESETS.map(pct => (
+                            <button
+                              key={pct}
+                              type="button"
+                              className={groupSpeedPct === pct ? "is-active" : undefined}
+                              aria-pressed={groupSpeedPct === pct}
+                              onClick={() => handleSetGroupSpeed(group.nodes, pct / 100)}
+                            >
+                              {pct}%
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                    <small className="routes-trip-group-hint">
+                      {L("다른 일정의 선을 누르면 그룹으로 묶입니다", "Click another stop bar to merge into a group")}
+                    </small>
+                  </div>
+                )}
+
+                <div className="routes-trip-group-items">
+                  {group.nodes.map((node, nodeIdx) => {
+                    const stop = node.stop;
+                    const isHiddenNode = node.kind === "hidden";
+                    const isVisitNode = node.kind === "visit";
+                    const isPhotoNode = node.kind === "photo" && Boolean(node.photoCue);
+                    const photoThumb = isPhotoNode && node.photoCue?.photoId ? routePhotos[node.photoCue.photoId] : undefined;
+                    const insertId = isVisitNode ? stop?.id : node.kind === "custom" ? node.customStop?.id : undefined;
+                    const stopIdx = insertId ? stopIndices.get(insertId) : undefined;
+                    let splitPreviewSource: StoryNode | undefined;
+                    if (isBlockEditing && isLinkedBlock && (node.kind === "visit" || node.kind === "custom")) {
+                      for (let j = nodeIdx - 1; j >= 0; j--) {
+                        const prev = group.nodes[j];
+                        if (prev.kind === "visit" || prev.kind === "custom") {
+                          if (prev.transitionKey) splitPreviewSource = prev;
+                          break;
+                        }
+                      }
+                    }
+                    const existingPhotoCue = insertId ? photoCueByStopId.get(insertId) : undefined;
+                    const hasPhoto = Boolean(existingPhotoCue && existingPhotoCue.mode === "show");
+                    const nextNode = group.nodes[nodeIdx + 1];
+                    const prevNode = nodeIdx > 0 ? group.nodes[nodeIdx - 1] : undefined;
+                    const hasAttachedPhotoBelow = Boolean(
+                      insertId && nextNode?.kind === "photo" && nextNode.photoCue?.afterStopId === insertId,
+                    );
+                    const prevStopId =
+                      prevNode?.kind === "visit" ? prevNode.stop?.id : prevNode?.kind === "custom" ? prevNode.customStop?.id : undefined;
+                    const attachedParentId =
+                      isPhotoNode && prevStopId && node.photoCue?.afterStopId === prevStopId ? prevStopId : undefined;
+                    const locationTargetId = attachedParentId ?? (!hasAttachedPhotoBelow ? insertId : undefined);
+                    const isEditingThisPhoto = Boolean(insertDraft?.editingCueId && insertDraft.editingCueId === node.photoCue?.id);
+                    const isEditingThisStop = Boolean(insertDraft?.editingStopId && insertDraft.editingStopId === node.customStop?.id);
+                    const isPhotoOpen = Boolean(
+                      (existingPhotoCue && insertDraft?.editingCueId === existingPhotoCue.id) ||
+                        (!insertDraft?.editingCueId && !insertDraft?.editingStopId && insertId && insertDraft?.afterStopId === insertId && insertDraft.stopKind === "photo"),
+                    );
+                    const isNewPhotoOpen = Boolean(
+                      !insertDraft?.editingCueId && !insertDraft?.editingStopId && insertId && insertDraft?.afterStopId === insertId && insertDraft.stopKind === "photo",
+                    );
+                    const isLocationOpen = Boolean(
+                      !insertDraft?.editingCueId && !insertDraft?.editingStopId && locationTargetId && insertDraft?.afterStopId === locationTargetId && insertDraft.stopKind !== "photo",
+                    );
+                    const isInsertOpen = isEditingThisPhoto || isEditingThisStop || isNewPhotoOpen || isLocationOpen;
+
+                    const photoButton = insertId && (
+                      <button
+                        type="button"
+                        aria-expanded={isPhotoOpen}
+                        aria-pressed={hasPhoto}
+                        className={isPhotoOpen || hasPhoto ? "routes-mini-btn is-active routes-icon-action routes-action-photo" : "routes-mini-btn plain routes-icon-action routes-action-photo"}
+                        title={hasPhoto ? L("사진 편집", "Edit photo") : L("사진 추가", "Add photo")}
+                        aria-label={hasPhoto ? L("사진 편집", "Edit photo") : L("사진 추가", "Add photo")}
+                        onClick={() => {
+                          if (existingPhotoCue) editPhoto(existingPhotoCue);
+                          else setInsertDraft(isPhotoOpen ? null : { afterStopId: insertId, stopKind: "photo", label: "" });
+                        }}
+                      >
+                        <ImagePlus size={14} />
+                      </button>
+                    );
+
+                    const locationButton = locationTargetId && (
+                      <div className="routes-between-location-anchor">
+                        <button
+                          type="button"
+                          aria-expanded={isLocationOpen}
+                          className={
+                            isLocationOpen
+                              ? "routes-mini-btn is-active routes-icon-action routes-between-location-btn"
+                              : "routes-mini-btn routes-icon-action routes-between-location-btn"
+                          }
+                          title={L("이 아래에 위치 추가", "Add location below")}
+                          aria-label={L("이 아래에 위치 추가", "Add location below")}
+                          onClick={e => {
+                            e.stopPropagation();
+                            setInsertDraft(isLocationOpen ? null : { afterStopId: locationTargetId, label: "" });
+                          }}
+                        >
+                          <MapPinPlus size={13} />
+                        </button>
+                      </div>
+                    );
+
+                    return (
+                      <div className={attachedParentId ? "routes-entry is-attached-photo" : "routes-entry"} key={node.id}>
+                        {splitPreviewSource && (
+                          <button
+                            type="button"
+                            className="routes-split-preview"
+                            onClick={() => handleUnlinkTransitions([splitPreviewSource!])}
+                          >
+                            <span>
+                              <Scissors size={11} aria-hidden="true" />
+                              {L("여기서 그룹 나누기", "Split group here")}
+                            </span>
+                          </button>
+                        )}
+                        <div
+                          ref={el => {
+                            if (el) nodeElMapRef.current.set(node.id, el);
+                            else nodeElMapRef.current.delete(node.id);
+                          }}
+                          className={`routes-item is-${node.kind}${hasAttachedPhotoBelow ? " has-attached-photo" : ""}${attachedParentId ? " is-sub-photo" : ""}${isPhotoNode && node.photoCue?.mode === "hide" ? " is-photo-hide" : ""}${stop?.isHomeRegion && !isHiddenNode ? " is-seoul" : ""}${stop?.isOverseas && !isHiddenNode ? " is-overseas" : ""}${selectedNodeId === node.id ? " is-selected" : ""}`}
+                          onClick={() => {
+                            if (isHiddenNode) return;
+                            if (node.photoCue) { editPhoto(node.photoCue); return; }
+                            if (previewRef.current?.getClientRects().length) {
+                              pendingFocus.current = null;
+                              focusSchedule(node);
+                            } else {
+                              pendingFocus.current = node.id;
+                              setSelectedNodeId(node.id);
+                            }
+                          }}
+                        >
+                          {isPhotoNode && <span
+                            className="routes-item-icon"
+                            aria-hidden="true"
+                          >
+                            {node.photoCue?.mode === "hide" ? (
+                              <ImageOff size={13} />
+                            ) : photoThumb ? (
+                              <img
+                                className={
+                                  photoThumb.width / Math.max(1, photoThumb.height) < 4 / 3 - 0.02
+                                    ? "routes-photo-thumb is-portrait"
+                                    : "routes-photo-thumb"
+                                }
+                                src={photoThumb.dataUrl}
+                                alt=""
+                              />
+                            ) : (
+                              <ImageIcon size={13} />
+                            )}
+                          </span>}
+
+                          <div className="routes-item-body">
+                            {stop && (
+                              <div className="routes-item-meta">
+                                <span>{formatDateRange(stop.startDate, stop.endDate)}</span>
+                                <span className="routes-meta-checklists">
+                                  · {isKo
+                                    ? `체크리스트 ${stop.checklistCount}개`
+                                    : `${stop.checklistCount} ${stop.checklistCount === 1 ? "checklist" : "checklists"}`}
+                                </span>
+                                {isVisitNode && stop.subIds.some(id => visitsById.get(id)?.hasMedia) && (
+                                  <span className="routes-media-badge" data-present="true">
+                                    {L("미디어", "Media")}
+                                  </span>
+                                )}
+                              </div>
+                            )}
+
+                            <div className="routes-item-title">
+                              {node.customStop && (
+                                <span className={isHiddenNode ? "routes-kind-pill is-muted" : "routes-kind-pill"}>
+                                  {node.customStop.kind === "airport" ? L("공항", "Airport") : node.customStop.kind === "stay" ? L("숙소", "Stay") : node.customStop.kind === "home" ? L("시작점", "Start") : L("경유", "Stop")}
+                                </span>
+                              )}
+                              <strong>{node.label}</strong>
+                              {isHiddenNode && <span className="routes-kind-pill is-muted">{L("숨김", "Hidden")}</span>}
+                              {!isHiddenNode && stop?.isHomeRegion && <span className="routes-kind-pill is-muted">{L("통계만", "Stats")}</span>}
+                              {isPhotoNode && node.photoCue && (
+                                <span className={node.photoCue.mode === "hide" ? "routes-kind-pill is-muted" : "routes-kind-pill is-photo"}>
+                                  {node.photoCue.mode === "hide"
+                                    ? L("사진 숨김", "Hide photo")
+                                    : node.photoCue.layout === "collage"
+                                      ? L("콜라주", "Collage")
+                                      : (node.photoCue.items?.length ?? 0) > 1
+                                        ? isKo
+                                          ? `사진 ${node.photoCue.items!.length}`
+                                          : `${node.photoCue.items!.length} photos`
+                                        : L("사진", "Photo")}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="routes-item-actions" onClick={e => e.stopPropagation()}>
+                            {isHiddenNode && stop && (
+                              <button
+                                type="button"
+                                className="routes-mini-btn plain routes-icon-action routes-restore-btn"
+                                title={L("경로에 복원", "Restore to route")}
+                                aria-label={L("경로에 복원", "Restore to route")}
+                                onClick={() => handleRestoreStop(stop.subIds)}
+                              >
+                                <Eye size={13} />
+                              </button>
+                            )}
+                            {isHiddenNode && !stop && node.customStop && (
+                              <div className="routes-group-actions">
+                                <button
+                                  type="button"
+                                  className="routes-mini-btn plain routes-icon-action routes-action-photo routes-restore-btn"
+                                  title={L("경로에 복원", "Restore to route")}
+                                  aria-label={L("경로에 복원", "Restore to route")}
+                                  onClick={() => handleRestoreCustomStop(node.customStop!.id)}
+                                >
+                                  <Eye size={13} />
+                                </button>
+                                <button
+                                  type="button"
+                                  className="routes-mini-btn plain routes-icon-action routes-action-hide"
+                                  title={L("삭제", "Delete")}
+                                  aria-label={L("삭제", "Delete")}
+                                  onClick={() => handleDeleteCustomStop(node.customStop!.id)}
+                                >
+                                  <Trash2 size={13} />
+                                </button>
+                              </div>
+                            )}
+                            {insertId && stopIdx !== undefined && (
+                              <div className={node.customStop ? "routes-group-actions has-edit-pin" : "routes-group-actions"}>
+                                {node.customStop && (
+                                  <button
+                                    type="button"
+                                    aria-expanded={node.customStop.kind === "airport" ? isEditingThisStop : undefined}
+                                    className={
+                                      isEditingThisStop
+                                        ? "routes-mini-btn is-active routes-icon-action routes-action-edit"
+                                        : "routes-mini-btn plain routes-icon-action routes-action-edit"
+                                    }
+                                    title={node.customStop.kind === "airport" ? L("공항 다시 검색", "Change airport") : L("위치 수정", "Move pin")}
+                                    aria-label={node.customStop.kind === "airport" ? L("공항 다시 검색", "Change airport") : L("위치 수정", "Move pin")}
+                                    onClick={() => {
+                                      if (node.customStop!.kind === "airport") {
+                                        setInsertDraft(
+                                          isEditingThisStop
+                                            ? null
+                                            : {
+                                                afterStopId: node.customStop!.id,
+                                                editingStopId: node.customStop!.id,
+                                                stopKind: "airport",
+                                                label: node.customStop!.label,
+                                              },
+                                        );
+                                      } else {
+                                        setInsertDraft(null);
+                                        handleStartPick({ kind: "edit-stop", stopId: node.customStop!.id, label: node.customStop!.label });
+                                      }
+                                    }}
+                                  >
+                                    <Pencil size={13} />
+                                  </button>
+                                )}
+                                {photoButton}
+                                <button
+                                  type="button"
+                                  className="routes-mini-btn plain routes-icon-action routes-action-hide"
+                                  title={L("경로에서 숨기기", "Hide from route")}
+                                  aria-label={L("경로에서 숨기기", "Hide from route")}
+                                  onClick={() =>
+                                    setPendingHide(
+                                      stop
+                                        ? { label: node.label, subIds: stop.subIds }
+                                        : { label: node.label, customStopId: node.customStop!.id },
+                                    )
+                                  }
+                                >
+                                  <EyeOff size={13} />
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        </div>
+
+                        {!isBlockEditing && locationButton}
+                        {isInsertOpen && insertDraft && (
+                          <div className={insertDraft.stopKind === "photo" ? "routes-insert-card is-photo-card" : "routes-insert-card"}>
+                            {renderInsertMenu(insertDraft, stop ?? story.stops.find(s => s.id === insertDraft.afterStopId), node.customStop)}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </aside>
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    missingSpeciesKeys,
+    onUploadFile,
+    beforeKey,
+    beforeFirstOpen,
+    firstStop,
+    insertDraft,
+    tripGroups,
+    routePhotos,
+    stopIndices,
+    editingBlockKey,
+    speedEditorBlockKey,
+    selectedNodeId,
+    visitsById,
+    schedule,
+    story.stops,
+    edits.home,
+    edits.customStops,
+    edits.photoCues,
+    photoDurationSec,
+    checklists,
+    isKo,
+    lang,
+    playbackPlan,
+    viewMode,
+    mediaSpeciesIndex,
+    activeLookup,
+  ]);
+
   return (
     <div
       className="routes-panel"
@@ -2072,6 +3521,17 @@ export default function LifeListRoutes({
           if (files.length) void updatePhotos(files);
         }}
       />
+      <input
+        hidden
+        ref={draftInputRef}
+        type="file"
+        accept=".json,application/json"
+        onChange={e => {
+          const file = e.target.files?.[0];
+          e.target.value = "";
+          if (file) void handleLoadDraft(file);
+        }}
+      />
       {/* Sharp eBird-style Top Header Bar */}
       <div className="routes-topbar" role="toolbar" aria-label={L("경로 상단 설정", "Route toolbar")}>
         {/* Start point selector */}
@@ -2098,7 +3558,10 @@ export default function LifeListRoutes({
                   setShowSettingsMenu(false);
                   setHomeMenu(prev => prev ? null : "actions");
                 }}>
-                {L("시작점 지정", "Set start")}<ChevronDown size={12} />
+                {L("시작점 지정", "Set start")}
+                <svg width="9" height="9" viewBox="0 0 10 10" fill="currentColor" style={{ flexShrink: 0 }} aria-hidden="true">
+                  <path d="M1.5 3h7L5 7.5z" />
+                </svg>
               </button>
             )}
           </div>
@@ -2301,6 +3764,54 @@ export default function LifeListRoutes({
 
                   <div className="routes-slider-field">
                     <div className="routes-slider-head">
+                      <label htmlFor="routes-photo-scale">{L("사진 크기", "Photo size")}</label>
+                      <button
+                        type="button"
+                        className={Math.abs(photoScale - 1) > 0.001 ? "routes-slider-val is-modified" : "routes-slider-val"}
+                        title={L("100%로 초기화", "Reset to 100%")}
+                        onClick={() => setPhotoScale(1)}
+                      >
+                        {Math.round(photoScale * 100)}%
+                        {Math.abs(photoScale - 1) > 0.001 && <RotateCcw size={10} aria-hidden="true" />}
+                      </button>
+                    </div>
+                    <input
+                      id="routes-photo-scale"
+                      type="range"
+                      min={ROUTE_PHOTO_SCALE_MIN}
+                      max={ROUTE_PHOTO_SCALE_MAX}
+                      step={0.1}
+                      value={photoScale}
+                      onChange={e => setPhotoScale(Number(e.target.value))}
+                    />
+                  </div>
+
+                  <div className="routes-slider-field">
+                    <div className="routes-slider-head">
+                      <label htmlFor="routes-hud-width">{L("상단 박스 너비", "Info box width")}</label>
+                      <button
+                        type="button"
+                        className={Math.abs(hudWidthScale - 1) > 0.001 ? "routes-slider-val is-modified" : "routes-slider-val"}
+                        title={L("100%로 초기화", "Reset to 100%")}
+                        onClick={() => setHudWidthScale(1)}
+                      >
+                        {Math.round(hudWidthScale * 100)}%
+                        {Math.abs(hudWidthScale - 1) > 0.001 && <RotateCcw size={10} aria-hidden="true" />}
+                      </button>
+                    </div>
+                    <input
+                      id="routes-hud-width"
+                      type="range"
+                      min={ROUTE_HUD_WIDTH_MIN}
+                      max={ROUTE_HUD_WIDTH_MAX}
+                      step={0.05}
+                      value={hudWidthScale}
+                      onChange={e => setHudWidthScale(Number(e.target.value))}
+                    />
+                  </div>
+
+                  <div className="routes-slider-field">
+                    <div className="routes-slider-head">
                       <label htmlFor="routes-hud-inset">{L("박스 여백", "HUD margin")}</label>
                       <button
                         type="button"
@@ -2380,6 +3891,33 @@ export default function LifeListRoutes({
                     )}
                   </div>
                 </div>
+
+                <div className="routes-font-row" role="group" aria-label={L("임시 저장 및 불러오기", "Save or load draft")}>
+                  <span className="routes-font-label">{L("편집 임시 저장", "Edit draft")}</span>
+                  <div className="routes-draft-actions">
+                    <button
+                      type="button"
+                      className="routes-mini-btn"
+                      disabled={!!videoState}
+                      onClick={handleSaveDraft}
+                    >
+                      <Download size={13} aria-hidden="true" />
+                      {L("파일로 저장", "Save file")}
+                    </button>
+                    <button
+                      type="button"
+                      className="routes-mini-btn"
+                      disabled={!!videoState}
+                      onClick={() => {
+                        setShowSettingsMenu(false);
+                        draftInputRef.current?.click();
+                      }}
+                    >
+                      <FolderOpen size={13} aria-hidden="true" />
+                      {L("불러오기", "Load file")}
+                    </button>
+                  </div>
+                </div>
               </div>
             )}
           </div>
@@ -2403,11 +3941,28 @@ export default function LifeListRoutes({
               onClick={() => void handleStartVideo(videoDurationSec)}
             >
               <Share2 size={13} />
-              {L("공유", "Share")}
+              {L("저장 & 공유", "Save & Share")}
             </button>
           )}
         </div>
       </div>
+
+      {draftNotice && (
+        <div
+          className={draftNotice.kind === "error" ? "routes-draft-notice is-error" : "routes-draft-notice"}
+          role={draftNotice.kind === "error" ? "alert" : "status"}
+        >
+          <span>{draftNotice.text}</span>
+          <button
+            type="button"
+            className="routes-mini-btn plain"
+            aria-label={L("닫기", "Close")}
+            onClick={() => setDraftNotice(null)}
+          >
+            <X size={13} />
+          </button>
+        </div>
+      )}
 
       <div className="routes-mobile-switch" role="tablist" aria-label={L("경로 보기 전환", "Routes view")}>
         <button type="button" role="tab" aria-selected={mobilePane === "map"} onClick={handleOpenPreview}>
@@ -2437,289 +3992,14 @@ export default function LifeListRoutes({
             onClick={() => void handleStartVideo(videoDurationSec)}
           >
             <Share2 size={14} />
-            {L("공유", "Share")}
+            {L("저장 & 공유", "Save & Share")}
           </button>
         )}
       </div>
 
       <div className="routes-split">
         {/* Left pane: Editor */}
-        <aside className="routes-editor" aria-label={L("경로 편집", "Route editor")}>
-          {missingSpeciesKeys && (
-            <div className="routes-reupload-bar">
-              <div className="routes-reupload-note" role="note">
-                <span>
-                  {L(
-                    "종 수 집계를 위해 eBird ZIP/CSV 파일을 한 번 다시 올려 주세요.",
-                    "Please re-upload your eBird ZIP/CSV once to enable species counting.",
-                  )}
-                </span>
-                {onUploadFile && (
-                  <button
-                    type="button"
-                    className="routes-mini-btn"
-                    onClick={() => filePickerRef.current?.click()}
-                  >
-                    <Upload size={11} />
-                    {L("다시 올리기", "Re-upload")}
-                  </button>
-                )}
-              </div>
-            </div>
-          )}
-
-          {/* Visit blocks grouped by trip (gaps between groups imply returning home) */}
-          <div className="routes-list">
-            {beforeKey && (
-              <div className="routes-before-first">
-                <button type="button" className="routes-item routes-empty-insert"
-                  aria-label={L("첫 일정 앞에 추가", "Add before first stop")}
-                  aria-expanded={insertDraft?.afterStopId === beforeKey}
-                  onClick={() => setInsertDraft(d => d?.afterStopId === beforeKey
-                    ? null : { afterStopId: beforeKey, label: "" })}>
-                  <Plus size={20} />
-                </button>
-                {renderMotionRow(beforeKey)}
-                {insertDraft?.afterStopId === beforeKey && (
-                  <div className="routes-insert-card">
-                    {renderInsertMenu(insertDraft, firstStop)}
-                  </div>
-                )}
-              </div>
-            )}
-            {tripGroups.map(group => {
-              const visitCount = group.nodes.filter(n => n.kind === "visit" || n.kind === "custom").length;
-              const isLinkedBlock = !group.isHidden && visitCount >= 2;
-              const canUnblock = isLinkedBlock && group.nodes.some(n => (n.kind === "visit" || n.kind === "custom") && n.transitionKey);
-              const firstDate = group.nodes.find(n => n.stop)?.stop?.startDate ?? "";
-              const lastDate = [...group.nodes].reverse().find(n => n.stop)?.stop?.endDate ?? firstDate;
-
-              return (
-                <div
-                  key={group.key}
-                  className={isLinkedBlock ? "routes-trip-group is-linked" : "routes-trip-group"}
-                  style={isLinkedBlock && group.color ? ({ "--trip-color": group.color } as CSSProperties) : undefined}
-                >
-                  {isLinkedBlock && (
-                    <div className="routes-trip-group-head">
-                      <span className="routes-trip-group-meta">
-                        {firstDate && formatDateRange(firstDate, lastDate) + " · "}
-                        {isKo ? `${visitCount}개 일정` : `${visitCount} stops`}
-                      </span>
-                      {canUnblock && (
-                        <button
-                          type="button"
-                          className="routes-mini-btn routes-unblock-btn"
-                          onClick={() => handleUnlinkTransitions(group.nodes)}
-                        >
-                          {L("블록 전체 해제", "Ungroup all")}
-                        </button>
-                      )}
-                      {renderGroupMotion(group.key, group.nodes)}
-                    </div>
-                  )}
-
-                  <div className="routes-trip-group-items">
-                    {group.nodes.map(node => {
-                      const stop = node.stop;
-                      const isHiddenNode = node.kind === "hidden";
-                      const isVisitNode = node.kind === "visit";
-                      const isPhotoNode = node.kind === "photo" && Boolean(node.photoCue);
-                      const photoThumb = isPhotoNode && node.photoCue?.photoId ? routePhotos[node.photoCue.photoId] : undefined;
-                      const insertId = isVisitNode ? stop?.id : node.customStop?.id;
-                      const stopIdx = insertId ? stopIndices.get(insertId) : undefined;
-                      const isGroupStart = startIdx !== undefined && stopIdx === startIdx;
-                      const canEndGroup = startIdx !== undefined && stopIdx !== undefined && stopIdx > startIdx;
-                      const groupLabel = canEndGroup ? L("그룹 닫기", "End group")
-                        : isGroupStart ? L("시작 취소", "Cancel group start") : L("그룹 시작", "Start group");
-                      const isInsertOpen = insertDraft?.editingCueId
-                        ? insertDraft.editingCueId === node.photoCue?.id
-                        : !!insertId && insertDraft?.afterStopId === insertId;
-
-                      const addButton = insertId && (
-                        <button type="button" aria-expanded={isInsertOpen}
-                          className={isInsertOpen ? "routes-mini-btn is-active routes-icon-action" : "routes-mini-btn plain routes-icon-action"}
-                          title={L("위치 또는 사진 추가", "Add location or photo")}
-                          aria-label={L("위치 또는 사진 추가", "Add location or photo")}
-                          onClick={() => setInsertDraft(isInsertOpen ? null : { afterStopId: insertId, label: "" })}>
-                          <Plus size={20} />
-                        </button>
-                      );
-
-                      return (
-                        <div className="routes-entry" key={node.id}>
-                          <div
-                            ref={el => {
-                              if (el) nodeElMapRef.current.set(node.id, el);
-                              else nodeElMapRef.current.delete(node.id);
-                            }}
-                            className={`routes-item is-${node.kind}${isPhotoNode && node.photoCue?.mode === "hide" ? " is-photo-hide" : ""}${stop?.isHomeRegion && !isHiddenNode ? " is-seoul" : ""}${stop?.isOverseas && !isHiddenNode ? " is-overseas" : ""}${selectedNodeId === node.id ? " is-selected" : ""}${isGroupStart ? " is-range-selected" : ""}`}
-                            onClick={() => {
-                              if (isHiddenNode) return;
-                              if (node.photoCue) { editPhoto(node.photoCue); return; }
-                              if (previewRef.current?.getClientRects().length) {
-                                pendingFocus.current = null;
-                                focusSchedule(node);
-                              } else {
-                                pendingFocus.current = node.id;
-                                setSelectedNodeId(node.id);
-                              }
-                            }}
-                          >
-                            {node.kind !== "custom" && <span
-                              className="routes-item-icon"
-                              style={!isHiddenNode && !isPhotoNode && node.color ? { borderColor: node.color, color: node.color } : undefined}
-                              aria-hidden="true"
-                            >
-                              {isHiddenNode ? (
-                                <EyeOff size={12} />
-                              ) : isPhotoNode ? (
-                                node.photoCue?.mode === "hide" ? (
-                                  <ImageOff size={13} />
-                                ) : photoThumb ? (
-                                  <img className="routes-photo-thumb" src={photoThumb.dataUrl} alt="" />
-                                ) : (
-                                  <ImageIcon size={13} />
-                                )
-                              ) : (
-                                <span className="routes-dot-glyph" style={{ background: stop?.isHomeRegion ? "#94a3b8" : node.color }} />
-                              )}
-                            </span>}
-
-                            <div className="routes-item-body">
-                              <div className="routes-item-title">
-                                <strong>{node.label}</strong>
-                                {isVisitNode && stop?.subIds.some(id => visitsById.get(id)?.hasMedia) && (
-                                  <span className="routes-media-badge" data-present="true">
-                                    {L("미디어", "Media")}
-                                  </span>
-                                )}
-                                {isHiddenNode && <span className="routes-kind-pill is-muted">{L("숨김", "Hidden")}</span>}
-                                {!isHiddenNode && stop?.isHomeRegion && <span className="routes-kind-pill is-muted">{L("통계만", "Stats")}</span>}
-                                {!isHiddenNode && stop?.isOverseas && <span className="routes-iata-pill">{stop.cc}</span>}
-                                {node.kind === "custom" && node.customStop && (
-                                  <span className="routes-kind-pill">
-                                    {node.customStop.kind === "airport" ? L("공항", "Airport") : node.customStop.kind === "stay" ? L("숙소", "Stay") : node.customStop.kind === "home" ? L("시작점", "Start") : L("경유", "Stop")}
-                                  </span>
-                                )}
-                                {isPhotoNode && node.photoCue && (
-                                  <span className={node.photoCue.mode === "hide" ? "routes-kind-pill is-muted" : "routes-kind-pill is-photo"}>
-                                    {node.photoCue.mode === "hide" ? L("사진 숨김", "Hide photo") : L("사진", "Photo")}
-                                  </span>
-                                )}
-                              </div>
-
-                              {stop && (
-                                <div className="routes-item-meta">
-                                  <span>{formatDateRange(stop.startDate, stop.endDate)}</span>
-                                  {stop.isOverseas ? (
-                                    <span>
-                                      {isKo
-                                        ? `${stop.speciesCount}종 · 체크리스트 ${stop.checklistCount}건`
-                                        : `${stop.speciesCount} species · ${stop.checklistCount} ${stop.checklistCount === 1 ? "checklist" : "checklists"}`}
-                                    </span>
-                                  ) : (
-                                    <span>
-                                      {isKo
-                                        ? `체크리스트 ${stop.checklistCount}건`
-                                        : `${stop.checklistCount} ${stop.checklistCount === 1 ? "checklist" : "checklists"}`}
-                                    </span>
-                                  )}
-                                </div>
-                              )}
-                            </div>
-
-                            <div className="routes-item-actions" onClick={e => e.stopPropagation()}>
-                              {isHiddenNode && stop && (
-                                <button
-                                  type="button"
-                                  className="routes-mini-btn routes-restore-btn"
-                                  onClick={() => handleRestoreStop(stop.subIds)}
-                                >
-                                  <Eye size={12} />
-                                  {L("복원", "Restore")}
-                                </button>
-                              )}
-                              {insertId && stopIdx !== undefined && (
-                                <div className="routes-group-actions">
-                                  {addButton}
-                                  {isLinkedBlock ? (
-                                    node.transitionKey && (
-                                      <button type="button" className="routes-mini-btn plain routes-icon-action routes-split-after-btn"
-                                        title={L("이 일정과 다음 일정 사이에서 그룹 나누기", "Cut the group between this stop and the next")}
-                                        aria-label={L("이 일정과 다음 일정 사이에서 그룹 나누기", "Cut the group between this stop and the next")}
-                                        onClick={() => handleUnlinkTransitions([node])}>
-                                        <Scissors size={17} aria-hidden="true" />
-                                      </button>
-                                    )
-                                  ) : (
-                                    <button type="button"
-                                      className={`routes-mini-btn ${isGroupStart ? "is-active" : "plain"} routes-icon-action routes-group-bracket ${canEndGroup ? "routes-group-end" : isGroupStart ? "routes-group-cancel" : "routes-group-start"}`}
-                                      title={groupLabel} aria-label={groupLabel} aria-pressed={isGroupStart}
-                                      disabled={!canEndGroup && stopIdx === schedule.length - 1}
-                                      onClick={() => canEndGroup ? handleGroupSelectedRange(stopIdx) : setGroupStartId(isGroupStart ? null : insertId)}>
-                                      <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                                        <path d={canEndGroup ? "M3 7v6h14V7" : "M3 13V7h14v6"} />
-                                      </svg>
-                                    </button>
-                                  )}
-                                  {stop ? (
-                                    <button
-                                      type="button"
-                                      className="routes-mini-btn plain routes-icon-action"
-                                      title={L("경로에서 숨기기", "Hide from route")}
-                                      aria-label={L("경로에서 숨기기", "Hide from route")}
-                                      onClick={() => handleHideStop(stop.subIds)}
-                                    >
-                                      <EyeOff size={18} />
-                                    </button>
-                                  ) : node.customStop && (
-                                    <button
-                                      type="button"
-                                      className="routes-mini-btn plain routes-icon-action"
-                                      title={L("삭제", "Delete")} aria-label={L("삭제", "Delete")}
-                                      onClick={() =>
-                                        setEdits(prev => ({
-                                          ...prev,
-                                          customStops: prev.customStops.filter(s => s.id !== node.customStop!.id),
-                                          photoCues: prev.photoCues?.filter(c => c.afterStopId !== node.customStop!.id),
-                                        }))
-                                      }
-                                    >
-                                      <Trash2 size={12} />
-                                    </button>
-                                  )}
-                                </div>
-                              )}
-                              {isPhotoNode && node.photoCue && (
-                                <button
-                                  type="button"
-                                  className="routes-mini-btn plain routes-icon-action"
-                                  title={L("삭제", "Delete")}
-                                  aria-label={L("삭제", "Delete")}
-                                  onClick={() => handleDeletePhotoCue(node.photoCue!)}
-                                >
-                                  <Trash2 size={12} />
-                                </button>
-                              )}
-                            </div>
-                          </div>
-
-                          {insertId && renderMotionRow(insertId)}
-                          {isInsertOpen && insertDraft && (
-                            <div className="routes-insert-card">
-                              {renderInsertMenu(insertDraft, stop ?? story.stops.find(s => s.id === insertDraft.afterStopId), node.customStop)}
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </aside>
+        {editorPane}
 
         {/* Right pane: Preview + Map */}
         <div className="routes-map-pane" ref={previewRef}
@@ -2784,7 +4064,7 @@ export default function LifeListRoutes({
                     }
                     if (playMs !== null || !drag.moved) return;
                     // Reserve vertical touch gestures for scrolling the preview.
-                    const scrollableTouch = e.pointerType === "touch" && stageRef.current?.hasAttribute("data-scroll");
+                    const scrollableTouch = !pickTarget && e.pointerType === "touch" && stageRef.current?.hasAttribute("data-scroll");
                     if (scrollableTouch && Math.abs(e.clientX - drag.startX) <= Math.abs(e.clientY - drag.startY)) return;
                     const cur = globeCamRef.current;
                     const degPerPx = Math.max(0.015, Math.min(0.42, (cur.camD - 1) * 0.22 + 0.015));
@@ -2859,11 +4139,22 @@ export default function LifeListRoutes({
                 </div>
               )}
 
-              {!fullscreen && reelsGuide && aspectRatio === "9:16" && playbackPlan && finaleFadeU < 0.99 && [
+              {!fullscreen && reelsGuide && playbackPlan && finaleFadeU < 0.99 && [
                 { id: "info", box: hudBox, move: moveHud, reset: setHudPosition,
                   label: L("정보 박스 이동 · 드래그 또는 방향키", "Move info box by dragging or using arrow keys") },
                 { id: "photo", box: photoBox, move: movePhoto, reset: setPhotoPosition,
-                  label: L("사진 이동 · 드래그 또는 방향키", "Move photo by dragging or using arrow keys") },
+                  label: isWidescreen
+                    ? L("오른쪽 사진 영역(2장) 이동 · 드래그 또는 방향키", "Move right 2-photo area by dragging or using arrow keys")
+                    : L("사진 이동 · 드래그 또는 방향키", "Move photo by dragging or using arrow keys") },
+                ...(photoLeftBox
+                  ? [{
+                      id: "photo-left",
+                      box: photoLeftBox,
+                      move: movePhotoLeft,
+                      reset: setPhotoLeftPosition,
+                      label: L("왼쪽 사진 영역(2장) 이동 · 드래그 또는 방향키", "Move left 2-photo area by dragging or using arrow keys"),
+                    }]
+                  : []),
               ].map(({ id, box, move, reset, label }) => (
                 <button
                   key={id}
@@ -2906,19 +4197,227 @@ export default function LifeListRoutes({
                     move(box.x + dx, box.y + dy);
                   }}
                 >
-                  {id === "photo" && !photoImage && <span className="routes-photo-placeholder">{L("사진", "Photo")}</span>}
+                  {id === "photo" && !hasActivePhotoImage && (
+                    isWidescreen ? (
+                      <span className="routes-photo-placeholder is-split">
+                        <span>{L("오른쪽 1", "Right 1")}</span>
+                        <span>{L("오른쪽 2", "Right 2")}</span>
+                      </span>
+                    ) : (
+                      <span className="routes-photo-placeholder">
+                        {L("사진", "Photo")}
+                        {Math.abs(photoScale - 1) > 0.001 ? ` (${Math.round(photoScale * 100)}%)` : ""}
+                      </span>
+                    )
+                  )}
+                  {id === "photo-left" && !hasActivePhotoImage && (
+                    <span className="routes-photo-placeholder is-split">
+                      <span>{L("왼쪽 1", "Left 1")}</span>
+                      <span>{L("왼쪽 2", "Left 2")}</span>
+                    </span>
+                  )}
                   <Move size={16} aria-hidden="true" />
                 </button>
               ))}
 
-              {pickTarget && (
-                <div className="routes-pick-banner" role="status">
-                  <Crosshair size={14} />
-                  <span>{isKo ? `지도에서 [${pickLabel}] 클릭` : `Click [${pickLabel}]`}</span>
-                  <button type="button" onClick={() => { setPickTarget(null); setMobilePane("list"); }}>
-                    {L("취소", "Cancel")}
+              {!fullscreen && reelsGuide && playbackPlan && finaleFadeU < 0.99 && (
+                (["left", "right"] as const).map(side => (
+                  <button
+                    key={`hud-resize-${side}`}
+                    type="button"
+                    className="routes-hud-edge-resize"
+                    aria-label={
+                      side === "left"
+                        ? L("상단 박스 왼쪽 너비 조절 · 드래그 또는 방향키", "Resize info box from left edge")
+                        : L("상단 박스 오른쪽 너비 조절 · 드래그 또는 방향키", "Resize info box from right edge")
+                    }
+                    title={L("좌우 드래그로 너비 조절 · 두 번 클릭해 100%로 초기화", "Drag horizontally to resize · Double-click to reset")}
+                    style={{
+                      left: (100 * (side === "left" ? hudBox.x : hudBox.x + hudBox.width) / aspectSpec.logW) + "%",
+                      top: (100 * (hudBox.y + hudBox.height / 2) / aspectSpec.logH) + "%",
+                    }}
+                    onPointerDown={e => {
+                      if (!e.isPrimary || e.button !== 0) return;
+                      hudResize.current = {
+                        pointer: e.pointerId,
+                        side,
+                        startClientX: e.clientX,
+                        startWidth: hudBox.width,
+                        startX: hudBox.x,
+                        startY: hudBox.y,
+                        baseWidth: hudBox.baseWidth,
+                        hadPosition: Boolean(hudPosition),
+                      };
+                      e.currentTarget.setPointerCapture(e.pointerId);
+                      setPlaying(false);
+                    }}
+                    onPointerMove={e => {
+                      const drag = hudResize.current;
+                      if (!drag || drag.pointer !== e.pointerId || !overlayRef.current) return;
+                      const rect = overlayRef.current.getBoundingClientRect();
+                      const dxLog = ((e.clientX - drag.startClientX) * aspectSpec.logW) / Math.max(1, rect.width);
+                      const deltaW = drag.hadPosition
+                        ? drag.side === "right"
+                          ? dxLog
+                          : -dxLog
+                        : drag.side === "right"
+                          ? dxLog * 2
+                          : -dxLog * 2;
+                      const rawScale = (drag.startWidth + deltaW) / Math.max(1, drag.baseWidth);
+                      const nextScale =
+                        Math.round(Math.max(ROUTE_HUD_WIDTH_MIN, Math.min(ROUTE_HUD_WIDTH_MAX, rawScale)) * 50) / 50;
+                      setHudWidthScale(nextScale);
+                      if (drag.hadPosition && drag.side === "left") {
+                        const nextBounds = routeHudBounds(
+                          aspectSpec,
+                          hudInset,
+                          fontScale,
+                          { x: drag.startX + (drag.startWidth - Math.round(drag.baseWidth * nextScale)), y: drag.startY },
+                          nextScale,
+                        );
+                        setHudPosition({ x: nextBounds.x, y: nextBounds.y });
+                      }
+                    }}
+                    onLostPointerCapture={() => { hudResize.current = null; }}
+                    onDoubleClick={() => setHudWidthScale(1)}
+                    onKeyDown={e => {
+                      const step = e.shiftKey ? 0.1 : 0.05;
+                      const grow = side === "right" ? e.key === "ArrowRight" : e.key === "ArrowLeft";
+                      const shrink = side === "right" ? e.key === "ArrowLeft" : e.key === "ArrowRight";
+                      if (!grow && !shrink) return;
+                      e.preventDefault();
+                      setHudWidthScale(cur =>
+                        Math.round(
+                          Math.max(ROUTE_HUD_WIDTH_MIN, Math.min(ROUTE_HUD_WIDTH_MAX, cur + (grow ? step : -step))) * 50,
+                        ) / 50,
+                      );
+                    }}
+                  />
+                ))
+              )}
+
+              {!fullscreen && reelsGuide && playbackPlan && finaleFadeU < 0.99 && (
+                [photoBox, ...(photoLeftBox ? [photoLeftBox] : [])].map((rBox, idx) => (
+                  <button
+                    key={idx === 0 ? "photo-resize-main" : "photo-resize-left"}
+                    type="button"
+                    className="routes-hud-resize"
+                    aria-label={L("사진 크기 조절 · 드래그 또는 방향키", "Resize photo by dragging or using arrow keys")}
+                    title={L("드래그로 크기 조절 · 두 번 클릭해 100%로 초기화", "Drag to resize · Double-click to reset to 100%")}
+                    style={{
+                      left: (100 * (rBox.x + rBox.width) / aspectSpec.logW) + "%",
+                      top: (100 * (rBox.y + rBox.height) / aspectSpec.logH) + "%",
+                    }}
+                    onPointerDown={e => {
+                      if (!e.isPrimary || e.button !== 0 || !overlayRef.current) return;
+                      const rect = overlayRef.current.getBoundingClientRect();
+                      const boxW = Math.max(24, (rBox.width / aspectSpec.logW) * rect.width);
+                      const boxH = Math.max(24, (rBox.height / aspectSpec.logH) * rect.height);
+                      photoResize.current = {
+                        pointer: e.pointerId,
+                        startX: e.clientX,
+                        startY: e.clientY,
+                        startScale: photoScale,
+                        boxW,
+                        boxH,
+                      };
+                      e.currentTarget.setPointerCapture(e.pointerId);
+                      setPlaying(false);
+                    }}
+                    onPointerMove={e => {
+                      const drag = photoResize.current;
+                      if (!drag || drag.pointer !== e.pointerId) return;
+                      const dx = e.clientX - drag.startX;
+                      const dy = e.clientY - drag.startY;
+                      const denom = Math.max(1, drag.boxW * drag.boxW + drag.boxH * drag.boxH);
+                      const ratio = 1 + (dx * drag.boxW + dy * drag.boxH) / denom;
+                      const next = Math.round(
+                        Math.max(ROUTE_PHOTO_SCALE_MIN, Math.min(ROUTE_PHOTO_SCALE_MAX, drag.startScale * ratio)) * 50,
+                      ) / 50;
+                      setPhotoScale(next);
+                    }}
+                    onLostPointerCapture={() => { photoResize.current = null; }}
+                    onDoubleClick={() => setPhotoScale(1)}
+                    onKeyDown={e => {
+                      const step = e.shiftKey ? 0.2 : 0.05;
+                      const delta =
+                        e.key === "ArrowRight" || e.key === "ArrowDown" || e.key === "+" || e.key === "="
+                          ? step
+                          : e.key === "ArrowLeft" || e.key === "ArrowUp" || e.key === "-"
+                            ? -step
+                            : 0;
+                      if (!delta) return;
+                      e.preventDefault();
+                      setPhotoScale(cur =>
+                        Math.round(Math.max(ROUTE_PHOTO_SCALE_MIN, Math.min(ROUTE_PHOTO_SCALE_MAX, cur + delta)) * 20) / 20,
+                      );
+                    }}
+                  >
+                    <Maximize2 size={12} aria-hidden="true" />
                   </button>
-                </div>
+                ))
+              )}
+
+              {pickTarget && (
+                <>
+                  <div className="routes-pick-banner" role="status" onClick={e => e.stopPropagation()}>
+                    <Crosshair size={14} />
+                    <span>{isKo ? `지도에서 [${pickLabel}] 클릭` : `Click [${pickLabel}]`}</span>
+                    <button type="button" onClick={() => { setPickTarget(null); setMobilePane("list"); }}>
+                      {L("취소", "Cancel")}
+                    </button>
+                  </div>
+                  <div
+                    className="routes-pick-zoom"
+                    role="group"
+                    aria-label={L("지도 확대·축소", "Zoom map")}
+                    onPointerDown={e => e.stopPropagation()}
+                    onClick={e => e.stopPropagation()}
+                  >
+                    <button
+                      type="button"
+                      aria-label={L("지도 확대", "Zoom in")}
+                      title={L("확대", "Zoom in")}
+                      onClick={() => {
+                        if (viewMode === "globe") {
+                          const canvas = globeCanvasRef.current;
+                          const w = Math.max(1, canvas?.clientWidth || aspectSpec.logW);
+                          const h = Math.max(1, canvas?.clientHeight || aspectSpec.logH);
+                          const maxD = zoomToGlobeDistance(0.2, 0, w, h);
+                          const cur = globeCamRef.current;
+                          cur.camD = Math.max(1.0025, Math.min(maxD, 1 + (cur.camD - 1) * 0.55));
+                          setGlobeTick(t => t + 1);
+                        } else {
+                          const m = mapRef.current;
+                          if (m) m.setZoom(Math.min(MAP_STYLES[mapStyle].maxZoom, m.getZoom() + 1), { animate: false });
+                        }
+                      }}
+                    >
+                      +
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={L("지도 축소", "Zoom out")}
+                      title={L("축소", "Zoom out")}
+                      onClick={() => {
+                        if (viewMode === "globe") {
+                          const canvas = globeCanvasRef.current;
+                          const w = Math.max(1, canvas?.clientWidth || aspectSpec.logW);
+                          const h = Math.max(1, canvas?.clientHeight || aspectSpec.logH);
+                          const maxD = zoomToGlobeDistance(0.2, 0, w, h);
+                          const cur = globeCamRef.current;
+                          cur.camD = Math.max(1.0025, Math.min(maxD, 1 + (cur.camD - 1) * 1.75));
+                          setGlobeTick(t => t + 1);
+                        } else {
+                          const m = mapRef.current;
+                          if (m) m.setZoom(Math.max(0.8, m.getZoom() - 1), { animate: false });
+                        }
+                      }}
+                    >
+                      −
+                    </button>
+                  </div>
+                </>
               )}
 
             </div>
@@ -2980,29 +4479,43 @@ export default function LifeListRoutes({
               </div>
             )}
             <div className="routes-map-controls">
-              {aspectRatio === "9:16" && (
-                <button
-                  type="button"
-                  className="tab-icon-btn"
-                  title={reelsGuide ? L("릴스 가이드 숨기기", "Hide Reels guide") : L("인스타 릴스 안전 영역 가이드", "Instagram Reels safe-zone guide")}
-                  aria-label={reelsGuide ? L("릴스 가이드 숨기기", "Hide Reels guide") : L("인스타 릴스 안전 영역 가이드", "Instagram Reels safe-zone guide")}
-                  aria-pressed={reelsGuide}
-                  onClick={() => {
-                    if (!reelsGuide) {
-                      setPlaying(false);
-                      if (finaleFadeU > 0) setPlayMs(null);
-                    }
-                    setReelsGuide(v => !v);
-                  }}
-                >
-                  <Frame size={16} />
-                </button>
-              )}
-              {reelsGuide && aspectRatio === "9:16" && (hudPosition || photoPosition) && (
+              <button
+                type="button"
+                className="tab-icon-btn"
+                title={
+                  aspectRatio === "9:16"
+                    ? reelsGuide
+                      ? L("릴스 가이드 · 위치 편집 숨기기", "Hide Reels guide & layout edit")
+                      : L("릴스 가이드 · 박스·사진 위치 편집", "Reels guide & edit box/photo layout")
+                    : reelsGuide
+                      ? L("박스·사진 위치 편집 닫기", "Close box & photo layout edit")
+                      : L("박스·사진 위치·크기 편집", "Edit box & photo position & size")
+                }
+                aria-label={
+                  aspectRatio === "9:16"
+                    ? reelsGuide
+                      ? L("릴스 가이드 · 위치 편집 숨기기", "Hide Reels guide & layout edit")
+                      : L("릴스 가이드 · 박스·사진 위치 편집", "Reels guide & edit box/photo layout")
+                    : reelsGuide
+                      ? L("박스·사진 위치 편집 닫기", "Close box & photo layout edit")
+                      : L("박스·사진 위치·크기 편집", "Edit box & photo position & size")
+                }
+                aria-pressed={reelsGuide}
+                onClick={() => {
+                  if (!reelsGuide) {
+                    setPlaying(false);
+                    if (finaleFadeU > 0) setPlayMs(null);
+                  }
+                  setReelsGuide(v => !v);
+                }}
+              >
+                <Frame size={16} />
+              </button>
+              {reelsGuide && (hudPosition || photoPosition || photoLeftPosition || Math.abs(photoScale - 1) > 0.001 || Math.abs(hudWidthScale - 1) > 0.001) && (
                 <button type="button" className="tab-icon-btn"
-                  title={L("정보 박스와 사진 위치 초기화", "Reset info box and photo positions")}
-                  aria-label={L("정보 박스와 사진 위치 초기화", "Reset info box and photo positions")}
-                  onClick={() => { setHudPosition(undefined); setPhotoPosition(undefined); }}>
+                  title={L("정보 박스와 사진 위치·크기 초기화", "Reset info box and photo position & size")}
+                  aria-label={L("정보 박스와 사진 위치·크기 초기화", "Reset info box and photo position & size")}
+                  onClick={() => { setHudPosition(undefined); setPhotoPosition(undefined); setPhotoLeftPosition(undefined); setPhotoScale(1); setHudWidthScale(1); }}>
                   <RotateCcw size={16} />
                 </button>
               )}
@@ -3036,6 +4549,17 @@ export default function LifeListRoutes({
             </div>
           </div>
         </div>
+        {canUndo && !videoState && !fullscreen && mobilePane === "list" && (
+          <button
+            type="button"
+            className="tab-icon-btn routes-mobile-undo-fab"
+            title={L("실행 취소", "Undo")}
+            aria-label={L("실행 취소", "Undo")}
+            onClick={() => stepHistory("undo")}
+          >
+            <Undo2 size={17} />
+          </button>
+        )}
       </div>
 
       {/* Map style dialog */}
@@ -3089,6 +4613,172 @@ export default function LifeListRoutes({
       </dialog>
 
       {shareFile && <RouteShareDialog file={shareFile} onClose={() => setShareFile(null)} />}
+      <dialog
+        ref={hideDialogRef}
+        className="route-confirm-dialog"
+        aria-label={L("일정 숨기기 확인", "Hide stop confirmation")}
+        onClose={() => setPendingHide(null)}
+        onClick={e => {
+          if (e.target === e.currentTarget) setPendingHide(null);
+        }}
+      >
+        {pendingHide && (
+          <div className="route-confirm-body">
+            <p className="route-confirm-msg">
+              {L("이 일정을 경로에서 숨길까요?", "Hide this stop from the route?")}
+            </p>
+            <p className="route-confirm-sub">{pendingHide.label}</p>
+            <div className="route-confirm-actions">
+              <button
+                type="button"
+                className="primary"
+                onClick={() => {
+                  if (pendingHide.subIds) handleHideStop(pendingHide.subIds);
+                  else if (pendingHide.customStopId) handleHideCustomStop(pendingHide.customStopId);
+                  setPendingHide(null);
+                }}
+              >
+                {L("예", "Yes")}
+              </button>
+              <button type="button" onClick={() => setPendingHide(null)}>
+                {L("아니오", "No")}
+              </button>
+            </div>
+          </div>
+        )}
+      </dialog>
+      <dialog
+        ref={unblockDialogRef}
+        className="route-confirm-dialog"
+        aria-label={L("블록 해제 확인", "Ungroup block confirmation")}
+        onClose={() => setPendingUnblock(null)}
+        onClick={e => {
+          if (e.target === e.currentTarget) setPendingUnblock(null);
+        }}
+      >
+        {pendingUnblock && (
+          <div className="route-confirm-body">
+            <p className="route-confirm-msg">
+              {L("그룹을 전부 해제할까요?", "Ungroup all stops in this block?")}
+            </p>
+            <p className="route-confirm-sub">
+              {isKo
+                ? `${pendingUnblock.count}개 일정이 개별 일정으로 나뉩니다.`
+                : `All ${pendingUnblock.count} stops in this block will be separated.`}
+            </p>
+            <div className="route-confirm-actions">
+              <button
+                type="button"
+                className="primary"
+                onClick={() => {
+                  handleUnlinkTransitions(pendingUnblock.nodes);
+                  setPendingUnblock(null);
+                }}
+              >
+                {L("예", "Yes")}
+              </button>
+              <button type="button" onClick={() => setPendingUnblock(null)}>
+                {L("아니오", "No")}
+              </button>
+            </div>
+          </div>
+        )}
+      </dialog>
+      <dialog
+        ref={mergeDialogRef}
+        className="route-confirm-dialog"
+        aria-label={L("그룹 합치기 확인", "Merge groups confirmation")}
+        onClose={() => setPendingMerge(null)}
+        onClick={e => {
+          if (e.target === e.currentTarget) {
+            setPendingMerge(null);
+            setEditingBlockKey(null);
+          }
+        }}
+      >
+        {pendingMerge && (
+          <div className="route-confirm-body">
+            <p className="route-confirm-msg">
+              {L("그룹을 합칠까요?", "Merge these groups?")}
+            </p>
+            <p className="route-confirm-sub">
+              {isKo
+                ? `선택한 구간의 ${pendingMerge.count}개 일정이 하나의 그룹으로 합쳐집니다.`
+                : `${pendingMerge.count} stops across this range will be merged into one group.`}
+            </p>
+            <div className="route-confirm-actions">
+              <button
+                type="button"
+                className="primary"
+                onClick={() => {
+                  handleMergeGroups(pendingMerge.firstNodes, pendingMerge.secondNodes);
+                  setPendingMerge(null);
+                }}
+              >
+                {L("예", "Yes")}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setPendingMerge(null);
+                  setEditingBlockKey(null);
+                }}
+              >
+                {L("아니오", "No")}
+              </button>
+            </div>
+          </div>
+        )}
+      </dialog>
+      <dialog
+        ref={photoSaveDialogRef}
+        className="route-confirm-dialog"
+        aria-label={L("사진 저장 확인", "Save photo confirmation")}
+        onClose={() => setPendingPhotoSavePrompt(false)}
+        onClick={e => {
+          if (e.target === e.currentTarget) setPendingPhotoSavePrompt(false);
+        }}
+      >
+        {pendingPhotoSavePrompt && (
+          <div className="route-confirm-body">
+            <p className="route-confirm-msg">
+              {L("저장할까요?", "Save changes?")}
+            </p>
+            <p className="route-confirm-sub">
+              {!canSavePhotoDraft && insertDraft?.editingCueId
+                ? L("선택된 사진이 없어 저장하면 사진 블록이 삭제됩니다.", "No photos left — saving will delete this photo block.")
+                : L("편집 중인 사진 변경사항이 아직 저장되지 않았습니다.", "Your photo changes have not been saved yet.")}
+            </p>
+            <div className="route-confirm-actions">
+              <button
+                type="button"
+                className="primary"
+                onClick={() => {
+                  setPendingPhotoSavePrompt(false);
+                  if (canSavePhotoDraft) {
+                    handleConfirmPhoto();
+                  } else if (insertDraft?.editingCueId) {
+                    handleDeletePhotoCueById(insertDraft.editingCueId);
+                  } else {
+                    setInsertDraft(null);
+                  }
+                }}
+              >
+                {L("저장", "Save")}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setPendingPhotoSavePrompt(false);
+                  setInsertDraft(null);
+                }}
+              >
+                {L("저장 안 함", "Discard")}
+              </button>
+            </div>
+          </div>
+        )}
+      </dialog>
       <VideoDurationDialog
         open={videoModalOpen}
         title={L("영상 길이 설정", "Video duration")}

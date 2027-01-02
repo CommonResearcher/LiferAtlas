@@ -4,7 +4,6 @@ import {
   BookOpen,
   CalendarDays,
   Check,
-  ChevronDown,
   ExternalLink,
   FileImage,
   Globe,
@@ -896,7 +895,11 @@ export function LifeListSummary({
           >
             <RegionGlobeIcon />
             <span>{activeCountryLabel}</span>
-            {tab === "routes" && <ChevronDown size={13} style={{ flexShrink: 0 }} aria-hidden="true" />}
+            {tab === "routes" && (
+              <svg width="9" height="9" viewBox="0 0 10 10" fill="currentColor" style={{ flexShrink: 0 }} aria-hidden="true">
+                <path d="M1.5 3h7L5 7.5z" />
+              </svg>
+            )}
           </button>
         )}
         {yearOptions.length > 0 && (
@@ -921,7 +924,11 @@ export function LifeListSummary({
                 <time dateTime={range.end}>{range.end}</time>
               </span>
             ) : <span>{activeYearCompactLabel}</span>}
-            {tab === "routes" && <ChevronDown size={13} style={{ flexShrink: 0 }} aria-hidden="true" />}
+            {tab === "routes" && (
+              <svg width="9" height="9" viewBox="0 0 10 10" fill="currentColor" style={{ flexShrink: 0 }} aria-hidden="true">
+                <path d="M1.5 3h7L5 7.5z" />
+              </svg>
+            )}
           </button>
         )}
         {tab !== "routes" && (
@@ -1125,6 +1132,9 @@ export function LifeListSummary({
             <LifeListRoutes
               checklists={lifeList.checklists}
               filteredChecklists={routeVisits}
+              entries={lifeList.entries}
+              countryEntries={lifeList.countryEntries}
+              dictionary={dictionary}
               isFullExport={lifeList.isFullExport}
               country={effectiveCountry}
               year={range ? `${range.start}_${range.end}` : effectiveYear}

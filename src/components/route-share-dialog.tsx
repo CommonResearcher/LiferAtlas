@@ -55,7 +55,7 @@ export function RouteShareDialog({ file, onClose }: { file: File; onClose: () =>
   return (
     <dialog ref={dialog} className="route-share-dialog" aria-labelledby="route-share-title" onClose={onClose}>
       <header className="map-family-dialog-head">
-        <h2 id="route-share-title">{L("경로 영상 공유", "Share route video")}</h2>
+        <h2 id="route-share-title">{L("경로 영상 저장 & 공유", "Save & share route video")}</h2>
         <button type="button" className="plain" aria-label={L("닫기", "Close")} onClick={onClose}><X size={18} /></button>
       </header>
       <video ref={video} controls playsInline preload="metadata" aria-label={L("완성된 영상", "Finished video")} />

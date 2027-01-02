@@ -1,4 +1,3 @@
-import { motionHeading, drawMotionIcon, type MotionIcon } from "./route-motion";
 import {
   buildTileUrl,
   disposeCorsTile,
@@ -56,7 +55,6 @@ export type GlobePulseItem = {
 };
 
 export type GlobeArcItem = {
-  motionIcon?: MotionIcon;
   id?: string;
   fromLat: number;
   fromLon: number;
@@ -418,20 +416,24 @@ export class GlobeTileStore {
 
     void (async () => {
       try {
-        // Immediate z=2 base (16 tiles -> 1024x1024)
+        // Immediate z=2 base (16 tiles -> 1024x1024), painting progressively so the globe never stalls blank
         const nFast = Math.pow(2, zFast);
+        let fastDone = 0;
         const fastTasks: (() => Promise<void>)[] = [];
         for (let ty = 0; ty < nFast; ty++) {
           for (let tx = 0; tx < nFast; tx++) {
             fastTasks.push(async () => {
               await this.fetchTile(mapStyle, zFast, tx, ty);
+              fastDone++;
+              if (fastDone === 4 && !this.disposed && this.loadingBaseKey === key) {
+                if (this.composeBase(mapStyle, zFast, 1024) > 0) onUpdate();
+              }
             });
           }
         }
         await runWithConcurrency(fastTasks, 12);
         if (this.disposed || this.loadingBaseKey !== key) return;
-        this.composeBase(mapStyle, zFast, 1024);
-        onUpdate();
+        if (this.composeBase(mapStyle, zFast, 1024) > 0) onUpdate();
 
         // Upgrade to z=3 base (64 tiles -> 2048x2048)
         if (zHi > zFast) {
@@ -1318,13 +1320,7 @@ export class GlobeRenderer {
 
       if (!arc.done && arc.showHead !== false) {
         const hp = projectGlobe3D(head, basis);
-        if (hp.visible && arc.motionIcon) {
-          const heading = motionHeading(fullPts, arc.progress, point => {
-            const projected = projectGlobe3D(point, basis);
-            return [projected.sx, projected.sy];
-          });
-          drawMotionIcon(outCtx, arc.motionIcon, hp.sx, hp.sy, heading, scale);
-        } else if (hp.visible) {
+        if (hp.visible) {
           outCtx.globalAlpha = 0.26;
           outCtx.fillStyle = arc.color;
           outCtx.beginPath();
@@ -1454,7 +1450,6 @@ export function buildGlobeFrameDataFromPlan(
         toLat: te.ev.to.lat,
         toLon: te.ev.to.lon,
         isAir: te.ev.isAir,
-        motionIcon: te.ev.motionIcon,
         color: te.ev.color,
         progress: eased,
         done,
