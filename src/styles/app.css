@@ -6133,19 +6133,13 @@ dialog.bird-preview {
   gap: 2px;
   flex: none;
 }
-.routes-item-action-stack {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 2px;
-}
 .routes-icon-action {
   min-height: 20px;
   width: 22px;
   padding: 2px;
   justify-content: center;
 }
-.routes-icon-action:hover:enabled {
+.routes-icon-action:not(.is-active):hover:enabled {
   background: rgba(148, 163, 184, 0.16);
   color: var(--atlas-ink);
 }
@@ -6713,19 +6707,6 @@ dialog.bird-preview {
 .routes-item.is-hidden .routes-item-meta {
   color: #94a3b8;
 }
-.routes-hidden-bar {
-  flex: none;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 6px 12px;
-  border-bottom: 1px solid var(--atlas-line);
-  background: #f8fafc;
-  font-size: 0.75rem;
-  font-weight: 400;
-  color: #475569;
-}
 .routes-media-badge {
   flex: none;
   padding: 2px 5px;
@@ -6755,14 +6736,13 @@ dialog.bird-preview {
 .routes-group-actions .routes-mini-btn:last-child { grid-column: 3; }
 .routes-group-actions .routes-mini-btn svg { width: 18px; height: 18px; }
 .routes-group-actions .routes-mini-btn:first-child svg { width: 21px; height: 21px; }
-.routes-group-actions .routes-group-cancel,
 .routes-group-actions .routes-group-end:enabled,
 .routes-group-actions .routes-split-after-btn:is(:hover, :focus-visible, :active) {
   color: var(--atlas-accent);
 }
 
 /* Mark the boundary before the next visit, after any attached photos or stops. */
-.routes-entry:has(.routes-split-after-btn:is(:hover, :focus-visible, :active)) ~ .routes-entry:has(> .is-visit) {
+.routes-entry:has(.routes-split-after-btn:is(:hover, :focus-visible, :active)) ~ .routes-entry:has(> :is(.is-visit, .is-custom)) {
   position: relative;
   &::before {
     content: "";
@@ -7198,10 +7178,26 @@ dialog.bird-preview {
   .routes-topbar { gap: 4px; padding-inline: 7px; }
   .routes-tb-right { gap: 2px; }
 }
-.routes-before-first > .routes-mini-btn {
+.routes-before-first .routes-empty-insert {
   width: 100%;
-  min-height: 32px;
-  color: var(--atlas-accent-ink);
-  background: var(--atlas-accent-wash);
+  min-height: 54px;
+  justify-content: center;
+  border-style: dashed;
+  color: var(--atlas-muted);
 }
 .routes-before-first .routes-insert-card { margin-inline-start: 0; }
+.routes-airport-options:empty { display: none; }
+.routes-airport-options button { gap: 8px; white-space: normal; flex: none; }
+.routes-airport-options button span { color: var(--atlas-muted); text-align: right; }
+.route-photo-composition { display: flex; gap: 10px; }
+.route-photo-composition .routes-photo-draft-preview {
+  width: 42%;
+  height: auto;
+  max-height: 150px;
+  object-fit: contain;
+  align-self: start;
+}
+.route-photo-composition > div { display: flex; flex-wrap: wrap; align-content: start; gap: 5px; max-height: 150px; overflow: auto; }
+.route-photo-composition button { padding: 0; width: 44px; height: 44px; position: relative; }
+.route-photo-composition button img { width: 100%; height: 100%; object-fit: cover; }
+.route-photo-composition button svg { position: absolute; top: 0; right: 0; background: #152536cc; color: white; }

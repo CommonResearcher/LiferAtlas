@@ -4,7 +4,6 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, u
 import Leaflet from "leaflet";
 import "leaflet/dist/leaflet.css";
 import {
-  BedDouble,
   Crosshair,
   ChevronDown,
   Eye,
@@ -49,6 +48,9 @@ import {
 import { loadNumberPref, loadPref, savePref } from "../lib/prefs";
 import {
   beforeVisitKey,
+  insertCustomPoint,
+  type RoutePoint,
+  type VisitStop,
   buildRouteStory,
   computeCumulativeHudStats,
   loadRouteEdits,
@@ -64,6 +66,8 @@ import {
   deleteRoutePhoto,
   loadAllRoutePhotos,
   prepareRoutePhoto,
+  composeRoutePhotos,
+  photoParts,
   saveRoutePhoto,
   type StoredRoutePhoto,
 } from "../lib/route-photos";
@@ -103,6 +107,7 @@ import {
   sliceCoordsProgress,
 } from "../lib/route-playback";
 import type { VideoAbortHandle } from "../lib/video-export";
+import { RoutePlaceSearch } from "./route-place-search";
 import { RoutePhotoPicker } from "./route-photo-picker";
 import { RouteShareDialog } from "./route-share-dialog";
 import { VideoDurationDialog } from "./video-duration-dialog";
@@ -118,13 +123,13 @@ type PickTarget =
 
 type InsertDraft = {
   afterStopId: string;
-  stopKind: CustomStopKind | "photo";
+  stopKind?: "search" | "airport" | "photo" | "home";
   label: string;
   photoShow?: boolean;
   pendingPhoto?: StoredRoutePhoto | null;
   photoBusy?: boolean;
   photoRequest?: symbol;
-  selectedMediaId?: string;
+  editingCueId?: string;
   photoError?: string;
 };
 
@@ -141,7 +146,7 @@ function escapeHtml(value: string): string {
 
 function makeCustomMarkerIcon(kind: CustomStopKind) {
   const cls = kind === "stay" ? "is-stay" : kind === "home" ? "is-home" : "";
-  const glyph = kind === "stay" ? "숙" : kind === "home" ? "시" : "경";
+  const glyph = kind === "airport" ? "✈" : kind === "stay" ? "숙" : kind === "home" ? "시" : "경";
   return Leaflet.divIcon({
     className: "routes-map-icon",
     html: `<span class="routes-marker-custom ${cls}">${glyph}</span>`,
@@ -730,7 +735,7 @@ export default function LifeListRoutes({
         lat: roundedLat,
         lon: normLon,
       };
-      setEdits(prev => ({ ...prev, customStops: [...prev.customStops, stop] }));
+      setEdits(prev => ({ ...prev, customStops: insertCustomPoint(prev.customStops, stop) }));
       setInsertDraft(null);
     } else if (target.kind === "edit-stop") {
       setEdits(prev => ({
@@ -1521,7 +1526,7 @@ export default function LifeListRoutes({
 
   const handleUnlinkTransitions = (nodesToUnlink: StoryNode[]) => {
     const keys = nodesToUnlink
-      .filter(n => n.kind === "visit" && n.transitionKey)
+      .filter(n => (n.kind === "visit" || n.kind === "custom") && n.transitionKey)
       .map(n => ({ key: n.transitionKey!, isDefaultReturn: Boolean(n.isDefaultReturn) }));
     if (!keys.length) return;
     setEdits(prev => {
@@ -1536,12 +1541,17 @@ export default function LifeListRoutes({
   };
 
   const visitsById = useMemo(() => new Map(filteredChecklists.map(c => [c.subId, c])), [filteredChecklists]);
-  const stopIndices = useMemo(() => new Map(story.stops.map((stop, i) => [stop.id, i])), [story.stops]);
+  const schedule = useMemo(() => story.nodes.flatMap(n => {
+    if (n.kind === "visit" && n.stop) return [n.stop.id];
+    if (n.kind === "custom" && n.customStop) return [n.customStop.id];
+    return [];
+  }), [story.nodes]);
+  const stopIndices = useMemo(() => new Map(schedule.map((id, i) => [id, i])), [schedule]);
   const startIdx = groupStartId ? stopIndices.get(groupStartId) : undefined;
   useEffect(() => { setGroupStartId(null); }, [country, year, detailMode]);
   useEffect(() => {
-    if (startIdx === undefined || startIdx >= story.stops.length - 1) setGroupStartId(null);
-  }, [startIdx, story.stops.length]);
+    if (startIdx === undefined || startIdx >= schedule.length - 1) setGroupStartId(null);
+  }, [startIdx, schedule.length]);
 
   const focusSchedule = (node: StoryNode) => {
     if (playPrepAbortRef.current) {
@@ -1577,10 +1587,7 @@ export default function LifeListRoutes({
     setEdits(prev => {
       const next = { ...prev.transitionOverrides };
       for (let i = startIdx; i < endIdx; i++) {
-        const fromStop = story.stops[i];
-        const toStop = story.stops[i + 1];
-        if (!fromStop || !toStop) continue;
-        next[`${fromStop.id}->${toStop.id}`] = "stay";
+        next[`${schedule[i]}->${schedule[i + 1]}`] = "stay";
       }
       return { ...prev, transitionOverrides: next };
     });
@@ -1637,32 +1644,40 @@ export default function LifeListRoutes({
     }));
   };
 
-  const handleRestoreAllHidden = () => {
-    setEdits(prev => ({ ...prev, hiddenSubIds: [] }));
-  };
-
   const handleStartPick = (target: PickTarget) => {
     setPickTarget(target);
     if (window.innerWidth < 1000) setMobilePane("map");
   };
 
-  const handlePickPhotoFile = async (source: File | string) => {
+  const editPhoto = (cue: RoutePhotoCue) => {
+    setInsertDraft(current => current?.editingCueId === cue.id ? null : {
+      afterStopId: cue.afterStopId, editingCueId: cue.id, stopKind: "photo",
+      label: cue.caption ?? "", photoShow: cue.mode === "show",
+      pendingPhoto: cue.photoId ? routePhotos[cue.photoId] : undefined,
+    });
+  };
+
+  const updatePhotos = async (change: File[] | { mediaId: string } | { remove: string }) => {
+    if (!insertDraft || insertDraft.photoBusy) return;
     const request = Symbol();
     setInsertDraft(d => d && { ...d, photoBusy: true, photoRequest: request, photoError: undefined });
     try {
-      let blob: Blob;
-      if (typeof source === "string") {
-        const response = await fetch(`/api/route-photo?id=${encodeURIComponent(source)}`, {
+      let parts = [...photoParts(insertDraft.pendingPhoto)];
+      if (Array.isArray(change)) {
+        for (const file of change) parts.push(await prepareRoutePhoto(file));
+      } else if ("remove" in change) {
+        parts = parts.filter(p => p.id !== change.remove);
+      } else if (parts.some(p => p.mediaId === change.mediaId)) {
+        parts = parts.filter(p => p.mediaId !== change.mediaId);
+      } else {
+        const response = await fetch(`/api/route-photo?id=${encodeURIComponent(change.mediaId)}`, {
           credentials: "omit", referrerPolicy: "no-referrer",
         });
         if (!response.ok) throw new Error("Photo unavailable");
-        blob = await response.blob();
-      } else {
-        blob = source;
+        parts.push({ ...await prepareRoutePhoto(await response.blob()), mediaId: change.mediaId });
       }
-      const prepared = await prepareRoutePhoto(blob);
-      setInsertDraft(d => d?.photoRequest === request ? { ...d, pendingPhoto: prepared,
-        selectedMediaId: typeof source === "string" ? source : undefined, photoBusy: false } : d);
+      const prepared = await composeRoutePhotos(parts);
+      setInsertDraft(d => d?.photoRequest === request ? { ...d, pendingPhoto: prepared, photoBusy: false } : d);
     } catch {
       const photoError = L("사진을 불러오지 못했습니다. 다시 시도하거나 기기에서 선택해 주세요.",
         "Could not load the photo. Try again or choose a file from your device.");
@@ -1671,12 +1686,24 @@ export default function LifeListRoutes({
   };
 
   const handleDeletePhotoCue = (cue: RoutePhotoCue) => {
+    setInsertDraft(null);
     setEdits(prev => ({ ...prev, photoCues: (prev.photoCues ?? []).filter(c => c.id !== cue.id) }));
   };
 
-  const handleConfirmInsert = async () => {
+  const addPoint = (point: RoutePoint, kind: CustomStopKind) => {
+    if (!insertDraft) return;
+    const stop: CustomStop = {
+      id: `cs-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      afterStopId: insertDraft.afterStopId, kind, label: point.label, lat: point.lat, lon: point.lon,
+    };
+    setEdits(prev => ({ ...prev, customStops: insertCustomPoint(prev.customStops, stop) }));
+    setInsertDraft(null);
+  };
+
+  const handleConfirmPhoto = () => {
     if (!insertDraft) return;
     if (insertDraft.stopKind === "photo") {
+      const photoTarget = insertDraft.afterStopId.replace(/^before:/, "");
       const show = insertDraft.photoShow !== false;
       if (show) {
         if (!insertDraft.pendingPhoto) {
@@ -1687,48 +1714,29 @@ export default function LifeListRoutes({
         setRoutePhotos(prev => ({ ...prev, [photo.id]: photo }));
         const cue: RoutePhotoCue = {
           id: `pc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          afterStopId: insertDraft.afterStopId,
+          afterStopId: photoTarget,
           mode: "show",
           photoId: photo.id,
           caption: insertDraft.label.trim() || undefined,
         };
         setEdits(prev => ({
           ...prev,
-          photoCues: [...(prev.photoCues ?? []).filter(c => c.afterStopId !== insertDraft.afterStopId), cue],
+          photoCues: [...(prev.photoCues ?? []).filter(c => c.afterStopId !== photoTarget), cue],
         }));
       } else {
         const cue: RoutePhotoCue = {
           id: `pc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          afterStopId: insertDraft.afterStopId,
+          afterStopId: photoTarget,
           mode: "hide",
         };
         setEdits(prev => ({
           ...prev,
-          photoCues: [...(prev.photoCues ?? []).filter(c => c.afterStopId !== insertDraft.afterStopId), cue],
+          photoCues: [...(prev.photoCues ?? []).filter(c => c.afterStopId !== photoTarget), cue],
         }));
       }
       setInsertDraft(null);
       return;
     }
-    if (insertDraft.stopKind === "home" && edits.home) {
-      const stop: CustomStop = {
-        id: `cs-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        afterStopId: insertDraft.afterStopId,
-        kind: "home",
-        label: insertDraft.label.trim() || edits.home.label,
-        lat: edits.home.lat,
-        lon: edits.home.lon,
-      };
-      setEdits(prev => ({ ...prev, customStops: [...prev.customStops, stop] }));
-      setInsertDraft(null);
-      return;
-    }
-    handleStartPick({
-      kind: "new-stop",
-      afterStopId: insertDraft.afterStopId,
-      stopKind: insertDraft.stopKind,
-      label: insertDraft.label,
-    });
   };
 
   if (!isFullExport || !checklists || checklists.length === 0) {
@@ -1769,50 +1777,137 @@ export default function LifeListRoutes({
 
   const firstStop = story.stops[0];
   const beforeKey = firstStop ? beforeVisitKey(firstStop.id) : undefined;
-  const renderInsertKinds = (insertDraft: InsertDraft, before: boolean) => (
-    <div className="routes-insert-kinds">
-      {(
-        [
-          ["stay", L("숙소", "Stay")],
-          ["waypoint", L("경유지", "Stop")],
-          ["home", L("시작점", "Start")],
-          ["photo", L("사진", "Photo")],
-        ] as [CustomStopKind | "photo", string][]
-      ).filter(([k]) => !before || k !== "photo").map(([k, label]) => (
-        <button
-          key={k}
-          type="button"
-          className={insertDraft.stopKind === k ? "is-active" : undefined}
-          onClick={() =>
-            setInsertDraft(d =>
-              d ? { ...d, stopKind: k, photoShow: d.photoShow ?? true } : d,
-            )
-          }
-        >
-          {label}
-        </button>
-      ))}
-    </div>
-  );
-  const renderPointFields = (insertDraft: InsertDraft) => (
+  const renderInsertMenu = (draft: InsertDraft, stop?: VisitStop, custom?: CustomStop) => (
     <>
-      <input
-        type="text"
-        placeholder={insertDraft.stopKind === "stay" ? L("숙소 이름", "Stay name") : L("지점 이름", "Stop name")}
-        value={insertDraft.label}
-        onChange={e => setInsertDraft(d => (d ? { ...d, label: e.target.value } : d))}
-      />
-      <div className="routes-insert-actions">
-        <button type="button" className="primary" onClick={() => void handleConfirmInsert()}>
-          <Crosshair size={13} />
-          {insertDraft.stopKind === "home" && edits.home
-            ? L("시작점 경유 추가", "Add start point")
-            : L("지도에서 위치 찍기", "Pick on map")}
-        </button>
-        <button type="button" onClick={() => setInsertDraft(null)}>
-          {L("취소", "Cancel")}
-        </button>
-      </div>
+      {!draft.editingCueId && <div className="routes-insert-kinds">
+        <button type="button" onClick={() => {
+          handleStartPick({ kind: "new-stop", afterStopId: draft.afterStopId, stopKind: "waypoint",
+            label: L("경유지", "Waypoint") });
+          setInsertDraft(null);
+        }}>{L("직접 찍기", "Pick on map")}</button>
+        {([
+          ["search", L("검색해서 넣기", "Search places")],
+          ["airport", L("공항 넣기", "Add airport")],
+          ["home", L("시작점 넣기", "Add start point")],
+          ["photo", L("사진 넣기", "Add photo")],
+        ] as const).map(([kind, label]) => (
+          <button type="button" key={kind} className={draft.stopKind === kind ? "is-active" : undefined}
+            onClick={() => {
+              if (kind === "home" && edits.home) addPoint(edits.home, "home");
+              else setInsertDraft({ ...draft, stopKind: kind });
+            }}>{label}</button>
+        ))}
+        {custom && <button type="button" onClick={() => {
+          handleStartPick({ kind: "edit-stop", stopId: custom.id, label: custom.label });
+          setInsertDraft(null);
+        }}>{L("위치 수정", "Move pin")}</button>}
+      </div>}
+      {draft.stopKind === "home" && !edits.home && (
+        <small>{L("상단에서 시작점을 먼저 지정해 주세요.", "Set the start point in the toolbar first.")}</small>
+      )}
+      {(draft.stopKind === "search" || draft.stopKind === "airport") && (
+        <RoutePlaceSearch key={draft.stopKind} airport={draft.stopKind === "airport"} visits={checklists}
+          onPick={place => addPoint(place, draft.stopKind === "airport" ? "airport" : "waypoint")} />
+      )}
+      {draft.stopKind === "photo" && draft.afterStopId === beforeKey && (
+        <small>{L("첫 일정 도착 시 표시됩니다.", "Shown on arrival at the first stop.")}</small>
+      )}
+      {draft.stopKind === "photo" && (
+        <>
+          <label className="routes-flag-check">
+            <input
+              type="checkbox"
+              checked={draft.photoShow !== false}
+              onChange={e =>
+                setInsertDraft(d => (d ? { ...d, photoShow: e.target.checked } : d))
+              }
+            />
+            <span>
+              {L(
+                `사진 표시 (도착 후 ${photoDurationSec}초, 해제 시 도착부터 숨김)`,
+                `Show for ${photoDurationSec}s on arrival (uncheck to hide on arrival)`,
+              )}
+            </span>
+          </label>
+
+          {draft.photoShow !== false && (
+            <>
+              {stop && <RoutePhotoPicker
+                visits={[...new Set(stop.subIds)].flatMap(id => visitsById.get(id) ?? [])}
+                busy={draft.photoBusy}
+                selected={photoParts(draft.pendingPhoto).flatMap(p => p.mediaId ? [p.mediaId] : [])}
+                onPick={mediaId => void updatePhotos({ mediaId })}
+              />}
+              {draft.photoError && <small role="alert">{draft.photoError}</small>}
+              {draft.pendingPhoto && (
+                <div className="route-photo-composition">
+                  <img className="routes-photo-draft-preview" src={draft.pendingPhoto.dataUrl}
+                    alt={L("사진 미리보기", "Photo preview")} />
+                  <div>
+                    {photoParts(draft.pendingPhoto).map((part,i) => (
+                      <button type="button" key={part.id} disabled={draft.photoBusy}
+                        aria-label={isKo ? `사진 ${i+1} 제외` : `Remove photo ${i+1}`}
+                        onClick={() => void updatePhotos({ remove: part.id })}>
+                        <img src={part.dataUrl} alt="" /><X size={13} />
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+              <div className="routes-photo-picker-row">
+                <button
+                  type="button"
+                  className="routes-mini-btn"
+                  disabled={draft.photoBusy}
+                  onClick={() => photoInputRef.current?.click()}
+                >
+                  <ImageIcon size={13} />
+                  {draft.photoBusy
+                    ? L("불러오는 중...", "Loading...")
+                    : draft.pendingPhoto
+                      ? L("사진 더 선택", "Add more photos")
+                      : L("기기에서 선택", "Choose from device")}
+                </button>
+              </div>
+              <input
+                type="text"
+                placeholder={L("사진 캡션 (선택)", "Caption (optional)")}
+                value={draft.label}
+                onChange={e =>
+                  setInsertDraft(d => (d ? { ...d, label: e.target.value } : d))
+                }
+              />
+            </>
+          )}
+
+          <div className="routes-insert-actions">
+            <button
+              type="button"
+              className="primary"
+              disabled={
+                draft.photoBusy ||
+                (draft.photoShow !== false && !draft.pendingPhoto)
+              }
+              onClick={handleConfirmPhoto}
+            >
+              {draft.photoShow === false ? (
+                <>
+                  <ImageOff size={13} />
+                  {L("사진 숨김 적용", "Hide photo here")}
+                </>
+              ) : (
+                <>
+                  <ImageIcon size={13} />
+                  {draft.editingCueId ? L("수정 완료", "Save changes") : L("사진 추가", "Add photo")}
+                </>
+              )}
+            </button>
+            <button type="button" onClick={() => setInsertDraft(null)}>
+              {L("취소", "Cancel")}
+            </button>
+          </div>
+        </>
+      )}
     </>
   );
 
@@ -1852,11 +1947,11 @@ export default function LifeListRoutes({
         hidden
         ref={photoInputRef}
         type="file"
-        accept="image/*"
+        accept="image/*" multiple
         onChange={e => {
-          const file = e.target.files?.[0];
+          const files = Array.from(e.target.files ?? []);
           e.target.value = "";
-          if (file) void handlePickPhotoFile(file);
+          if (files.length) void updatePhotos(files);
         }}
       />
       {/* Sharp eBird-style Top Header Bar */}
@@ -2255,42 +2350,28 @@ export default function LifeListRoutes({
             </div>
           )}
 
-          {edits.hiddenSubIds.length > 0 && (
-            <div className="routes-hidden-bar" role="status">
-              <span>
-                {isKo
-                  ? `숨긴 기록 ${edits.hiddenSubIds.length}건`
-                  : `${edits.hiddenSubIds.length} hidden`}
-              </span>
-              <button type="button" className="routes-mini-btn" onClick={handleRestoreAllHidden}>
-                <Eye size={12} />
-                {L("모두 복원", "Restore all")}
-              </button>
-            </div>
-          )}
-
           {/* Visit blocks grouped by trip (gaps between groups imply returning home) */}
           <div className="routes-list">
             {beforeKey && (
               <div className="routes-before-first">
-                <button type="button" className="routes-mini-btn plain"
+                <button type="button" className="routes-item routes-empty-insert"
+                  aria-label={L("첫 일정 앞에 추가", "Add before first stop")}
                   aria-expanded={insertDraft?.afterStopId === beforeKey}
                   onClick={() => setInsertDraft(d => d?.afterStopId === beforeKey
-                    ? null : { afterStopId: beforeKey, stopKind: "stay", label: "" })}>
-                  <Plus size={15} />{L("첫 일정 앞에 추가", "Add before first stop")}
+                    ? null : { afterStopId: beforeKey, label: "" })}>
+                  <Plus size={20} />
                 </button>
                 {insertDraft?.afterStopId === beforeKey && (
                   <div className="routes-insert-card">
-                    {renderInsertKinds(insertDraft, true)}
-                    {renderPointFields(insertDraft)}
+                    {renderInsertMenu(insertDraft, firstStop)}
                   </div>
                 )}
               </div>
             )}
             {tripGroups.map(group => {
-              const visitCount = group.nodes.filter(n => n.kind === "visit").length;
+              const visitCount = group.nodes.filter(n => n.kind === "visit" || n.kind === "custom").length;
               const isLinkedBlock = !group.isHidden && visitCount >= 2;
-              const canUnblock = isLinkedBlock && group.nodes.some(n => n.kind === "visit" && n.transitionKey);
+              const canUnblock = isLinkedBlock && group.nodes.some(n => (n.kind === "visit" || n.kind === "custom") && n.transitionKey);
               const firstDate = group.nodes.find(n => n.stop)?.stop?.startDate ?? "";
               const lastDate = [...group.nodes].reverse().find(n => n.stop)?.stop?.endDate ?? firstDate;
 
@@ -2303,8 +2384,8 @@ export default function LifeListRoutes({
                   {isLinkedBlock && (
                     <div className="routes-trip-group-head">
                       <span className="routes-trip-group-meta">
-                        {formatDateRange(firstDate, lastDate)}
-                        {isKo ? ` · ${visitCount}개 일정` : ` · ${visitCount} stops`}
+                        {firstDate && formatDateRange(firstDate, lastDate) + " · "}
+                        {isKo ? `${visitCount}개 일정` : `${visitCount} stops`}
                       </span>
                       {canUnblock && (
                         <button
@@ -2325,12 +2406,25 @@ export default function LifeListRoutes({
                       const isVisitNode = node.kind === "visit";
                       const isPhotoNode = node.kind === "photo" && Boolean(node.photoCue);
                       const photoThumb = isPhotoNode && node.photoCue?.photoId ? routePhotos[node.photoCue.photoId] : undefined;
-                      const stopIdx = isVisitNode && stop ? stopIndices.get(stop.id) : undefined;
+                      const insertId = isVisitNode ? stop?.id : node.customStop?.id;
+                      const stopIdx = insertId ? stopIndices.get(insertId) : undefined;
                       const isGroupStart = startIdx !== undefined && stopIdx === startIdx;
                       const canEndGroup = startIdx !== undefined && stopIdx !== undefined && stopIdx > startIdx;
                       const groupLabel = canEndGroup ? L("그룹 닫기", "End group")
                         : isGroupStart ? L("시작 취소", "Cancel group start") : L("그룹 시작", "Start group");
-                      const isInsertOpen = Boolean(isVisitNode && stop && insertDraft?.afterStopId === stop.id);
+                      const isInsertOpen = insertDraft?.editingCueId
+                        ? insertDraft.editingCueId === node.photoCue?.id
+                        : !!insertId && insertDraft?.afterStopId === insertId;
+
+                      const addButton = insertId && (
+                        <button type="button" aria-expanded={isInsertOpen}
+                          className={isInsertOpen ? "routes-mini-btn is-active routes-icon-action" : "routes-mini-btn plain routes-icon-action"}
+                          title={L("위치 또는 사진 추가", "Add location or photo")}
+                          aria-label={L("위치 또는 사진 추가", "Add location or photo")}
+                          onClick={() => setInsertDraft(isInsertOpen ? null : { afterStopId: insertId, label: "" })}>
+                          <Plus size={20} />
+                        </button>
+                      );
 
                       return (
                         <div className="routes-entry" key={node.id}>
@@ -2342,6 +2436,7 @@ export default function LifeListRoutes({
                             className={`routes-item is-${node.kind}${isPhotoNode && node.photoCue?.mode === "hide" ? " is-photo-hide" : ""}${stop?.isHomeRegion && !isHiddenNode ? " is-seoul" : ""}${stop?.isOverseas && !isHiddenNode ? " is-overseas" : ""}${selectedNodeId === node.id ? " is-selected" : ""}${isGroupStart ? " is-range-selected" : ""}`}
                             onClick={() => {
                               if (isHiddenNode) return;
+                              if (node.photoCue) { editPhoto(node.photoCue); return; }
                               if (previewRef.current?.getClientRects().length) {
                                 pendingFocus.current = null;
                                 focusSchedule(node);
@@ -2351,7 +2446,7 @@ export default function LifeListRoutes({
                               }
                             }}
                           >
-                            <span
+                            {node.kind !== "custom" && <span
                               className="routes-item-icon"
                               style={!isHiddenNode && !isPhotoNode && node.color ? { borderColor: node.color, color: node.color } : undefined}
                               aria-hidden="true"
@@ -2366,12 +2461,10 @@ export default function LifeListRoutes({
                                 ) : (
                                   <ImageIcon size={13} />
                                 )
-                              ) : node.kind === "custom" ? (
-                                node.customStop?.kind === "stay" ? <BedDouble size={13} /> : <MapPin size={13} />
                               ) : (
                                 <span className="routes-dot-glyph" style={{ background: stop?.isHomeRegion ? "#94a3b8" : node.color }} />
                               )}
-                            </span>
+                            </span>}
 
                             <div className="routes-item-body">
                               <div className="routes-item-title">
@@ -2386,7 +2479,7 @@ export default function LifeListRoutes({
                                 {!isHiddenNode && stop?.isOverseas && <span className="routes-iata-pill">{stop.cc}</span>}
                                 {node.kind === "custom" && node.customStop && (
                                   <span className="routes-kind-pill">
-                                    {node.customStop.kind === "stay" ? L("숙소", "Stay") : node.customStop.kind === "home" ? L("시작점", "Start") : L("경유", "Stop")}
+                                    {node.customStop.kind === "airport" ? L("공항", "Airport") : node.customStop.kind === "stay" ? L("숙소", "Stay") : node.customStop.kind === "home" ? L("시작점", "Start") : L("경유", "Stop")}
                                   </span>
                                 )}
                                 {isPhotoNode && node.photoCue && (
@@ -2427,23 +2520,9 @@ export default function LifeListRoutes({
                                   {L("복원", "Restore")}
                                 </button>
                               )}
-                              {stop && stopIdx !== undefined && (
+                              {insertId && stopIdx !== undefined && (
                                 <div className="routes-group-actions">
-                                  <button
-                                    type="button"
-                                    className={isInsertOpen ? "routes-mini-btn is-active routes-icon-action" : "routes-mini-btn plain routes-icon-action"}
-                                    title={L("숙소/경유지/사진 추가", "Add stay, stop or photo")}
-                                    aria-label={L("숙소/경유지/사진 추가", "Add stay, stop or photo")}
-                                    onClick={() =>
-                                      setInsertDraft(
-                                        isInsertOpen
-                                          ? null
-                                          : { afterStopId: stop.id, stopKind: "stay", label: "", photoShow: true, pendingPhoto: null },
-                                      )
-                                    }
-                                  >
-                                    <Plus size={20} />
-                                  </button>
+                                  {addButton}
                                   {isLinkedBlock ? (
                                     node.transitionKey && (
                                       <button type="button" className="routes-mini-btn plain routes-icon-action routes-split-after-btn"
@@ -2455,24 +2534,41 @@ export default function LifeListRoutes({
                                     )
                                   ) : (
                                     <button type="button"
-                                      className={`routes-mini-btn plain routes-icon-action routes-group-bracket ${canEndGroup ? "routes-group-end" : isGroupStart ? "routes-group-cancel" : "routes-group-start"}`}
-                                      title={groupLabel} aria-label={groupLabel}
-                                      disabled={!canEndGroup && stopIdx === story.stops.length - 1}
-                                      onClick={() => canEndGroup ? handleGroupSelectedRange(stopIdx) : setGroupStartId(isGroupStart ? null : stop.id)}>
+                                      className={`routes-mini-btn ${isGroupStart ? "is-active" : "plain"} routes-icon-action routes-group-bracket ${canEndGroup ? "routes-group-end" : isGroupStart ? "routes-group-cancel" : "routes-group-start"}`}
+                                      title={groupLabel} aria-label={groupLabel} aria-pressed={isGroupStart}
+                                      disabled={!canEndGroup && stopIdx === schedule.length - 1}
+                                      onClick={() => canEndGroup ? handleGroupSelectedRange(stopIdx) : setGroupStartId(isGroupStart ? null : insertId)}>
                                       <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                                         <path d={canEndGroup ? "M3 7v6h14V7" : "M3 13V7h14v6"} />
                                       </svg>
                                     </button>
                                   )}
-                                  <button
-                                    type="button"
-                                    className="routes-mini-btn plain routes-icon-action"
-                                    title={L("경로에서 숨기기", "Hide from route")}
-                                    aria-label={L("경로에서 숨기기", "Hide from route")}
-                                    onClick={() => handleHideStop(stop.subIds)}
-                                  >
-                                    <EyeOff size={18} />
-                                  </button>
+                                  {stop ? (
+                                    <button
+                                      type="button"
+                                      className="routes-mini-btn plain routes-icon-action"
+                                      title={L("경로에서 숨기기", "Hide from route")}
+                                      aria-label={L("경로에서 숨기기", "Hide from route")}
+                                      onClick={() => handleHideStop(stop.subIds)}
+                                    >
+                                      <EyeOff size={18} />
+                                    </button>
+                                  ) : node.customStop && (
+                                    <button
+                                      type="button"
+                                      className="routes-mini-btn plain routes-icon-action"
+                                      title={L("삭제", "Delete")} aria-label={L("삭제", "Delete")}
+                                      onClick={() =>
+                                        setEdits(prev => ({
+                                          ...prev,
+                                          customStops: prev.customStops.filter(s => s.id !== node.customStop!.id),
+                                          photoCues: prev.photoCues?.filter(c => c.afterStopId !== node.customStop!.id),
+                                        }))
+                                      }
+                                    >
+                                      <Trash2 size={12} />
+                                    </button>
+                                  )}
                                 </div>
                               )}
                               {isPhotoNode && node.photoCue && (
@@ -2486,127 +2582,12 @@ export default function LifeListRoutes({
                                   <Trash2 size={12} />
                                 </button>
                               )}
-                              {node.kind === "custom" && node.customStop && (
-                                <div className="routes-item-action-stack">
-                                  <button
-                                    type="button"
-                                    className="routes-mini-btn plain routes-icon-action"
-                                    title={L("위치 수정", "Move pin")}
-                                    onClick={() => handleStartPick({ kind: "edit-stop", stopId: node.customStop!.id, label: node.label })}
-                                  >
-                                    <Crosshair size={12} />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    className="routes-mini-btn plain routes-icon-action"
-                                    title={L("삭제", "Delete")}
-                                    onClick={() =>
-                                      setEdits(prev => ({
-                                        ...prev,
-                                        customStops: prev.customStops.filter(s => s.id !== node.customStop!.id),
-                                      }))
-                                    }
-                                  >
-                                    <Trash2 size={12} />
-                                  </button>
-                                </div>
-                              )}
                             </div>
                           </div>
 
                           {isInsertOpen && insertDraft && (
                             <div className="routes-insert-card">
-                              {renderInsertKinds(insertDraft, false)}
-                              {insertDraft.stopKind === "photo" ? (
-                                <>
-                                  <label className="routes-flag-check">
-                                    <input
-                                      type="checkbox"
-                                      checked={insertDraft.photoShow !== false}
-                                      onChange={e =>
-                                        setInsertDraft(d => (d ? { ...d, photoShow: e.target.checked } : d))
-                                      }
-                                    />
-                                    <span>
-                                      {L(
-                                        `사진 표시 (도착 후 ${photoDurationSec}초, 해제 시 도착부터 숨김)`,
-                                        `Show for ${photoDurationSec}s on arrival (uncheck to hide on arrival)`,
-                                      )}
-                                    </span>
-                                  </label>
-
-                                  {insertDraft.photoShow !== false && (
-                                    <>
-                                      {stop && <RoutePhotoPicker
-                                        visits={[...new Set(stop.subIds)].flatMap(id => visitsById.get(id) ?? [])}
-                                        busy={insertDraft.photoBusy}
-                                        selected={insertDraft.selectedMediaId}
-                                        onPick={id => void handlePickPhotoFile(id)}
-                                      />}
-                                      {insertDraft.photoError && <small role="alert">{insertDraft.photoError}</small>}
-                                      <div className="routes-photo-picker-row">
-                                        {insertDraft.pendingPhoto && (
-                                          <img
-                                            className="routes-photo-draft-preview"
-                                            src={insertDraft.pendingPhoto.dataUrl}
-                                            alt=""
-                                          />
-                                        )}
-                                        <button
-                                          type="button"
-                                          className="routes-mini-btn"
-                                          disabled={insertDraft.photoBusy}
-                                          onClick={() => photoInputRef.current?.click()}
-                                        >
-                                          <ImageIcon size={13} />
-                                          {insertDraft.photoBusy
-                                            ? L("불러오는 중...", "Loading...")
-                                            : insertDraft.pendingPhoto
-                                              ? L("다른 사진 선택", "Change photo")
-                                              : L("기기에서 선택", "Choose from device")}
-                                        </button>
-                                      </div>
-                                      <input
-                                        type="text"
-                                        placeholder={L("사진 캡션 (선택)", "Caption (optional)")}
-                                        value={insertDraft.label}
-                                        onChange={e =>
-                                          setInsertDraft(d => (d ? { ...d, label: e.target.value } : d))
-                                        }
-                                      />
-                                    </>
-                                  )}
-
-                                  <div className="routes-insert-actions">
-                                    <button
-                                      type="button"
-                                      className="primary"
-                                      disabled={
-                                        insertDraft.photoBusy ||
-                                        (insertDraft.photoShow !== false && !insertDraft.pendingPhoto)
-                                      }
-                                      onClick={() => void handleConfirmInsert()}
-                                    >
-                                      {insertDraft.photoShow === false ? (
-                                        <>
-                                          <ImageOff size={13} />
-                                          {L("사진 숨김 적용", "Hide photo here")}
-                                        </>
-                                      ) : (
-                                        <>
-                                          <ImageIcon size={13} />
-                                          {L("사진 추가", "Add photo")}
-                                        </>
-                                      )}
-                                    </button>
-                                    <button type="button" onClick={() => setInsertDraft(null)}>
-                                      {L("취소", "Cancel")}
-                                    </button>
-                                  </div>
-                                </>
-                              ) : (
-                                renderPointFields(insertDraft)
-                              )}
+                              {renderInsertMenu(insertDraft, stop ?? story.stops.find(s => s.id === insertDraft.afterStopId), node.customStop)}
                             </div>
                           )}
                         </div>

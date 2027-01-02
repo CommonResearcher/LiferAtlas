@@ -7,7 +7,7 @@ import { checklistUrl } from "./species-detail-parts";
 type Props = {
   visits: ChecklistVisit[];
   busy?: boolean;
-  selected?: string;
+  selected: string[];
   onPick: (id: string) => void;
 };
 
@@ -44,7 +44,7 @@ export function RoutePhotoPicker({ visits, busy, selected, onPick }: Props) {
             {expanded && (visible.length ? (
               <div className="route-photo-thumbs">
                 {visible.map(id => (
-                  <button type="button" key={id} disabled={busy} aria-pressed={selected === id}
+                  <button type="button" key={id} disabled={busy} aria-pressed={selected.includes(id)}
                     onClick={() => onPick(id)}>
                     <img alt={`ML ${id}`} loading="lazy" referrerPolicy="no-referrer"
                       src={`https://cdn.download.ams.birds.cornell.edu/api/v1/asset/${id}/320`}

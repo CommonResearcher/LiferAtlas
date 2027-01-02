@@ -12,7 +12,7 @@ export type RoutePoint = {
   regionKey?: string;
 };
 
-export type CustomStopKind = "stay" | "waypoint" | "home";
+export type CustomStopKind = "stay" | "waypoint" | "home" | "airport";
 
 // Keep the insertion tied to the visit even when a different period is selected.
 export const beforeVisitKey = (stopId: string) => `before:${stopId}`;
@@ -25,6 +25,16 @@ export type CustomStop = {
   lat: number;
   lon: number;
 };
+
+// Keep a flat list so removing a custom point never removes the points added after it.
+export function insertCustomPoint(points: CustomStop[], point: CustomStop): CustomStop[] {
+  const index = points.findIndex(p => p.id === point.afterStopId);
+  if (index < 0) return [...points, point];
+  const key = points[index].afterStopId;
+  const next = points.slice();
+  next.splice(key.startsWith("before:") ? index : index + 1, 0, { ...point, afterStopId: key });
+  return next;
+}
 
 export type RoutePhotoCue = {
   id: string;
@@ -842,10 +852,39 @@ export function buildRouteStory(
     anchorIsOverseas = false;
   }
 
+  const applyPhoto = (point: { id: string; lat: number; lon: number }) => {
+    const photoCue = photoCueByAfter.get(point.id);
+    if (!photoCue) return;
+    activePhoto = photoCue.mode === "show" && photoCue.photoId
+      ? { cueId: photoCue.id, photoId: photoCue.photoId, caption: photoCue.caption } : null;
+    nodes.push({
+      id: `photo:${photoCue.id}`, kind: "photo", lat: point.lat, lon: point.lon,
+      label: photoCue.mode === "hide" ? (lang === "ko" ? "사진 숨김" : "Hide photo")
+        : photoCue.caption?.trim() || (lang === "ko" ? "사진" : "Photo"),
+      color: curColor, tripIndex, photoCue, afterStopId: point.id,
+    });
+  };
+
+  // A custom point is an independent stop. A block boundary here changes the
+  // grouping without inventing a return flight to the user's home.
+  let previousPoint: StoryNode | undefined;
+  const connectCustomBoundary = (id: string) => {
+    if (!previousPoint) return;
+    const previousId = previousPoint.customStop?.id ?? previousPoint.stop?.id;
+    const key = `${previousId}->${id}`;
+    if (edits.transitionOverrides[key] === "stay") {
+      previousPoint.transitionKey = key;
+      previousPoint.isDefaultReturn = true;
+    } else {
+      nextTrip();
+    }
+  };
+
   const appendCustomStops = (customs: CustomStop[], date: string) => {
     for (const cs of customs) {
+      connectCustomBoundary(cs.id);
       const csId = `custom:${cs.id}`;
-      nodes.push({
+      previousPoint = {
         id: csId,
         kind: "custom",
         label: cs.label,
@@ -855,7 +894,10 @@ export function buildRouteStory(
         tripIndex,
         customStop: cs,
         afterStopId: cs.afterStopId,
-      });
+      };
+      nodes.push(previousPoint);
+      applyPhoto(cs);
+      const start = events.length;
       if (anchor && haversineKm(anchor.lat, anchor.lon, cs.lat, cs.lon) >= 0.2) {
         const csRole: SceneRole =
           cs.kind === "home" && anchorIsOverseas ? "transit-back" : anchorIsOverseas ? "overseas-local" : "korea";
@@ -863,16 +905,22 @@ export function buildRouteStory(
           id: `ev:cs:${cs.id}`,
           date,
           label: cs.label,
-          isAir: csRole === "transit-back",
+          isAir: csRole === "transit-back" || cs.kind === "airport",
           sceneRole: csRole,
           storyNodeId: csId,
         });
       }
-      anchor = { lat: cs.lat, lon: cs.lon, label: cs.label };
+      const point = { lat: cs.lat, lon: cs.lon, label: cs.label };
+      if (events.length === start && photoCueByAfter.has(cs.id)) {
+        events.push({ id: `ev:cs:${cs.id}`, kind: "overseas-stay", date, tripIndex, color: curColor,
+          label: cs.label, from: point, to: point, coords: [[cs.lat, toPacificLon(cs.lon)]],
+          isAir: false, distKm: 0, storyNodeId: csId });
+      }
+      if (events.length > start) events[start].activePhoto = activePhoto;
+      anchor = point;
       if (cs.kind === "home") {
         anchorIsOverseas = false;
         resetOsTrip();
-        nextTrip();
       }
     }
   };
@@ -881,22 +929,10 @@ export function buildRouteStory(
     const stop = stops[i];
     const preceding = customByAfter.get(beforeVisitKey(stop.id));
     if (preceding) appendCustomStops(preceding, stop.startDate);
+    if (previousPoint?.customStop) connectCustomBoundary(stop.id);
     const customs = customByAfter.get(stop.id) ?? [];
-    const photoCue = photoCueByAfter.get(stop.id);
     const nextStop = stops[i + 1];
     const eventsStartIdx = events.length;
-
-    if (photoCue) {
-      if (photoCue.mode === "show" && photoCue.photoId) {
-        activePhoto = {
-          cueId: photoCue.id,
-          photoId: photoCue.photoId,
-          caption: photoCue.caption,
-        };
-      } else if (photoCue.mode === "hide") {
-        activePhoto = null;
-      }
-    }
 
     const stampPhoto = () => {
       for (let ei = eventsStartIdx; ei < events.length; ei++) {
@@ -905,7 +941,7 @@ export function buildRouteStory(
     };
 
     const visitNodeId = `node:${stop.id}`;
-    nodes.push({
+    previousPoint = {
       id: visitNodeId,
       kind: "visit",
       label: stop.label,
@@ -914,26 +950,10 @@ export function buildRouteStory(
       color: curColor,
       tripIndex,
       stop,
-    });
+    };
+    nodes.push(previousPoint);
 
-    if (photoCue) {
-      nodes.push({
-        id: `photo:${photoCue.id}`,
-        kind: "photo",
-        label:
-          photoCue.mode === "hide"
-            ? lang === "ko"
-              ? "사진 숨김"
-              : "Hide photo"
-            : photoCue.caption?.trim() || (lang === "ko" ? "사진" : "Photo"),
-        lat: stop.lat,
-        lon: stop.lon,
-        color: curColor,
-        tripIndex,
-        photoCue,
-        afterStopId: stop.id,
-      });
-    }
+    applyPhoto(stop);
 
     if (stop.isHomeRegion) {
       if (preceding && anchor && home) {
@@ -1059,8 +1079,8 @@ export function buildRouteStory(
 
     // Handle user-inserted custom stops after this stop
     if (customs.length > 0) {
-      appendCustomStops(customs, stop.endDate);
       stampPhoto();
+      appendCustomStops(customs, stop.endDate);
       continue;
     }
 
@@ -1084,6 +1104,11 @@ export function buildRouteStory(
           tripIndex,
         });
       }
+      stampPhoto();
+      continue;
+    }
+
+    if (customByAfter.has(beforeVisitKey(nextStop.id))) {
       stampPhoto();
       continue;
     }
@@ -1137,11 +1162,8 @@ export function buildRouteStory(
       nextTrip();
       resetOsTrip();
     } else {
-      const lastVisitNode = [...nodes].reverse().find(n => n.kind === "visit");
-      if (lastVisitNode && lastVisitNode.kind === "visit") {
-        lastVisitNode.transitionKey = tKey;
-        lastVisitNode.isDefaultReturn = defaultReturn;
-      }
+      previousPoint.transitionKey = tKey;
+      previousPoint.isDefaultReturn = defaultReturn;
     }
     stampPhoto();
   }

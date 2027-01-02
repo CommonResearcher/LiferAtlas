@@ -1,4 +1,6 @@
 export interface StoredRoutePhoto {
+  mediaId?: string;
+  parts?: StoredRoutePhoto[];
   id: string;
   dataUrl: string;
   width: number;
@@ -116,4 +118,40 @@ export async function deleteRoutePhoto(photoId: string): Promise<void> {
   } finally {
     db.close();
   }
+}
+
+export function photoParts(photo?: StoredRoutePhoto | null): StoredRoutePhoto[] {
+  return photo?.parts ?? (photo ? [photo] : []);
+}
+
+// Save a single render-ready image alongside the editable, downscaled sources.
+export async function composeRoutePhotos(parts: StoredRoutePhoto[]): Promise<StoredRoutePhoto | null> {
+  if (parts.length < 2) return parts[0] ?? null;
+  const canvas = document.createElement("canvas");
+  const width = canvas.width = 720;
+  const height = canvas.height = parts.length === 2 ? 540 : 720;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) throw new Error("Canvas unavailable");
+  ctx.fillStyle = "#fff";
+  ctx.fillRect(0, 0, width, height);
+  const rows = parts.length === 2 ? (parts.every(p => p.width > p.height) ? 2 : 1) : Math.round(Math.sqrt(parts.length));
+  let index = 0;
+  for (let row = 0; row < rows; row++) {
+    const cols = Math.floor((parts.length - index) / (rows - row));
+    const y = Math.round(row * height / rows);
+    const h = Math.round((row + 1) * height / rows) - y - (row < rows - 1 ? 4 : 0);
+    for (let col = 0; col < cols; col++) {
+      const x = Math.round(col * width / cols);
+      const w = Math.round((col + 1) * width / cols) - x - (col < cols - 1 ? 4 : 0);
+      const part = parts[index++];
+      const img = new Image();
+      img.src = part.dataUrl;
+      await img.decode();
+      const scale = Math.max(w / part.width, h / part.height);
+      const sw = w / scale, sh = h / scale;
+      ctx.drawImage(img, (part.width - sw) / 2, (part.height - sh) / 2, sw, sh, x, y, w, h);
+    }
+  }
+  return { id: `rp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, width, height,
+    dataUrl: canvas.toDataURL("image/jpeg", 0.9), parts };
 }

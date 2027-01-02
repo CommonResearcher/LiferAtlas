@@ -82,3 +82,9 @@ ORDER BY day DESC, event, count DESC;
 - v0.1.35까지의 `route_save`는 기존 영상 저장 버튼으로 영상 생성을 시작한 횟수입니다.
 - 앱은 통계 테이블에 위 네 항목만 보관합니다. 요청 누락이나 반복 요청에 따라 집계에 오차가 있을 수 있습니다.
 - 로컬 Vite 서버에서는 Node.js 22.13 이상으로 실행하며 `.wrangler/usage-local.sqlite`에 테스트 건수만 저장합니다. 로컬 국가는 항상 `XX`입니다. `node --test test/usage.test.mjs`로 집계를 확인합니다.
+
+### 경로에 장소와 사진 추가
+
+- 공항 검색은 [OurAirports](https://ourairports.com/data/) 공개 데이터에서 추린 IATA 코드, 좌표와 도시를 사용합니다. 공항 파일은 공항 검색을 열 때 불러옵니다.
+- 장소 검색은 먼저 브라우저의 체크리스트에서 찾습니다. 검색 버튼을 누르면 입력한 검색어를 [Photon](https://photon.komoot.io/)에 보내 [OpenStreetMap](https://www.openstreetmap.org/copyright) 장소를 찾습니다.
+- 사진을 여러 장 고르면 자동으로 배치합니다. 일정의 사진을 누르면 사진과 캡션을 다시 편집할 수 있습니다.
