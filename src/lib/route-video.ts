@@ -324,6 +324,27 @@ export function routeHudBounds(aspect: RouteAspectSpec, inset: number, scale: nu
   };
 }
 
+// The editor uses a 4:3 placeholder between photo cues.
+export function routePhotoBounds(aspect: RouteAspectSpec, hudInset: number, img?: HTMLImageElement, position?: HudPosition) {
+  const { logW, logH } = aspect;
+  const natW = Math.max(1, img?.naturalWidth || img?.width || 4);
+  const natH = Math.max(1, img?.naturalHeight || img?.height || 3);
+
+  const maxW = aspect.id === "16:9" ? Math.min(160, Math.round(logW * 0.26)) : Math.round(logW * 0.34);
+  const maxH = aspect.id === "16:9" ? Math.round(logH * 0.38) : Math.round(logH * 0.24);
+  const ratio = Math.min(maxW / natW, maxH / natH);
+  const drawW = Math.max(1, Math.round(natW * ratio));
+  const drawH = Math.max(1, Math.round(natH * ratio));
+  const bx = Math.round(aspect.deadSide + hudInset);
+  const by = Math.round(logH - aspect.deadBottom - hudInset - drawH);
+  const custom = aspect.id === "9:16" ? position : undefined;
+  return {
+    x: custom ? Math.round(Math.max(1, Math.min(logW - drawW - 1, custom.x))) : bx,
+    y: custom ? Math.round(Math.max(16, Math.min(logH - drawH - 1, custom.y))) : by,
+    width: drawW, height: drawH,
+  };
+}
+
 // Both preview and export draw in the aspect preset's logical coordinate space.
 export function drawRouteOverlay(ctx: CanvasRenderingContext2D, options: {
   plan: ReturnType<typeof buildPlaybackPlan>;
@@ -337,6 +358,7 @@ export function drawRouteOverlay(ctx: CanvasRenderingContext2D, options: {
   fontScale: number;
   hudInset: number;
   hudPosition?: HudPosition;
+  photoPosition?: HudPosition;
   mapStyle: MapStyleId;
   isKo: boolean;
   photo: ReturnType<typeof sampleRoutePhoto>;
@@ -502,16 +524,7 @@ export function drawRouteOverlay(ctx: CanvasRenderingContext2D, options: {
     if (!active) return;
     const img = photoImage;
     if (!img) return;
-    const natW = Math.max(1, img.naturalWidth || img.width);
-    const natH = Math.max(1, img.naturalHeight || img.height);
-
-    const maxW = aspect.id === "16:9" ? Math.min(160, Math.round(logW * 0.26)) : Math.round(logW * 0.34);
-    const maxH = aspect.id === "16:9" ? Math.round(logH * 0.38) : Math.round(logH * 0.24);
-    const ratio = Math.min(maxW / natW, maxH / natH);
-    const drawW = Math.max(1, Math.round(natW * ratio));
-    const drawH = Math.max(1, Math.round(natH * ratio));
-    const bx = Math.round(aspect.deadSide + hudInset);
-    const by = Math.round(logH - aspect.deadBottom - hudInset - drawH);
+    const { x: bx, y: by, width: drawW, height: drawH } = routePhotoBounds(aspect, hudInset, img, options.photoPosition);
     ctx.save();
     ctx.globalAlpha *= active.opacity;
     drawRoundedRect(ctx, bx, by, drawW, drawH, hudRadius);
@@ -598,6 +611,7 @@ export async function exportRouteVideo(opts: {
   fontPreset?: RouteFontPresetId;
   hudInset?: number;
   hudPosition?: HudPosition;
+  photoPosition?: HudPosition;
   aspectRatio?: RouteAspectId;
   routePhotos?: Record<string, StoredRoutePhoto>;
   viewMode?: "2d" | "globe";
@@ -969,7 +983,7 @@ export async function exportRouteVideo(opts: {
       drawRouteOverlay(outCtx, {
         plan, story, stats: hudSnapshots[activeIdx] ?? null, activeIdx, liveDistanceKm, fade,
         aspect, fontPreset: opts.fontPreset ?? "source", fontScale: opts.fontScale ?? 1,
-        hudInset: opts.hudInset ?? 16, hudPosition: opts.hudPosition, mapStyle, isKo, photo,
+        hudInset: opts.hudInset ?? 16, hudPosition: opts.hudPosition, photoPosition: opts.photoPosition, mapStyle, isKo, photo,
         photoImage: photo ? photoImageMap.get(photo.photoId) : undefined,
       });
       if (showStatsHud && fade < 0.99) {

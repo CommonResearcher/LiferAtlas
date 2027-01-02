@@ -7111,3 +7111,28 @@ dialog.bird-preview {
   pointer-events: auto;
   touch-action: none;
 }
+.routes-photo-placeholder {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  background: rgba(15, 23, 42, 0.55);
+  color: #fff;
+  font-size: 0.8125rem;
+  pointer-events: none;
+}
+.route-period-mode, .route-period-inputs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  padding: 12px;
+}
+.route-period-mode { border-bottom: 1px solid var(--atlas-line); }
+.route-period-mode button[aria-pressed="true"] {
+  background: var(--atlas-accent);
+  color: white;
+}
+.route-period-inputs { grid-template-columns: repeat(auto-fit, minmax(min(100%, 155px), 1fr)); }
+.route-period-inputs label { display: grid; gap: 6px; min-width: 0; font-size: 0.875rem; }
+.route-period-inputs input { width: 100%; min-width: 0; min-height: 38px; padding: 4px; border: 1px solid var(--atlas-line); }
+.route-period-inputs small { grid-column: 1 / -1; color: var(--atlas-muted); }

@@ -41,7 +41,7 @@ import {
   toPacificLon,
   type MapStyleId,
 } from "../lib/map-styles";
-import { loadNumberPref, loadPref, matchesSelectedYears, savePref } from "../lib/prefs";
+import { loadNumberPref, loadPref, savePref } from "../lib/prefs";
 import {
   buildRouteStory,
   computeCumulativeHudStats,
@@ -69,6 +69,7 @@ import {
   ROUTE_DOT_BASE,
   drawRouteOverlay,
   routeHudBounds,
+  routePhotoBounds,
   type HudPosition,
   ROUTE_FONT_PRESETS,
   ROUTE_LINE_BASE,
@@ -144,14 +145,26 @@ function formatDateRange(start: string, end: string): string {
   return start === end ? start : `${start} ~ ${end}`;
 }
 
+function useOverlayPosition(key: string) {
+  const [position, setPosition] = useState<HudPosition | undefined>(() =>
+    loadPref<HudPosition | undefined>(key, undefined,
+      (v): v is HudPosition => !!v && typeof v === "object" && "x" in v && "y" in v &&
+        Number.isFinite(v.x) && Number.isFinite(v.y)),
+  );
+  useEffect(() => { savePref(key, position ?? null); }, [key, position]);
+  return [position, setPosition] as const;
+}
+
 export default function LifeListRoutes({
   checklists,
+  filteredChecklists,
   isFullExport,
   country,
   year,
   onUploadFile,
 }: {
   checklists?: ChecklistVisit[];
+  filteredChecklists: ChecklistVisit[];
   isFullExport: boolean;
   country: string;
   year: string;
@@ -193,12 +206,8 @@ export default function LifeListRoutes({
   const baseLineScale = Math.max(0.3, Math.min(2.5, lineScale * ROUTE_LINE_BASE));
 
   const [hudInset, setHudInset] = useState(() => Math.round(loadNumberPref("routes.hudInset", 16, 0, 30)));
-  const [hudPosition, setHudPosition] = useState<HudPosition | undefined>(() =>
-    loadPref<HudPosition | undefined>("routes.reelsHud", undefined,
-      (v): v is HudPosition => !!v && typeof v === "object" && "x" in v && "y" in v &&
-        Number.isFinite(v.x) && Number.isFinite(v.y)),
-  );
-  useEffect(() => { savePref("routes.reelsHud", hudPosition ?? null); }, [hudPosition]);
+  const [hudPosition, setHudPosition] = useOverlayPosition("routes.reelsHud");
+  const [photoPosition, setPhotoPosition] = useOverlayPosition("routes.reelsPhoto");
   const [fontPreset, setFontPreset] = useState<RouteFontPresetId>(() =>
     loadPref(
       "routes.fontPreset",
@@ -352,15 +361,6 @@ export default function LifeListRoutes({
       }
     };
   }, []);
-
-  const filteredChecklists = useMemo(() => {
-    const src = checklists ?? [];
-    return src.filter(c => {
-      if (year && !matchesSelectedYears(c.date, year)) return false;
-      if (country && (c.cc || "").toUpperCase() !== country) return false;
-      return true;
-    });
-  }, [checklists, country, year]);
 
   const story = useMemo(
     () => buildRouteStory(filteredChecklists, edits, lang, detailMode),
@@ -516,6 +516,12 @@ export default function LifeListRoutes({
 
   const photoUrl = photo ? routePhotos[photo.photoId]?.dataUrl : undefined;
   const [loadedPhoto, setLoadedPhoto] = useState<HTMLImageElement>();
+  const photoImage = loadedPhoto?.src === photoUrl ? loadedPhoto : undefined;
+  const photoBox = routePhotoBounds(aspectSpec, hudInset, photoImage, photoPosition);
+  const movePhoto = (x: number, y: number) => {
+    const next = routePhotoBounds(aspectSpec, hudInset, photoImage, { x, y });
+    setPhotoPosition({ x: next.x, y: next.y });
+  };
   useEffect(() => {
     if (!photoUrl) { setLoadedPhoto(undefined); return; }
     const image = new Image();
@@ -541,15 +547,15 @@ export default function LifeListRoutes({
     drawRouteOverlay(ctx, {
       plan: playbackPlan, story: generated, stats: activeUpToIdx < 0 ? null : hudStats,
       activeIdx: activeUpToIdx, liveDistanceKm: displayedKm, fade: finaleFadeU, aspect: aspectSpec,
-      fontPreset, fontScale, hudInset, hudPosition, mapStyle, isKo, photo,
-      photoImage: loadedPhoto?.src === photoUrl ? loadedPhoto : undefined,
+      fontPreset, fontScale, hudInset, hudPosition, photoPosition, mapStyle, isKo, photo,
+      photoImage,
     });
   }, [playbackPlan, generated, activeUpToIdx, hudStats, displayedKm, finaleFadeU, aspectSpec,
-      fontPreset, fontScale, hudInset, hudPosition, mapStyle, isKo, photo, loadedPhoto, photoUrl, fontRevision]);
+      fontPreset, fontScale, hudInset, hudPosition, photoPosition, mapStyle, isKo, photo, photoImage, fontRevision]);
 
   const krHomeCandidates = useMemo(() => {
     const seen = new Map<string, ChecklistVisit>();
-    for (const c of checklists ?? []) {
+    for (const c of filteredChecklists) {
       if (typeof c.lat !== "number" || typeof c.lon !== "number") continue;
       const key = c.locId || `${c.lat.toFixed(4)},${c.lon.toFixed(4)}`;
       if (!seen.has(key)) seen.set(key, c);
@@ -563,7 +569,7 @@ export default function LifeListRoutes({
       if (akr !== bkr) return akr - bkr;
       return a.loc.localeCompare(b.loc, "ko");
     });
-  }, [checklists]);
+  }, [filteredChecklists]);
 
   useEffect(() => {
     if (!scrollNodeId) return;
@@ -1404,6 +1410,7 @@ export default function LifeListRoutes({
         fontPreset,
         hudInset,
         hudPosition,
+        photoPosition,
         aspectRatio,
         routePhotos,
         viewMode,
@@ -2672,17 +2679,23 @@ export default function LifeListRoutes({
                 </div>
               )}
 
-              {!fullscreen && reelsGuide && aspectRatio === "9:16" && playbackPlan && finaleFadeU < 0.99 && (
+              {!fullscreen && reelsGuide && aspectRatio === "9:16" && playbackPlan && finaleFadeU < 0.99 && [
+                { id: "info", box: hudBox, move: moveHud, reset: setHudPosition,
+                  label: L("정보 박스 이동 · 드래그 또는 방향키", "Move info box by dragging or using arrow keys") },
+                { id: "photo", box: photoBox, move: movePhoto, reset: setPhotoPosition,
+                  label: L("사진 이동 · 드래그 또는 방향키", "Move photo by dragging or using arrow keys") },
+              ].map(({ id, box, move, reset, label }) => (
                 <button
+                  key={id}
                   type="button"
                   className="routes-hud-drag"
-                  aria-label={L("정보 박스 이동 · 드래그 또는 방향키", "Move info box by dragging or using arrow keys")}
+                  aria-label={label}
                   title={L("드래그로 이동 · 두 번 클릭해 원위치", "Drag to move · Double-click to reset")}
                   style={{
-                    left: (100 * hudBox.x / aspectSpec.logW) + "%",
-                    top: (100 * hudBox.y / aspectSpec.logH) + "%",
-                    width: (100 * hudBox.width / aspectSpec.logW) + "%",
-                    height: (100 * hudBox.height / aspectSpec.logH) + "%",
+                    left: (100 * box.x / aspectSpec.logW) + "%",
+                    top: (100 * box.y / aspectSpec.logH) + "%",
+                    width: (100 * box.width / aspectSpec.logW) + "%",
+                    height: (100 * box.height / aspectSpec.logH) + "%",
                   }}
                   onPointerDown={e => {
                     if (!e.isPrimary || e.button !== 0) return;
@@ -2699,23 +2712,24 @@ export default function LifeListRoutes({
                     if (e.clientY < viewport.top + 30) stage.scrollTop -= 10;
                     if (e.clientY > viewport.bottom - 30) stage.scrollTop += 10;
                     const rect = overlayRef.current.getBoundingClientRect();
-                    moveHud((e.clientX - rect.left - drag.dx) * aspectSpec.logW / rect.width,
+                    move((e.clientX - rect.left - drag.dx) * aspectSpec.logW / rect.width,
                       (e.clientY - rect.top - drag.dy) * aspectSpec.logH / rect.height);
                   }}
                   onLostPointerCapture={() => { hudDrag.current = null; }}
-                  onDoubleClick={() => setHudPosition(undefined)}
+                  onDoubleClick={() => reset(undefined)}
                   onKeyDown={e => {
                     const step = e.shiftKey ? 10 : 1;
                     const dx = e.key === "ArrowLeft" ? -step : e.key === "ArrowRight" ? step : 0;
                     const dy = e.key === "ArrowUp" ? -step : e.key === "ArrowDown" ? step : 0;
                     if (!dx && !dy) return;
                     e.preventDefault();
-                    moveHud(hudBox.x + dx, hudBox.y + dy);
+                    move(box.x + dx, box.y + dy);
                   }}
                 >
+                  {id === "photo" && !photoImage && <span className="routes-photo-placeholder">{L("사진", "Photo")}</span>}
                   <Move size={16} aria-hidden="true" />
                 </button>
-              )}
+              ))}
 
               {pickTarget && (
                 <div className="routes-pick-banner" role="status">
@@ -2804,11 +2818,11 @@ export default function LifeListRoutes({
                   <Frame size={16} />
                 </button>
               )}
-              {reelsGuide && aspectRatio === "9:16" && hudPosition && (
+              {reelsGuide && aspectRatio === "9:16" && (hudPosition || photoPosition) && (
                 <button type="button" className="tab-icon-btn"
-                  title={L("정보 박스 위치 초기화", "Reset info box position")}
-                  aria-label={L("정보 박스 위치 초기화", "Reset info box position")}
-                  onClick={() => setHudPosition(undefined)}>
+                  title={L("정보 박스와 사진 위치 초기화", "Reset info box and photo positions")}
+                  aria-label={L("정보 박스와 사진 위치 초기화", "Reset info box and photo positions")}
+                  onClick={() => { setHudPosition(undefined); setPhotoPosition(undefined); }}>
                   <RotateCcw size={16} />
                 </button>
               )}
