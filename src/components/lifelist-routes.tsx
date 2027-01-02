@@ -1301,15 +1301,23 @@ export default function LifeListRoutes({
     return () => mobile.removeEventListener("change", sync);
   }, [mobilePane]);
 
+  const pendingFocus = useRef<string | null>(null);
+  useEffect(() => { pendingFocus.current = null; }, [country, year, detailMode]);
+
   const handleOpenPreview = () => {
+    const target = pendingFocus.current
+      ? story.nodes.find(n => n.id === pendingFocus.current && n.kind !== "hidden")
+      : undefined;
+    pendingFocus.current = null;
     if (isDirty) {
       setAppliedEdits(edits);
       setSelectedEventId(null);
       setPlaying(false);
       setPlayMs(null);
-      window.setTimeout(() => fitView(), 90);
+      if (!target) window.setTimeout(() => fitView(), 90);
     }
     setMobilePane("map");
+    if (target) focusSchedule(target);
   };
 
   const handleTogglePlay = async () => {
@@ -1482,7 +1490,6 @@ export default function LifeListRoutes({
     setPlayMs(null);
     setSelectedEventId(null);
     setSelectedNodeId(node.id);
-    if (window.innerWidth < 1000) setMobilePane("map");
     // Wait until the mobile preview has a measurable size.
     requestAnimationFrame(() => {
       const stage = stageRef.current;
@@ -2204,7 +2211,16 @@ export default function LifeListRoutes({
                               else nodeElMapRef.current.delete(node.id);
                             }}
                             className={`routes-item is-${node.kind}${isPhotoNode && node.photoCue?.mode === "hide" ? " is-photo-hide" : ""}${stop?.isHomeRegion && !isHiddenNode ? " is-seoul" : ""}${stop?.isOverseas && !isHiddenNode ? " is-overseas" : ""}${selectedNodeId === node.id ? " is-selected" : ""}${isGroupStart ? " is-range-selected" : ""}`}
-                            onClick={() => { if (!isHiddenNode) focusSchedule(node); }}
+                            onClick={() => {
+                              if (isHiddenNode) return;
+                              if (previewRef.current?.getClientRects().length) {
+                                pendingFocus.current = null;
+                                focusSchedule(node);
+                              } else {
+                                pendingFocus.current = node.id;
+                                setSelectedNodeId(node.id);
+                              }
+                            }}
                           >
                             <span
                               className="routes-item-icon"
@@ -2285,9 +2301,10 @@ export default function LifeListRoutes({
                               {stop && stopIdx !== undefined && (
                                 <div className="routes-item-action-stack">
                                   {startIdx === undefined && stopIdx < story.stops.length - 1 && (
-                                    <button type="button" className="routes-mini-btn routes-group-start"
+                                    <button type="button" className="routes-mini-btn routes-group-start routes-group-bracket"
+                                      title={L("그룹 시작", "Start group")} aria-label={L("그룹 시작", "Start group")}
                                       onClick={() => setGroupStartId(stop.id)}>
-                                      {L("그룹 시작", "Start group")}
+                                      [
                                     </button>
                                   )}
                                   {isGroupStart && (
@@ -2297,9 +2314,10 @@ export default function LifeListRoutes({
                                     </button>
                                   )}
                                   {canEndGroup && (
-                                    <button type="button" className="primary routes-mini-btn routes-group-end"
+                                    <button type="button" className="primary routes-mini-btn routes-group-end routes-group-bracket"
+                                      title={L("그룹 닫기", "End group")} aria-label={L("그룹 닫기", "End group")}
                                       onClick={() => handleGroupSelectedRange(stopIdx)}>
-                                      {L("그룹 닫기", "End group")}
+                                      ]
                                     </button>
                                   )}
                                   {startIdx === undefined && node.transitionKey && (
