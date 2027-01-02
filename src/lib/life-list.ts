@@ -24,6 +24,8 @@ export type LifeListEntry = {
   order?: number;
   observationCount?: number;
   countryObservationCount?: number;
+  mediaIds?: string[];
+  countryMediaIds?: string[];
 };
 
 export type ChecklistVisit = {
@@ -236,6 +238,46 @@ export function parseEbirdLifeListCsv(text: string): {
   const checklistsByUnit = new Map<string, Set<string>>();
   const latestByUnit = new Map<string, { date: string; loc?: string; locId?: string; subId?: string; sortKey: string }>();
   const monthsByUnit = new Map<string, Set<number>>();
+  const mediaByUnit = new Map<string, { sortKey: string; ids: string[] }[]>();
+  const MAX_STORED_MEDIA_IDS = 12;
+  const parseMlCatalogNumbers = (raw: string | undefined): string[] => {
+    if (!raw) return [];
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const m of raw.matchAll(/(?:^|[\s,;])(?:ML)?([1-9]\d*)(?=$|[\s,;])/gi)) {
+      const id = m[1];
+      if (!seen.has(id)) {
+        seen.add(id);
+        out.push(id);
+      }
+    }
+    return out;
+  };
+  const recordMedia = (key: string, sortKey: string, ids: string[]) => {
+    if (!ids.length) return;
+    let list = mediaByUnit.get(key);
+    if (!list) {
+      list = [];
+      mediaByUnit.set(key, list);
+    }
+    list.push({ sortKey, ids });
+  };
+  const collectFirstMediaIds = (key: string): string[] | undefined => {
+    const list = mediaByUnit.get(key);
+    if (!list?.length) return undefined;
+    list.sort((a, b) => a.sortKey.localeCompare(b.sortKey));
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const item of list) {
+      for (const id of item.ids) {
+        if (seen.has(id)) continue;
+        seen.add(id);
+        out.push(id);
+        if (out.length >= MAX_STORED_MEDIA_IDS) return out;
+      }
+    }
+    return out.length ? out : undefined;
+  };
   const countChecklist = (key: string, checklist: string) => {
     let checklists = checklistsByUnit.get(key);
     if (!checklists) {
@@ -312,6 +354,7 @@ export function parseEbirdLifeListCsv(text: string): {
     const rowCounty = countyIdx >= 0 ? (r[countyIdx] ?? "").trim().slice(0, 60) : "";
     const rowLocId = locIdIdx >= 0 ? (r[locIdIdx] ?? "").trim().slice(0, 24) : "";
     const rowSubId = subIdIdx >= 0 ? (r[subIdIdx] ?? "").trim().slice(0, 24) : "";
+    const rowMediaIds = mediaIdx >= 0 ? parseMlCatalogNumbers(r[mediaIdx]) : [];
     const rowCoords = latIdx >= 0 && lonIdx >= 0 ? parseCoordPair(r[latIdx], r[lonIdx]) : undefined;
     if (rowCoords && rowLocId && !locCoords.has(rowLocId)) locCoords.set(rowLocId, rowCoords);
 
@@ -350,7 +393,7 @@ export function parseEbirdLifeListCsv(text: string): {
         if (bucket.distanceKm == null && distIdx >= 0) bucket.distanceKm = parsePositiveNumber(r[distIdx]);
       }
       if (mediaIdx >= 0 && !bucket.hasMedia) {
-        bucket.hasMedia = /(?:^|[\s,;])(?:ML)?[1-9]\d*(?=$|[\s,;])/i.test(r[mediaIdx] ?? "");
+        bucket.hasMedia = rowMediaIds.length > 0;
       }
       if (rawSci0 || rawName0) {
         const obsCountRaw = obsCountIdx >= 0 ? (r[obsCountIdx] ?? "").trim() : "";
@@ -425,6 +468,10 @@ export function parseEbirdLifeListCsv(text: string): {
       ...(Number.isInteger(rawRowNum) && rawRowNum > 0 ? { order: rawRowNum } : {}),
     };
     const sortKey = `${date ?? "9999-99-99"}T${time}#${String(i).padStart(7, "0")}`;
+    if (rowMediaIds.length > 0) {
+      recordMedia(unit, sortKey, rowMediaIds);
+      if (isFullExport && cc) recordMedia(`${unit}|${cc}`, sortKey, rowMediaIds);
+    }
     const prev = entriesByUnit.get(unit);
     if (!prev || sortKey < prev.sortKey) {
       entriesByUnit.set(unit, { entry, sortKey, cc });
@@ -473,6 +520,8 @@ export function parseEbirdLifeListCsv(text: string): {
         if (latest.subId) item.entry.latestSubId = latest.subId;
       }
       item.entry.observedMonths = sortedMonths(unit);
+      const mediaIds = collectFirstMediaIds(unit);
+      if (mediaIds) item.entry.mediaIds = mediaIds;
       if (item.cc) {
         const cKey = `${unit}|${item.cc}`;
         const cLatest = latestByUnit.get(cKey);
@@ -483,6 +532,8 @@ export function parseEbirdLifeListCsv(text: string): {
           if (cLatest.subId) item.entry.countryLatestSubId = cLatest.subId;
         }
         item.entry.countryObservedMonths = sortedMonths(cKey);
+        const cMediaIds = collectFirstMediaIds(cKey);
+        if (cMediaIds) item.entry.countryMediaIds = cMediaIds;
       }
     }
     collected.forEach((item, idx) => {
@@ -504,6 +555,8 @@ export function parseEbirdLifeListCsv(text: string): {
         if (cLatest.subId) item.entry.latestSubId = cLatest.subId;
       }
       item.entry.observedMonths = sortedMonths(cKey);
+      const cMediaIds = collectFirstMediaIds(cKey);
+      if (cMediaIds) item.entry.mediaIds = cMediaIds;
       backfillCoords(item.entry);
       const bucket = extraByCountry.get(item.cc) ?? [];
       bucket.push({ entry: item.entry, sortKey: item.sortKey });
@@ -519,6 +572,8 @@ export function parseEbirdLifeListCsv(text: string): {
   } else {
     for (const [unit, item] of entriesByUnit) {
       item.entry.observedMonths = sortedMonths(unit);
+      const mediaIds = collectFirstMediaIds(unit);
+      if (mediaIds) item.entry.mediaIds = mediaIds;
     }
     collected.forEach((item, idx) => {
       if (item.entry.order == null) item.entry.order = idx + 1;
