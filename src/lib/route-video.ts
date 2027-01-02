@@ -30,8 +30,6 @@ import {
 } from "./route-globe";
 import {
   encodeCanvasVideo,
-  shareFileIfPossible,
-  triggerBlobDownload,
   type VideoAbortHandle,
 } from "./video-export";
 
@@ -618,7 +616,7 @@ export async function exportRouteVideo(opts: {
   detailMode?: RouteDetailMode;
   abort: VideoAbortHandle;
   onPhase: (state: { phase: "prep" | "record"; progress: number }) => void;
-}): Promise<{ blob: Blob; ext: "mp4" | "webm"; filename: string } | null> {
+}): Promise<File | null> {
   const {
     mapStyle,
     story,
@@ -1304,18 +1302,7 @@ export async function exportRouteVideo(opts: {
     if (abort.cancelled || !encoded || !encoded.blob.size) return null;
     const safeTag = labelTag.replace(/[\\/:*?"<>|]/g, "-");
     const filename = `LiferAtlas-${isKo ? "경로" : "routes"}_${safeTag}.${encoded.ext}`;
-    const blobUrl = URL.createObjectURL(encoded.blob);
-
-    if (isTouchMobile) {
-      const file = new File([encoded.blob], filename, { type: encoded.blob.type || `video/${encoded.ext}` });
-      const shared = await shareFileIfPossible(file, filename);
-      if (shared) {
-        URL.revokeObjectURL(blobUrl);
-        return null;
-      }
-    }
-    triggerBlobDownload(blobUrl, filename);
-    return { blob: encoded.blob, ext: encoded.ext, filename };
+    return new File([encoded.blob], filename, { type: `video/${encoded.ext}` });
   } finally {
     globeRenderer?.dispose();
     globeStore?.dispose();

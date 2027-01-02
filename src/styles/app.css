@@ -7157,3 +7157,34 @@ dialog.bird-preview {
 .route-period-inputs label { display: grid; gap: 6px; min-width: 0; font-size: 0.875rem; }
 .route-period-inputs input { width: 100%; min-width: 0; min-height: 38px; padding: 4px; border: 1px solid var(--atlas-line); }
 .route-period-inputs small { grid-column: 1 / -1; color: var(--atlas-muted); }
+
+.route-share-dialog {
+  width: min(400px, 94vw);
+  max-height: 92dvh;
+  padding: 0;
+  border-radius: 12px;
+}
+.route-share-dialog video {
+  display: block;
+  width: 100%;
+  height: min(40dvh, 420px);
+  background: #101820;
+  object-fit: contain;
+}
+.route-share-actions { display: grid; gap: 9px; padding: 14px 16px; }
+.route-share-actions > button { min-height: 40px; gap: 7px; }
+.route-share-actions p { margin: 0; color: var(--atlas-muted); font-size: .8125rem; line-height: 1.5; }
+.route-share-actions p:empty { display: none; }
+.route-share-tags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  border-top: 1px solid var(--atlas-line);
+  padding-top: 10px;
+  font-size: .8125rem;
+  color: var(--atlas-accent);
+}
+.route-share-tags span { user-select: text; }
+.route-share-tags button { font-size: inherit; gap: 5px; }

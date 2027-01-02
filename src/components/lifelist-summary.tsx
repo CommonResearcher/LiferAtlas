@@ -1712,8 +1712,8 @@ export function LifeListSummary({
 
         <div className="app-settings-credits">
           <p>{L(
-            "탭 진입과 경로 영상 저장 버튼 클릭 횟수를 날짜·접속 국가별로 집계합니다. 통계에는 사용자 식별자, IP 주소, 탐조 기록이나 사진을 저장하지 않습니다.",
-            "We count tab visits and route video save clicks by day and country. These totals contain no user IDs, IP addresses, birding records or photos."
+            "탭 진입과 경로 영상 생성·기기 저장·앱 공유 버튼 클릭 횟수를 날짜·접속 국가별로 집계합니다. 통계에는 사용자 식별자, IP 주소, 탐조 기록이나 사진을 저장하지 않습니다.",
+            "We count tab visits and route video generation, download and app sharing clicks by day and country. These totals contain no user IDs, IP addresses, birding records or photos."
           )}</p>
           <p>
             {isKo ? "스티커: " : "Stickers: "}

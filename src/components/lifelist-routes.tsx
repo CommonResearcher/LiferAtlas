@@ -9,6 +9,7 @@ import {
   Eye,
   EyeOff,
   Film,
+  Share2,
   Focus,
   Frame,
   Move,
@@ -99,6 +100,7 @@ import {
 import type { VideoAbortHandle } from "../lib/video-export";
 import { RouteChecklists } from "./route-checklists";
 import { checklistUrl } from "./species-detail-parts";
+import { RouteShareDialog } from "./route-share-dialog";
 import { VideoDurationDialog } from "./video-duration-dialog";
 
 // Detailed country/region breakdown HUD is kept in code and hidden so the 9:16 map stays clean and wide.
@@ -192,6 +194,7 @@ export default function LifeListRoutes({
   // Playback & Video state
   const [playMs, setPlayMs] = useState<number | null>(null); // null = full static overview
   const [playing, setPlaying] = useState(false);
+  const [shareFile, setShareFile] = useState<File | null>(null);
   const [videoModalOpen, setVideoModalOpen] = useState(false);
   const [videoDurationSec, setVideoDurationSec] = useState(() =>
     Math.round(loadNumberPref("routes.videoDurationSec.v2", 60, 3, 120)),
@@ -594,7 +597,7 @@ export default function LifeListRoutes({
           if (!document.fullscreenElement) setFullscreen(false);
           return;
         }
-        if (styleModalOpen || videoModalOpen) return;
+        if (styleModalOpen || videoModalOpen || shareFile) return;
         if (showSettingsMenu) {
           setShowSettingsMenu(false);
           return;
@@ -637,7 +640,7 @@ export default function LifeListRoutes({
       document.removeEventListener("mousedown", onPointerDown);
       document.removeEventListener("fullscreenchange", syncNative);
     };
-  }, [fullscreen, pickTarget, rangeStopIds.length, homeMenu, showSettingsMenu, styleModalOpen, videoModalOpen]);
+  }, [fullscreen, pickTarget, rangeStopIds.length, homeMenu, showSettingsMenu, styleModalOpen, videoModalOpen, shareFile]);
 
   useEffect(() => {
     const el = previewRef.current;
@@ -1377,10 +1380,10 @@ export default function LifeListRoutes({
   };
 
   const handleStartVideo = async (sec: number) => {
-    countUsage("route_save");
     const map = mapRef.current;
     const targetStory = isDirty ? story : generated;
     if (!map || !targetStory.events.length) return;
+    countUsage("route_generate");
     if (isDirty) setAppliedEdits(edits);
 
     const abort: VideoAbortHandle = { cancelled: false };
@@ -1393,7 +1396,7 @@ export default function LifeListRoutes({
     const labelTag = [country || (isKo ? "전세계" : "World"), year.replaceAll(",", "-") || ""].filter(Boolean).join("-");
 
     try {
-      await exportRouteVideo({
+      const file = await exportRouteVideo({
         map,
         mapStyle,
         story: targetStory,
@@ -1418,13 +1421,19 @@ export default function LifeListRoutes({
         abort,
         onPhase: setVideoState,
       });
+      if (abort.cancelled) return;
+      if (!file) throw new Error("Empty video");
+      setPlaying(false);
+      setShareFile(file);
     } catch {
       if (!abort.cancelled) {
-        alert(L("경로 영상 저장 중 오류가 발생했습니다.", "Failed to export route video."));
+        alert(L("경로 영상 생성 중 오류가 발생했습니다.", "Failed to export route video."));
       }
     } finally {
-      if (videoAbortRef.current === abort) videoAbortRef.current = null;
-      setVideoState(null);
+      if (videoAbortRef.current === abort) {
+        videoAbortRef.current = null;
+        setVideoState(null);
+      }
     }
   };
 
@@ -2088,8 +2097,8 @@ export default function LifeListRoutes({
               disabled={eventCountForVideo === 0}
               onClick={() => void handleStartVideo(videoDurationSec)}
             >
-              <Film size={13} />
-              {L("영상 저장", "Save video")}
+              <Share2 size={13} />
+              {L("공유", "Share")}
             </button>
           )}
         </div>
@@ -2122,8 +2131,8 @@ export default function LifeListRoutes({
             disabled={eventCountForVideo === 0}
             onClick={() => void handleStartVideo(videoDurationSec)}
           >
-            <Film size={14} />
-            {L("영상 저장", "Save video")}
+            <Share2 size={14} />
+            {L("공유", "Share")}
           </button>
         )}
       </div>
@@ -2908,6 +2917,7 @@ export default function LifeListRoutes({
         )}
       </dialog>
 
+      {shareFile && <RouteShareDialog file={shareFile} onClose={() => setShareFile(null)} />}
       <VideoDurationDialog
         open={videoModalOpen}
         title={L("영상 길이 설정", "Video duration")}
