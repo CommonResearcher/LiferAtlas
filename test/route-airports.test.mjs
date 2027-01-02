@@ -1,0 +1,35 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { createServer } from "vite";
+import airports from "../src/lib/route-airports.json" with { type: "json" };
+
+test("consecutive airports keep the camera on the route across group boundaries", async t => {
+  const server = await createServer({ configFile: false, server: { middlewareMode: true, ws: false, watch: null },
+    optimizeDeps: { noDiscovery: true } });
+  t.after(() => server.close());
+  const { buildRouteStory, defaultRouteEdits, beforeVisitKey } = await server.ssrLoadModule("/src/lib/route-engine.ts");
+  const { buildPlaybackPlan, sampleCamera } = await server.ssrLoadModule("/src/lib/route-playback.ts");
+  const visits = [{ subId: "S123", loc: "Anchorage", cc: "US", sp: "US-AK", lat: 61.2, lon: -149.9,
+    speciesCount: 1, date: "2024-01-01" }];
+  const edits = defaultRouteEdits();
+  const afterStopId = beforeVisitKey(buildRouteStory(visits, edits, "en").stops[0].id);
+  const codes = ["ICN", "NRT", "SEA", "ANC"];
+  edits.customStops = codes.map(id => ({ id, afterStopId, kind: "airport", label: id,
+    lon: airports[id][0], lat: airports[id][1] })).reverse();
+  for (const home of [null, { label: "Home", lat: 37.5, lon: 127 }]) {
+    edits.home = home;
+    for (const grouped of [true, false]) {
+      edits.transitionOverrides = grouped ? { "ICN->NRT": "stay", "NRT->SEA": "stay", "SEA->ANC": "stay" } : {};
+      const story = buildRouteStory(visits, edits, "en");
+      const plan = buildPlaybackPlan(story, home, 60);
+      const legs = plan.timedEvents.slice(home ? 1 : 0, home ? 4 : 3);
+      assert.deepEqual(legs.map(l => l.ev.from.label), codes.slice(0, -1));
+      assert.deepEqual(legs.map(l => l.ev.to.label), codes.slice(1));
+      for (const { ev, startMs, endMs } of legs) {
+        const delta = (ms, lon) => Math.abs((sampleCamera(plan, ms).pacLon - lon + 540) % 360 - 180);
+        assert.ok(delta(startMs, ev.from.lon) < 0.1);
+        assert.ok(delta(endMs, ev.to.lon) < 0.1);
+      }
+    }
+  }
+});

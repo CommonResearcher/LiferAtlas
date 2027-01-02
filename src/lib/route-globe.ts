@@ -67,7 +67,6 @@ export type GlobeArcItem = {
   isFinale?: boolean;
   isSelected?: boolean;
   showHead?: boolean;
-  cacheKey?: string;
 };
 
 export type DetailPatch = {
@@ -1071,9 +1070,8 @@ export class GlobeRenderer {
   }
 
   private getArcPoints(arc: GlobeArcItem): Vec3[] {
-    const key =
-      arc.cacheKey ??
-      `${arc.fromLat.toFixed(4)},${arc.fromLon.toFixed(4)}|${arc.toLat.toFixed(4)},${arc.toLon.toFixed(4)}|${arc.isAir ? 1 : 0}`;
+    // Inserting a stop can change the origin without changing the event ID.
+    const key = `${arc.fromLat},${arc.fromLon}|${arc.toLat},${arc.toLon}|${arc.isAir}`;
     const hit = this.arcCache.get(key);
     if (hit) return hit;
     const pts = buildGlobeArc3D(arc.fromLat, arc.fromLon, arc.toLat, arc.toLon, arc.isAir);
@@ -1443,7 +1441,6 @@ export function buildGlobeFrameDataFromPlan(
       liveDistanceKm += done ? te.ev.distKm : te.ev.distKm * eased;
       arcs.push({
         id: te.ev.id,
-        cacheKey: te.ev.id,
         fromLat: te.ev.from.lat,
         fromLon: te.ev.from.lon,
         toLat: te.ev.to.lat,
@@ -1501,7 +1498,6 @@ export function buildStaticGlobeFrameData(
     if (ev.kind !== "arc" || ev.coords.length < 2) continue;
     arcs.push({
       id: ev.id,
-      cacheKey: ev.id,
       fromLat: ev.from.lat,
       fromLon: ev.from.lon,
       toLat: ev.to.lat,

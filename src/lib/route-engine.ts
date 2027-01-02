@@ -882,6 +882,7 @@ export function buildRouteStory(
 
   const appendCustomStops = (customs: CustomStop[], date: string) => {
     for (const cs of customs) {
+      const fromAirport = previousPoint?.customStop?.kind === "airport";
       connectCustomBoundary(cs.id);
       const csId = `custom:${cs.id}`;
       previousPoint = {
@@ -899,13 +900,15 @@ export function buildRouteStory(
       applyPhoto(cs);
       const start = events.length;
       if (anchor && haversineKm(anchor.lat, anchor.lon, cs.lat, cs.lon) >= 0.2) {
-        const csRole: SceneRole =
-          cs.kind === "home" && anchorIsOverseas ? "transit-back" : anchorIsOverseas ? "overseas-local" : "korea";
+        // Camera tracking follows sceneRole, not the isAir drawing flag.
+        const flight = fromAirport || cs.kind === "airport";
+        const csRole: SceneRole = cs.kind === "home" && (flight || anchorIsOverseas)
+          ? "transit-back" : flight ? "transit-out" : anchorIsOverseas ? "overseas-local" : "korea";
         pushArc(anchor, { lat: cs.lat, lon: cs.lon, label: cs.label }, {
           id: `ev:cs:${cs.id}`,
           date,
           label: cs.label,
-          isAir: csRole === "transit-back" || cs.kind === "airport",
+          isAir: flight || csRole === "transit-back",
           sceneRole: csRole,
           storyNodeId: csId,
         });
@@ -929,7 +932,8 @@ export function buildRouteStory(
     const stop = stops[i];
     const preceding = customByAfter.get(beforeVisitKey(stop.id));
     if (preceding) appendCustomStops(preceding, stop.startDate);
-    if (previousPoint?.customStop) connectCustomBoundary(stop.id);
+    const incoming = previousPoint?.customStop;
+    if (incoming) connectCustomBoundary(stop.id);
     const customs = customByAfter.get(stop.id) ?? [];
     const nextStop = stops[i + 1];
     const eventsStartIdx = events.length;
@@ -956,10 +960,11 @@ export function buildRouteStory(
     applyPhoto(stop);
 
     if (stop.isHomeRegion) {
-      if (preceding && anchor && home) {
+      if (incoming && anchor && home) {
+        const flight = incoming.kind === "airport" || anchorIsOverseas;
         pushArc(anchor, home, {
           id: `ev:pre-home:${stop.id}`, date: stop.startDate, label: home.label,
-          isAir: anchorIsOverseas, sceneRole: anchorIsOverseas ? "transit-back" : "korea",
+          isAir: flight, sceneRole: flight ? "transit-back" : "korea",
           storyNodeId: visitNodeId,
         });
       }
@@ -1012,6 +1017,7 @@ export function buildRouteStory(
         sceneRole = "transit-back";
         resetOsTrip();
       }
+      if (incoming?.kind === "airport") sceneRole = stop.isOverseas ? "transit-out" : "transit-back";
       const isAir = sceneRole === "transit-out" || sceneRole === "transit-back" || stop.isJeju || dist > 500;
       const subtitle = stop.isOverseas
         ? lang === "ko"
